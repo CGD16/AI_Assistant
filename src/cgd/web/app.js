@@ -11,7 +11,7 @@ const el = (tag, className, text) => {
 let socket = null;
 let retryDelay = 500;
 let sessionId = null; // the session shown by the last snapshot
-let active = null; // { id, text, answer, note }
+let active = null; // { id, text, box, answer, note }
 let unsent = null; // sent, but not yet confirmed by the service
 
 // Model output may contain text from anywhere, so it is reduced to harmless formatting.
@@ -39,11 +39,102 @@ function addQuestion(text) {
   $("messages").append(el("div", "question", text));
 }
 
-function addAnswer() {
+function addAnswer(steps) {
+  const box = el("div", "steps");
   const answer = el("div", "answer");
   const note = el("p", "note");
-  $("messages").append(answer, note);
-  return { answer, note };
+  $("messages").append(box, answer, note);
+  for (const step of steps ?? []) showStep(box, step);
+  return { box, answer, note };
+}
+
+const STATES = {
+  waiting: "Freigabe nötig", running: "läuft …", ok: "erledigt", error: "fehlgeschlagen",
+  denied: "nicht ausgeführt", unknown: "unterbrochen",
+};
+
+function showStep(box, step) {
+  const id = `step-${step.id}`;
+  const card = el("section", `step ${step.state}`);
+  card.id = id;
+  const head = el("div", "step-head");
+  head.append(el("span", "step-title", step.title),
+    el("span", "step-state", step.undone ? "rückgängig gemacht" : STATES[step.state]));
+  card.append(head);
+  const waiting = step.state === "waiting";
+  const old = document.getElementById(id);
+  if (step.detail) {
+    const details = el("details");
+    details.open = waiting || (old?.querySelector("details")?.open && old.dataset.state !== "waiting");
+    details.append(el("summary", "", "Inhalt"), showDetail(step.detail));
+    card.append(details);
+  }
+  if (step.result && step.state !== "ok") card.append(el("p", "step-result", step.result));
+  else if (step.result && !step.detail) {
+    const details = el("details");
+    details.append(el("summary", "", "Ergebnis"), el("pre", "", step.result));
+    card.append(details);
+  }
+  const actions = el("div", "step-actions");
+  const action = (label, className, event) => {
+    const button = el("button", className, label);
+    button.type = "button";
+    button.addEventListener("click", () => {
+      if (!isOpen()) return;
+      $("error").textContent = "";
+      for (const b of actions.children) b.disabled = true;
+      send({ ...event, step_id: step.id });
+    });
+    actions.append(button);
+  };
+  if (waiting) {
+    action("Erlauben", "primary", { type: "approval.decide", decision: "once" });
+    action("Für diese Aufgabe erlauben", "", { type: "approval.decide", decision: "task" });
+    action("Ablehnen", "", { type: "approval.decide", decision: "deny" });
+  } else if (step.can_undo) action("Rückgängig", "", { type: "step.undo" });
+  if (actions.children.length) card.append(actions);
+  card.dataset.state = step.state;
+
+  if (old) old.replaceWith(card);
+  else {
+    if (step.text_before) {
+      const text = el("div", "answer");
+      showMarkdown(text, step.text_before);
+      box.append(text);
+    }
+    box.append(card);
+  }
+  showWaiting();
+}
+
+function showDetail(text) {
+  const pre = el("pre");
+  const isChange = text.startsWith("--- vorher");
+  for (const line of text.split("\n")) {
+    const kind = isChange ? { "+": "added", "-": "removed" }[line[0]] ?? "" : "";
+    pre.append(el("span", kind, `${line}\n`));
+  }
+  return pre;
+}
+
+function stepChanged(event) {
+  const follow = isAtEnd();
+  const known = document.getElementById(`step-${event.step.id}`);
+  if (active && event.task_id === active.id) {
+    showStep(active.box, event.step);
+    if (!known) {
+      active.text = "";
+      active.answer.replaceChildren();
+    }
+    active.note.textContent = event.step.state === "waiting" ? "" : "arbeitet …";
+  } else if (known) showStep(null, event.step);
+  if (follow) scrollToEnd();
+}
+
+let assistantName = "JARVIS";
+function showWaiting() {
+  const waiting = document.querySelector(".step.waiting") !== null;
+  document.title = waiting ? `Freigabe nötig – ${assistantName}` : assistantName;
 }
 
 function setNote(note, state, notice) {
@@ -55,8 +146,8 @@ function setNote(note, state, notice) {
 
 function startTask(task) {
   addQuestion(task.question);
-  active = { id: task.task_id, text: task.text, ...addAnswer() };
-  active.note.textContent = "wartet auf das Modell …";
+  active = { id: task.task_id, text: task.text, ...addAnswer(task.steps) };
+  if (task.steps?.at(-1)?.state !== "waiting") active.note.textContent = "wartet auf das Modell …";
   if (task.thinking !== "no") showThinking(task.thinking);
   if (task.text) renderActive();
   if (unsent === task.question) {
@@ -109,7 +200,7 @@ function showSnapshot(event) {
   $("s-context").textContent = "–";
   for (const turn of event.turns) {
     addQuestion(turn.question);
-    const { answer, note } = addAnswer();
+    const { answer, note } = addAnswer(turn.steps);
     showMarkdown(answer, turn.answer);
     setNote(note, turn.state, null);
   }
@@ -118,6 +209,7 @@ function showSnapshot(event) {
   if (event.active) startTask(event.active);
   else if (!event.turns.length) $("messages").append(el("p", "empty", "Womit kann ich dir helfen?"));
   updateControls();
+  showWaiting();
   markCurrent();
   scrollToEnd(true);
 }
@@ -158,11 +250,13 @@ function receive(event) {
     case "task.started": startTask(event.task); break;
     case "task.thinking": if (mine) showThinking(event.thinking); break;
     case "text.delta": if (mine) { active.text += event.text; renderActive(); } break;
+    case "task.step": stepChanged(event); break;
     case "task.finished": if (mine) finishTask(event); break;
     case "sessions.changed": refreshSessions(); break;
     case "error":
       unsent = null;
       $("error").textContent = event.message;
+      for (const button of document.querySelectorAll(".step-actions button")) button.disabled = false;
       updateControls();
       break;
   }
@@ -215,7 +309,8 @@ async function refreshStatus() {
   if (document.hidden) return;
   const status = await api("/api/status");
   if (!status) return;
-  $("name").textContent = document.title = status.assistant_name;
+  $("name").textContent = assistantName = status.assistant_name;
+  showWaiting();
   const share = status.model_gpu_share;
   const onGpu = share === null || share > 0.999;
   $("s-model").textContent = status.model +

@@ -6,11 +6,19 @@ grows at the end and is shortened rarely and in large steps, instead of a little
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import groupby
 
 from cgd.domain.errors import RequestError
-from cgd.domain.models import Message, Summary, TaskState, Turn
+from cgd.domain.models import Message, Step, StepState, Summary, TaskState, Turn
 
 INCOMPLETE = " [Antwort hier abgebrochen]"
+LABELS = {
+    StepState.WAITING: "Nicht ausgeführt",
+    StepState.RUNNING: "Nicht beendet",
+    StepState.ERROR: "Fehlgeschlagen",
+    StepState.DENIED: "Nicht ausgeführt",
+    StepState.UNKNOWN: "Unterbrochen",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,7 +44,7 @@ def build_context(
         if summary
         else ()
     )
-    free = limit - _cost(head) - estimate_tokens(question)
+    free = limit - cost(head) - estimate_tokens(question)
     if free < 0:
         raise RequestError("Die Nachricht ist zu lang. Bitte teile sie auf.")
     relevant = _relevant(turns, summary)
@@ -62,15 +70,17 @@ def turns_to_summarise(
 def transcript(turns: Sequence[Turn], summary: Summary | None) -> str:
     parts = [f"Bisherige Zusammenfassung:\n{summary.text}"] if summary else []
     for turn in turns:
-        question, answer = _messages(turn)
-        parts.append(f"Nutzer: {question.content}\n\nAssistent: {answer.content}")
+        for message in _messages(turn):
+            if message.content:
+                speaker = {"user": "Nutzer", "assistant": "Assistent"}.get(message.role, "Werkzeug")
+                parts.append(f"{speaker}: {message.content}")
     return "\n\n".join(parts)
 
 
 def _relevant(turns: Sequence[Turn], summary: Summary | None) -> Sequence[Turn]:
     """Turns without an answer are left out: the model expects alternating roles."""
     start = summary.up_to_turn if summary else 0
-    return [t for t in turns if t.id > start and t.answer]
+    return [t for t in turns if t.id > start and (t.answer or t.steps)]
 
 
 def _newest_within(turns: Sequence[Turn], budget: int) -> Sequence[Turn]:
@@ -83,14 +93,36 @@ def _newest_within(turns: Sequence[Turn], budget: int) -> Sequence[Turn]:
     return turns[len(turns) - count :]
 
 
-def _messages(turn: Turn) -> tuple[Message, Message]:
+def step_messages(steps: Sequence[Step]) -> list[Message]:
+    """How the model sees its tool calls, both while it works and in later turns."""
+    messages: list[Message] = []
+    for _, group in groupby(steps, key=lambda step: step.round):
+        calls = list(group)
+        messages.append(Message("assistant", calls[0].text_before, tuple(s.call for s in calls)))
+        for step in calls:
+            prefix = "" if step.state is StepState.OK else f"[{LABELS[step.state]}] "
+            suffix = "\n[Der Nutzer hat das später rückgängig gemacht.]" if step.undone else ""
+            content = prefix + step.result + suffix
+            messages.append(Message("tool", content, tool_name=step.call.name))
+    return messages
+
+
+def _messages(turn: Turn) -> list[Message]:
     suffix = "" if turn.state is TaskState.COMPLETED else INCOMPLETE
-    return Message("user", turn.question), Message("assistant", turn.answer + suffix)
+    return [
+        Message("user", turn.question),
+        *step_messages(turn.steps),
+        Message("assistant", turn.answer + suffix),
+    ]
 
 
 def _turn_cost(turn: Turn) -> int:
-    return _cost(_messages(turn))
+    return cost(_messages(turn))
 
 
-def _cost(messages: Sequence[Message]) -> int:
-    return sum(estimate_tokens(m.content) for m in messages)
+def cost(messages: Sequence[Message]) -> int:
+    return sum(
+        estimate_tokens(m.content)
+        + sum(estimate_tokens(c.name + repr(dict(c.arguments))) for c in m.tool_calls)
+        for m in messages
+    )

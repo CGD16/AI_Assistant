@@ -164,3 +164,7 @@ def _handle(event: p.ClientEvent, orchestrator: Orchestrator, send: Callable[...
             orchestrator.submit(send, event.text, event.profile)
         case p.CancelTask():
             orchestrator.cancel(event.task_id)
+        case p.DecideApproval():
+            orchestrator.decide(send, event.step_id, event.decision)
+        case p.UndoStep():
+            orchestrator.undo(send, event.step_id)

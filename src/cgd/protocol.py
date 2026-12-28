@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-from cgd.domain.models import Profile, TaskState
+from cgd.domain.models import Profile, StepState, TaskState
 
 
 class Wire(BaseModel):
@@ -35,15 +35,42 @@ class CancelTask(Wire):
     task_id: int
 
 
-ClientEvent = Annotated[Attach | InputText | CancelTask, Field(discriminator="type")]
+class DecideApproval(Wire):
+    """The id stands for exactly the action that was shown; it cannot change afterwards."""
+
+    type: Literal["approval.decide"] = "approval.decide"
+    step_id: int
+    decision: Literal["once", "task", "deny"]  # task: also later calls of the same tool
+
+
+class UndoStep(Wire):
+    type: Literal["step.undo"] = "step.undo"
+    step_id: int
+
+
+ClientEvent = Annotated[
+    Attach | InputText | CancelTask | DecideApproval | UndoStep, Field(discriminator="type")
+]
 client_event: TypeAdapter[ClientEvent] = TypeAdapter(ClientEvent)
 
 
 # Service to client
 
 
+class StepView(Wire):
+    id: int
+    text_before: str
+    title: str
+    detail: str
+    state: StepState
+    result: str
+    can_undo: bool
+    undone: bool
+
+
 class TurnView(Wire):
     question: str
+    steps: list[StepView]
     answer: str
     state: TaskState
 
@@ -51,7 +78,8 @@ class TurnView(Wire):
 class ActiveTask(Wire):
     task_id: int
     question: str
-    text: str = ""
+    steps: list[StepView] = []
+    text: str = ""  # since the last step
     thinking: Literal["no", "running", "limit"] = "no"
 
 
@@ -79,6 +107,14 @@ class TextAdded(Wire):
     text: str
 
 
+class StepChanged(Wire):
+    """A step is new or has changed. A new step takes over the text streamed before it."""
+
+    type: Literal["task.step"] = "task.step"
+    task_id: int
+    step: StepView
+
+
 class Stats(Wire):
     first_text_s: float
     tokens_per_second: float
@@ -103,7 +139,14 @@ class ErrorEvent(Wire):
 
 
 ServerEvent = Annotated[
-    Snapshot | TaskStarted | Thinking | TextAdded | TaskFinished | SessionsChanged | ErrorEvent,
+    Snapshot
+    | TaskStarted
+    | Thinking
+    | TextAdded
+    | StepChanged
+    | TaskFinished
+    | SessionsChanged
+    | ErrorEvent,
     Field(discriminator="type"),
 ]
 server_event: TypeAdapter[ServerEvent] = TypeAdapter(ServerEvent)

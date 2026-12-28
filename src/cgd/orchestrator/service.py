@@ -1,36 +1,49 @@
 import asyncio
+import json
 import logging
 import time
 from collections.abc import Callable, Sequence
 from contextlib import aclosing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from cgd import protocol as p
 from cgd.config import Settings
-from cgd.domain.errors import ModelError, RequestError, StorageError
+from cgd.domain.errors import ModelError, RequestError, StorageError, ToolError
 from cgd.domain.models import (
+    Action,
     ChatRequest,
     Finished,
     Message,
     Profile,
     SessionInfo,
+    Step,
+    StepState,
     Summary,
     TaskState,
     TextDelta,
     ThinkingDelta,
     ThinkingStopped,
+    ToolCall,
+    ToolCallRequested,
     Turn,
     TurnRef,
 )
-from cgd.domain.ports import ChatModel, ConversationStore
+from cgd.domain.ports import ChatModel, ConversationStore, Policy, Toolbox
 from cgd.orchestrator.context import (
     build_context,
+    cost,
     estimate_tokens,
+    step_messages,
     transcript,
     turns_to_summarise,
 )
 
 log = logging.getLogger(__name__)
+
+MAX_ROUNDS = 12
+MAX_CALLS_PER_ROUND = 10
+TOOL_RESERVE = 9000  # tokens kept free for tool calls and their results within a turn
+MIN_RESULT_TOKENS = 300
 
 Send = Callable[[p.ServerEvent], None]
 """Delivers an event to one client. Must neither block nor raise."""
@@ -40,7 +53,16 @@ Send = Callable[[p.ServerEvent], None]
 class _Running:
     ref: TurnRef
     view: p.ActiveTask
-    notices: list[str]
+    notices: list[str] = field(default_factory=list[str])
+    steps: list[Step] = field(default_factory=list[Step])
+    free_tokens: int = 0  # for tool calls and their results
+    approvals: dict[int, asyncio.Future[str]] = field(
+        default_factory=dict[int, "asyncio.Future[str]"]
+    )
+    granted: set[str] = field(default_factory=set[str])  # tools approved for the whole task
+    refused: set[str] = field(default_factory=set[str])  # exact calls the user has refused
+    start: float = field(default_factory=time.monotonic)
+    first_text_s: float | None = None
     stats: p.Stats | None = None
     finished: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task[None] | None = None
@@ -59,12 +81,16 @@ class Orchestrator:
         settings: Settings,
         system_prompt: str,
         summary_prompt: str,
+        toolbox: Toolbox,
+        policy: Policy,
     ):
         self._model = model
         self._store = store
         self._settings = settings
         self._system = system_prompt
         self._summary_prompt = summary_prompt
+        self._toolbox = toolbox
+        self._policy = policy
         self._clients: dict[Send, int | None] = {}
         self._running: dict[int, _Running] = {}
         self._summarising: dict[int, asyncio.Task[None]] = {}
@@ -95,7 +121,12 @@ class Orchestrator:
             p.Snapshot(
                 session_id=session_id,
                 turns=[
-                    p.TurnView(question=t.question, answer=t.answer, state=t.state)
+                    p.TurnView(
+                        question=t.question,
+                        steps=list(map(_step_view, t.steps)),
+                        answer=t.answer,
+                        state=t.state,
+                    )
                     for t in turns
                     if t.state is not TaskState.RUNNING
                 ],
@@ -117,17 +148,17 @@ class Orchestrator:
         summary = None
         if session_id is not None:
             turns, summary = self._store.turns(session_id), self._store.summary(session_id)
-        context = build_context(turns, summary, text, self._input_limit(profile))
-        request = ChatRequest(self._system, context.messages, profile)
+        limit = self._input_limit(profile)
+        context = build_context(turns, summary, text, limit - min(TOOL_RESERVE, limit // 3))
 
         if session_id is not None and (job := self._summarising.pop(session_id, None)):
             job.cancel()
         ref = self._store.begin_turn(session_id, text, profile)
-        running = _Running(ref, p.ActiveTask(task_id=ref.turn_id, question=text), [])
+        running = _Running(ref, p.ActiveTask(task_id=ref.turn_id, question=text))
         if context.omitted_turns:
             running.notices.append("Ältere Teile des Gesprächs passten nicht mehr in den Kontext.")
         self._running[ref.session_id] = running
-        running.task = asyncio.create_task(self._answer(running, request))
+        running.task = asyncio.create_task(self._answer(running, context.messages, profile))
         # A callback also runs if the task is cancelled before its first step.
         running.task.add_done_callback(lambda task: self._finish(running, task))
 
@@ -142,10 +173,60 @@ class Orchestrator:
             if running.ref.turn_id == task_id and running.task:
                 running.task.cancel()
 
-    async def _answer(self, running: _Running, request: ChatRequest) -> None:
-        start = time.monotonic()
-        first: float | None = None
-        session, task_id = running.ref.session_id, running.ref.turn_id
+    def decide(self, client: Send, step_id: int, decision: str) -> None:
+        """Answer an approval request of the session the client is attached to."""
+        running = self._running.get(self._clients.get(client) or 0)
+        waiting = running.approvals.get(step_id) if running else None
+        if waiting is None or waiting.done():
+            raise RequestError("Diese Anfrage ist schon entschieden oder abgelaufen.")
+        waiting.set_result(decision)
+
+    def undo(self, client: Send, step_id: int) -> None:
+        session_id = self._clients.get(client) or 0
+        if session_id in self._running:
+            raise RequestError("Bitte warte, bis die laufende Antwort fertig ist.")
+        found = self._store.step(session_id, step_id)
+        if found is None or not _can_undo(found[1]):
+            raise RequestError("Das lässt sich nicht rückgängig machen.")
+        ref, step = found
+        try:
+            self._toolbox.undo(step.undo)
+        except ToolError as e:
+            raise RequestError(f"Nicht rückgängig gemacht: {e}") from e
+        step = replace(step, undone=True)
+        self._store.save_step(step)
+        self._publish(session_id, p.StepChanged(task_id=ref.turn_id, step=_step_view(step)))
+
+    # Answering
+
+    async def _answer(
+        self, running: _Running, context: tuple[Message, ...], profile: Profile
+    ) -> None:
+        """Let the model work until it answers without requesting another tool."""
+        running.free_tokens = self._input_limit(profile) - cost(context)
+        for number in range(MAX_ROUNDS + 1):
+            messages = (*context, *step_messages(running.steps))
+            free = running.free_tokens - cost(step_messages(running.steps))
+            last = number == MAX_ROUNDS or free < MIN_RESULT_TOKENS * 2
+            if last and number:
+                running.notices.append("Zu umfangreich: Die Aufgabe ist vielleicht unvollständig.")
+            tools = () if last else self._toolbox.schemas
+            request = ChatRequest(self._system, messages, profile, tools)
+            calls = await self._generate(running, request)
+            if last or not calls:
+                break
+            text = running.view.text
+            for call in calls[:MAX_CALLS_PER_ROUND]:
+                step = Step(0, number, text, call, title=call.name)
+                await self._run_step(running, step)
+                text = ""
+        if not running.view.text.strip():
+            if not running.steps:
+                raise ModelError("Das Modell hat keine Antwort geliefert.")
+            running.notices.append("Das Modell hat dazu nichts weiter geschrieben.")
+
+    async def _generate(self, running: _Running, request: ChatRequest) -> list[ToolCall]:
+        calls: list[ToolCall] = []
         async with aclosing(self._model.stream(request)) as events:
             async for event in events:
                 match event:
@@ -155,14 +236,12 @@ class Orchestrator:
                         self._thinking(running, "limit")
                         running.notices.append("Denklimit erreicht: Bitte prüfe das Ergebnis.")
                     case TextDelta(text=text):
-                        first = first or time.monotonic() - start
-                        running.view = running.view.model_copy(
-                            update={"text": running.view.text + text}
-                        )
-                        self._publish(session, p.TextAdded(task_id=task_id, text=text))
+                        self._text_added(running, text)
+                    case ToolCallRequested(call=call):
+                        calls.append(call)
                     case Finished():
                         running.stats = p.Stats(
-                            first_text_s=first or 0,
+                            first_text_s=running.first_text_s or 0,
                             tokens_per_second=event.tokens_per_second,
                             context_tokens=event.prompt_tokens + event.output_tokens,
                         )
@@ -170,8 +249,121 @@ class Orchestrator:
                             running.notices.append("Antwort wegen Längenlimit abgeschnitten.")
                     case _:
                         pass
-        if first is None:
-            raise ModelError("Das Modell hat keine Antwort geliefert.")
+        return calls
+
+    async def _run_step(self, running: _Running, step: Step) -> Step:
+        """Validate, authorise and execute one call. Every outcome becomes a result."""
+        call = step.call
+        try:
+            action = await asyncio.to_thread(self._toolbox.prepare, call)
+        except ToolError as e:
+            return self._new_step(running, step, StepState.ERROR, str(e))
+        step = replace(step, title=action.title, detail=action.detail)
+
+        decision = self._policy.decide(action)
+        if decision.outcome == "deny":
+            return self._new_step(running, step, StepState.DENIED, decision.reason)
+        if decision.outcome == "ask" and call.name not in running.granted:
+            key = json.dumps([call.name, dict(call.arguments)], sort_keys=True)
+            if key in running.refused:
+                return self._new_step(
+                    running, step, StepState.DENIED, "Das hat der Nutzer schon abgelehnt."
+                )
+            step = self._new_step(running, step, StepState.WAITING)
+            answer = await self._ask(running, step)
+            if answer not in ("once", "task"):
+                running.refused.add(key)
+                return self._change_step(
+                    running, replace(step, state=StepState.DENIED, result=answer)
+                )
+            if answer == "task":
+                running.granted.add(call.name)
+            step = self._change_step(running, replace(step, state=StepState.RUNNING))
+        else:
+            step = self._new_step(running, step, StepState.RUNNING)
+        return await self._execute(running, step, action)
+
+    async def _ask(self, running: _Running, step: Step) -> str:
+        """Wait for the user: "once", "task", or the reason why the action must not run."""
+        waiting = asyncio.get_running_loop().create_future()
+        running.approvals[step.id] = waiting
+        try:
+            async with asyncio.timeout(self._settings.approval_timeout_s):
+                answer = await waiting
+            return "Der Nutzer hat das abgelehnt." if answer == "deny" else answer
+        except TimeoutError:
+            return "Die Anfrage ist ohne Antwort abgelaufen."
+        except asyncio.CancelledError:
+            self._change_step(
+                running, replace(step, state=StepState.DENIED, result="Vom Nutzer abgebrochen.")
+            )
+            raise
+        finally:
+            del running.approvals[step.id]
+
+    async def _execute(self, running: _Running, step: Step, action: Action) -> Step:
+        undo = ""
+
+        def save_undo(data: str) -> None:
+            nonlocal undo
+            undo = data
+            self._store.save_step(replace(step, undo=data))
+
+        def work() -> tuple[StepState, str]:
+            try:
+                return StepState.OK, self._toolbox.execute(action, save_undo)
+            except (ToolError, StorageError) as e:
+                return StepState.ERROR, str(e)
+            except Exception:
+                log.exception("Tool %s failed", action.call.name)
+                return StepState.ERROR, "Interner Fehler, Details stehen im Protokoll."
+
+        job = asyncio.ensure_future(asyncio.to_thread(work))
+        cancelled = False
+        while not job.done():
+            try:
+                await asyncio.wait([job])
+            except asyncio.CancelledError:
+                # A change that has begun is completed and recorded before the task ends.
+                cancelled = True
+        state, result = job.result()
+        result = _shorten(result, self._result_budget(running))
+        # A failed change has either not begun or can still be reversed by hand.
+        step = replace(step, state=state, result=result, undo=undo if state is StepState.OK else "")
+        step = self._change_step(running, step)
+        if cancelled:
+            raise asyncio.CancelledError
+        return step
+
+    def _result_budget(self, running: _Running) -> int:
+        free = running.free_tokens - cost(step_messages(running.steps))
+        return max(MIN_RESULT_TOKENS, free - MIN_RESULT_TOKENS * 3)
+
+    def _new_step(self, running: _Running, step: Step, state: StepState, result: str = "") -> Step:
+        step = self._store.add_step(running.ref, replace(step, state=state, result=result))
+        running.steps.append(step)
+        self._show_step(running, step, text="")
+        return step
+
+    def _change_step(self, running: _Running, step: Step) -> Step:
+        self._store.save_step(step)
+        running.steps = [step if s.id == step.id else s for s in running.steps]
+        self._show_step(running, step, text=running.view.text)
+        return step
+
+    def _show_step(self, running: _Running, step: Step, text: str) -> None:
+        running.view = running.view.model_copy(
+            update={"steps": list(map(_step_view, running.steps)), "text": text}
+        )
+        event = p.StepChanged(task_id=running.ref.turn_id, step=_step_view(step))
+        self._publish(running.ref.session_id, event)
+
+    def _text_added(self, running: _Running, text: str) -> None:
+        if running.first_text_s is None:
+            running.first_text_s = time.monotonic() - running.start
+        running.view = running.view.model_copy(update={"text": running.view.text + text})
+        event = p.TextAdded(task_id=running.ref.turn_id, text=text)
+        self._publish(running.ref.session_id, event)
 
     def _thinking(self, running: _Running, state: str) -> None:
         running.view = running.view.model_copy(update={"thinking": state})
@@ -184,7 +376,7 @@ class Orchestrator:
             state = TaskState.CANCELLED
         elif error := task.exception():
             state = TaskState.FAILED
-            if isinstance(error, ModelError):
+            if isinstance(error, (ModelError, StorageError)):
                 running.notices.append(str(error))
             else:
                 log.error("Answer failed", exc_info=error)
@@ -211,6 +403,8 @@ class Orchestrator:
             self._summarising[session_id] = job
             job.add_done_callback(lambda job: self._summarised(session_id, job))
 
+    # Summarising
+
     async def _summarise(self, session_id: int) -> None:
         """Shorten a long session while the user is idle. A new question cancels this."""
         limit = self._input_limit(Profile.BACKGROUND)
@@ -219,7 +413,7 @@ class Orchestrator:
         old = turns_to_summarise(
             turns,
             old_summary,
-            above=min(self._settings.summarise_above_tokens, limit * 2 // 3),
+            above=min(self._settings.summarise_above_tokens, limit // 2),
             keep=min(self._settings.keep_recent_tokens, limit // 3),
             limit=limit - (estimate_tokens(old_summary.text) if old_summary else 0),
         )
@@ -241,7 +435,11 @@ class Orchestrator:
         # Let Ollama read the shortened conversation now, not when the user asks again.
         context = build_context(turns, summary, "", limit)
         warm_up = ChatRequest(
-            self._system, context.messages, Profile.BACKGROUND, max_output_tokens=1
+            self._system,
+            context.messages,
+            Profile.BACKGROUND,
+            self._toolbox.schemas,
+            max_output_tokens=1,
         )
         async with aclosing(self._model.stream(warm_up)) as events:
             async for _ in events:
@@ -255,7 +453,10 @@ class Orchestrator:
 
     def _input_limit(self, profile: Profile) -> int:
         reserved = self._settings.profile(profile).max_output_tokens + 500
-        return self._settings.context_tokens - reserved - estimate_tokens(self._system)
+        schemas = sum(
+            estimate_tokens(s.description + repr(s.parameters)) for s in self._toolbox.schemas
+        )
+        return self._settings.context_tokens - reserved - estimate_tokens(self._system) - schemas
 
     def _publish(self, session_id: int, event: p.ServerEvent) -> None:
         for client, attached in list(self._clients.items()):
@@ -265,3 +466,27 @@ class Orchestrator:
     def _sessions_changed(self) -> None:
         for client in list(self._clients):
             client(p.SessionsChanged())
+
+
+def _can_undo(step: Step) -> bool:
+    return bool(step.undo) and not step.undone and step.state in (StepState.OK, StepState.UNKNOWN)
+
+
+def _step_view(step: Step) -> p.StepView:
+    return p.StepView(
+        id=step.id,
+        text_before=step.text_before,
+        title=step.title,
+        detail=step.detail,
+        state=step.state,
+        result=step.result,
+        can_undo=_can_undo(step),
+        undone=step.undone,
+    )
+
+
+def _shorten(text: str, tokens: int) -> str:
+    if estimate_tokens(text) <= tokens:
+        return text
+    note = "\n[… gekürzt, weil der Platz für diese Aufgabe nicht reicht]"
+    return text.encode()[: tokens * 3 - 100].decode(errors="ignore") + note

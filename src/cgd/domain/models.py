@@ -1,7 +1,8 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from enum import StrEnum
+from enum import IntEnum, StrEnum
+from pathlib import Path
 from typing import Any, Literal
 
 
@@ -86,6 +87,59 @@ class TaskState(StrEnum):
     FAILED = "failed"
 
 
+class Risk(IntEnum):
+    READ = 0
+    REVERSIBLE = 1
+    EXTERNAL = 2
+    DESTRUCTIVE = 3
+    SENSITIVE = 4
+    ADMIN = 5
+
+
+@dataclass(frozen=True, slots=True)
+class Action:
+    """A validated tool call. Title and detail are produced by code, not by the model."""
+
+    call: ToolCall
+    risk: Risk
+    title: str
+    detail: str = ""
+    reads: tuple[Path, ...] = ()
+    writes: tuple[Path, ...] = ()
+    expected: str = ""  # state of the target that the user saw when deciding
+
+
+@dataclass(frozen=True, slots=True)
+class Decision:
+    outcome: Literal["allow", "ask", "deny"]
+    reason: str = ""
+
+
+class StepState(StrEnum):
+    WAITING = "waiting"
+    RUNNING = "running"
+    OK = "ok"
+    ERROR = "error"
+    DENIED = "denied"
+    UNKNOWN = "unknown"  # interrupted by a crash
+
+
+@dataclass(frozen=True, slots=True)
+class Step:
+    """One tool call within a turn, as it is saved."""
+
+    id: int
+    round: int  # calls that the model requested together share a round
+    text_before: str  # what the model wrote before the first call of the round
+    call: ToolCall
+    title: str
+    detail: str = ""
+    state: StepState = StepState.RUNNING
+    result: str = ""
+    undo: str = ""  # how to reverse the change; empty if nothing was changed
+    undone: bool = False
+
+
 @dataclass(frozen=True, slots=True)
 class Turn:
     """A question and what was shown as its answer, which is partial unless completed."""
@@ -94,6 +148,7 @@ class Turn:
     question: str
     answer: str
     state: TaskState
+    steps: tuple[Step, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

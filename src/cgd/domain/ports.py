@@ -1,13 +1,18 @@
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
 from typing import Protocol
 
 from cgd.domain.models import (
+    Action,
     ChatRequest,
+    Decision,
     ModelEvent,
     Profile,
     SessionInfo,
+    Step,
     Summary,
     TaskState,
+    ToolCall,
+    ToolSchema,
     Turn,
     TurnRef,
 )
@@ -22,6 +27,29 @@ class ChatModel(Protocol):
         ...
 
 
+class Policy(Protocol):
+    def decide(self, action: Action) -> Decision:
+        """Deterministic and without a model: this is what limits the assistant."""
+        ...
+
+
+class Toolbox(Protocol):
+    """The methods block and are therefore called in a thread. They raise `ToolError`."""
+
+    @property
+    def schemas(self) -> tuple[ToolSchema, ...]: ...
+
+    def prepare(self, call: ToolCall) -> Action:
+        """Validate a call and describe its effect without changing anything."""
+        ...
+
+    def execute(self, action: Action, save_undo: Callable[[str], None]) -> str:
+        """Carry out an authorised action. `save_undo` is called before anything changes."""
+        ...
+
+    def undo(self, data: str) -> str: ...
+
+
 class ConversationStore(Protocol):
     """Synchronous on purpose: writes are short, and must also succeed during cancellation."""
 
@@ -30,6 +58,16 @@ class ConversationStore(Protocol):
         ...
 
     def finish_turn(self, turn: TurnRef, answer: str, state: TaskState) -> None: ...
+
+    def add_step(self, turn: TurnRef, step: Step) -> Step:
+        """Save a new step; the returned one has its id."""
+        ...
+
+    def save_step(self, step: Step) -> None:
+        """Save state, result and undo data of an existing step."""
+        ...
+
+    def step(self, session_id: int, step_id: int) -> tuple[TurnRef, Step] | None: ...
 
     def turns(self, session_id: int) -> Sequence[Turn]:
         """All turns of a session in order, including those that ended without an answer."""

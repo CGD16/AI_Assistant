@@ -488,6 +488,16 @@ python -m pip install --group dev        # only for tests and checks
 
 Both can run at the same time and share their conversations. The service only accepts connections from this computer, and a browser has to be signed in once through `uv run cgd web`.
 
+### What the assistant may do with files
+
+| | Default | Setting |
+|---|---|---|
+| Read | `~/Documents`, `~/Downloads`, `~/Desktop/Projekte` and the working directory | `CGD_READ_DIRS='["~/Documents"]'` |
+| Create, copy, move, change | only `~/cgd-workspace`, and only after you approve | `CGD_WRITE_DIR` |
+| Never | credentials such as `.env`, SSH keys, password files, `.git`, browser data | – |
+
+Every change can be undone, as long as the file has not been changed since. The assistant has no tool to delete files, run programs or access the internet.
+
 Conversations are stored unencrypted in `~/.local/share/cgd/cgd.db`. The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ---
@@ -498,7 +508,7 @@ Conversations are stored unencrypted in `~/.local/share/cgd/cgd.db`. The archite
 
 The architecture is defined. Text chat with a local model works in the browser and in the terminal; conversations are saved, and long ones are shortened automatically.
 
-Next: image input and traces, then tools with permissions (Phase 2).
+It can read files and, with approval, change files in one directory. Next in Phase 2: web research.
 
 Future development will follow the incremental roadmap described above.
 

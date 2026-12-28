@@ -7,13 +7,14 @@ from types import FrameType
 
 from cgd import protocol as p
 from cgd.clients.connection import Service, ServiceError, send
-from cgd.domain.models import Profile, TaskState
+from cgd.domain.models import Profile, StepState, TaskState
 
 HELP = """\
 /denken <Frage>  gründlich nachdenken (deutlich langsamer)
 /neu             neues Gespräch beginnen
 /gespräche       letzte Gespräche anzeigen
 /öffnen <Nr>     ein früheres Gespräch fortsetzen
+/rückgängig      letzte Änderung an Dateien zurücknehmen
 /web             diese Gespräche im Browser öffnen
 /hilfe           diese Hilfe
 /ende            beenden (auch Strg+D)
@@ -60,6 +61,8 @@ class Terminal:
                         self._list()
                     case "/öffnen":
                         self._open(rest)
+                    case "/rückgängig":
+                        self._undo()
                     case "/web":
                         print(f"Einmal gültiger Link: {self._service.login_url()}")
                     case "/denken" if rest:
@@ -93,6 +96,40 @@ class Terminal:
         if isinstance(snapshot, p.Snapshot) and snapshot.turns and not snapshot.turns[-1].answer:
             print(f"Unbeantwortet geblieben: {shorten(snapshot.turns[-1].question)}")
 
+    def _show_step(self, step: p.StepView) -> None:
+        state = {
+            StepState.OK: "✓",
+            StepState.ERROR: "✗ fehlgeschlagen:",
+            StepState.DENIED: "✗ nicht ausgeführt:",
+        }.get(step.state)
+        if state:
+            print(dim(f"\n{state} {_printable(step.title)}"))
+            if step.state is not StepState.OK:
+                print(dim(f"  {_printable(step.result)}"))
+
+    def _undo(self) -> None:
+        if self._session_id is None:
+            print("In diesem Gespräch wurde noch nichts geändert.")
+            return
+        with self._service.attach(self._session_id) as socket:
+            snapshot = p.server_event.validate_json(socket.recv())
+            assert isinstance(snapshot, p.Snapshot)
+            steps = [s for turn in snapshot.turns for s in turn.steps if s.can_undo]
+            if not steps:
+                print("Hier gibt es nichts rückgängig zu machen.")
+                return
+            send(socket, p.UndoStep(step_id=steps[-1].id))
+            while True:
+                match p.server_event.validate_json(socket.recv(timeout=30)):
+                    case p.StepChanged(step=step) if step.id == steps[-1].id:
+                        print(f"Rückgängig gemacht: {_printable(step.title)}")
+                        return
+                    case p.ErrorEvent(message=message):
+                        print(message)
+                        return
+                    case _:
+                        pass
+
     def _ask(self, text: str, profile: Profile) -> None:
         question = p.InputText.model_construct(text=text, profile=profile)
         with _interrupt_flag() as interrupted, self._service.attach(self._session_id) as socket:
@@ -116,6 +153,17 @@ class Terminal:
                         print(dim("denkt nach ..."), flush=True)
                     case p.TextAdded() if event.task_id == task_id:
                         print(event.text, end="", flush=True)
+                    case p.StepChanged(step=step) if (
+                        task_id is not None and event.task_id == task_id
+                    ):
+                        if step.state is StepState.WAITING:
+                            decision = _ask_approval(step)
+                            if decision is None:
+                                send(socket, p.CancelTask(task_id=event.task_id))
+                            else:
+                                send(socket, decision)
+                        else:
+                            self._show_step(step)
                     case p.TaskFinished() if event.task_id == task_id:
                         _show_end(event)
                         return
@@ -124,6 +172,38 @@ class Terminal:
                         return
                     case _:
                         pass
+
+
+def _ask_approval(step: p.StepView) -> p.DecideApproval | None:
+    """The user's decision, or None to cancel the whole answer."""
+    print(f"\n{_printable(step.title)}")
+    lines = step.detail.splitlines()
+    for line in lines[:40]:
+        print(dim(f"  │ {_printable(line)}"))
+    if len(lines) > 40:
+        print(dim(f"  │ … {len(lines) - 40} weitere Zeilen, vollständig auf der Webseite"))
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        while True:
+            answer = input("Erlauben? [j]a, [a]lle dieser Art in dieser Aufgabe, [n]ein: ")
+            match answer.strip().lower():
+                case "j" | "ja":
+                    return p.DecideApproval(step_id=step.id, decision="once")
+                case "a" | "alle":
+                    return p.DecideApproval(step_id=step.id, decision="task")
+                case "n" | "nein":
+                    return p.DecideApproval(step_id=step.id, decision="deny")
+                case _:
+                    pass
+    except (KeyboardInterrupt, EOFError):
+        return None
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
+def _printable(text: str) -> str:
+    """Without control characters, which could hide or change what the terminal shows."""
+    return "".join(c if c.isprintable() else " " if c == "\t" else "�" for c in text)
 
 
 def _show_end(event: p.TaskFinished) -> None:

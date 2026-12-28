@@ -345,8 +345,8 @@ Defined in `cgd/protocol.py`. Messages are JSON objects with a `type`.
 
 | Direction | Types |
 |---|---|
-| Client → service | `session.attach`, `input.text`, `task.cancel`; later `input.image`, `approval.decide`, `playback.truncated` |
-| Service → client | `session.snapshot`, `task.started`, `task.thinking`, `text.delta`, `task.finished`, `sessions.changed`, `error`; later `tool.*`, `approval.*`, `notification` |
+| Client → service | `session.attach`, `input.text`, `task.cancel`; `approval.decide`, `step.undo`; later `input.image`, `playback.truncated` |
+| Service → client | `session.snapshot`, `task.started`, `task.thinking`, `text.delta`, `task.step`, `task.finished`, `sessions.changed`, `error`; later `notification` |
 
 **Reconnecting works through snapshots, not sequence numbers.** On `session.attach`, the service sends all finished turns plus the text of a running answer, and registers the client in the same step. Later deltas therefore continue without a gap or a duplicate, and the service needs no replay buffer. An answer continues when its client disconnects. A client that reads too slowly is disconnected and catches up through a new snapshot.
 
@@ -1087,6 +1087,14 @@ Combine closely related functions, but never mix risk classes: `mail(action="sen
 
 ## 15. Security and permissions
 
+**Implemented so far** (file tools, `cgd/policy/files.py` and `cgd/tools/files.py`): fixed read directories, one working directory for changes, blocked credential files, approval of every change, undo with backups, and a record of every call in the `tool_calls` table. It deliberately differs from the design below in three points:
+
+- Paths outside the permitted directories are refused, not offered for approval.
+- Every change needs approval, also reversible ones. "For this task" extends an approval to further calls of the same tool within one answer. Taint tracking is therefore not needed yet; it becomes necessary together with web access.
+- An approval refers to the id of a stored, unchangeable action instead of a hash. Before execution, the tool checks that the file is still in the state that was shown.
+
+Open: sandbox, standing grants, hash chain of the audit log, removal of old backups.
+
 ### 15.1 Threat model
 
 | Threat | Example | Main control |
@@ -1700,7 +1708,7 @@ client_event_adapter: TypeAdapter[ClientEvent] = TypeAdapter(ClientEvent)
 
 ## 21. First implementation plan
 
-Goal: Phase 1, in steps that each leave a working, tested program. Status: steps 1–9 are implemented; step 10, image attachment and structured logging are open.
+Goal: Phase 1, in steps that each leave a working, tested program. Status: steps 1–9 are implemented; step 10, image attachment and structured logging are open. Of Phase 2, the policy, the file tools, approvals and undo are implemented; web research, application launch and the sandbox are open. In a set of 20 German requests, run twice, `qwen3.5:27b` chose the right tool, or none, in 40 of 40 cases **[M]**.
 
 | Step | Build | Verify |
 |---|---|---|

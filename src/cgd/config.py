@@ -23,7 +23,7 @@ class ProfileSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     temperature: float = 0.7
-    max_output_tokens: int = Field(default=2000, gt=0)
+    max_output_tokens: int = Field(default=4000, gt=0)
     max_thinking_tokens: int = Field(default=0, ge=0, description="0 turns thinking off")
 
 
@@ -34,8 +34,13 @@ def _default_profiles() -> dict[Profile, ProfileSettings]:
             temperature=0.6, max_output_tokens=6000, max_thinking_tokens=3000
         ),
         Profile.BACKGROUND: ProfileSettings(temperature=0, max_output_tokens=1200),
-        Profile.TOOLS: ProfileSettings(temperature=0.2, max_output_tokens=1500),
+        Profile.TOOLS: ProfileSettings(temperature=0.2, max_output_tokens=4000),
     }
+
+
+def _default_read_dirs() -> list[Path]:
+    home = Path.home()
+    return [home / "Documents", home / "Downloads", home / "Desktop" / "Projekte"]
 
 
 class Settings(BaseSettings):
@@ -47,6 +52,10 @@ class Settings(BaseSettings):
 
     assistant_name: str = "JARVIS"
     data_dir: Path = Field(default_factory=_default_data_dir)
+    # The assistant may read both, but change files only in `write_dir`.
+    read_dirs: list[Path] = Field(default_factory=_default_read_dirs)
+    write_dir: Path = Field(default_factory=lambda: Path.home() / "cgd-workspace")
+    approval_timeout_s: float = Field(default=1800, gt=0)
     ollama_url: str = "http://127.0.0.1:11434"
     model: str = "qwen3.5:27b"
     # Ollama reloads the model when this changes, so every request uses the same value.

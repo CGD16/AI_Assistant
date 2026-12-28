@@ -1,6 +1,8 @@
 import fcntl
+import json
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, Any
@@ -12,8 +14,18 @@ from sqlalchemy import Connection, Engine, create_engine, event, func, insert, s
 from sqlalchemy.exc import SQLAlchemyError
 
 from cgd.domain.errors import StorageError
-from cgd.domain.models import Profile, SessionInfo, Summary, TaskState, Turn, TurnRef
-from cgd.storage.schema import messages, sessions, summaries, tasks
+from cgd.domain.models import (
+    Profile,
+    SessionInfo,
+    Step,
+    StepState,
+    Summary,
+    TaskState,
+    ToolCall,
+    Turn,
+    TurnRef,
+)
+from cgd.storage.schema import messages, sessions, summaries, tasks, tool_calls
 
 
 class SqliteStore:
@@ -36,6 +48,15 @@ class SqliteStore:
                     .where(tasks.c.state == TaskState.RUNNING)
                     .values(state=TaskState.FAILED, finished_at=_now())
                 )
+                for old, new, result in (
+                    (StepState.WAITING, StepState.DENIED, "Nicht ausgeführt: Dienst beendet."),
+                    (StepState.RUNNING, StepState.UNKNOWN, "Unterbrochen, Ergebnis unbekannt."),
+                ):
+                    db.execute(
+                        update(tool_calls)
+                        .where(tool_calls.c.state == old)
+                        .values(state=new, result=result, updated_at=_now())
+                    )
         except BaseException:
             self.close()
             raise
@@ -92,7 +113,64 @@ class SqliteStore:
             .order_by(tasks.c.id)
         )
         with self._transaction() as db:
-            return [Turn(i, q, a, TaskState(s)) for i, q, a, s in db.execute(query)]
+            steps: dict[int, list[Step]] = {}
+            for row in db.execute(
+                select(tool_calls)
+                .join(tasks, tasks.c.id == tool_calls.c.task_id)
+                .where(tasks.c.session_id == session_id)
+                .order_by(tool_calls.c.id)
+            ):
+                steps.setdefault(row.task_id, []).append(_step(row))
+            return [
+                Turn(i, q, a, TaskState(s), tuple(steps.get(i, ())))
+                for i, q, a, s in db.execute(query)
+            ]
+
+    def add_step(self, turn: TurnRef, step: Step) -> Step:
+        now = _now()
+        with self._transaction() as db:
+            step_id = _insert(
+                db,
+                tool_calls,
+                task_id=turn.turn_id,
+                round=step.round,
+                text_before=step.text_before,
+                name=step.call.name,
+                arguments=json.dumps(dict(step.call.arguments), ensure_ascii=False),
+                title=step.title,
+                detail=step.detail,
+                state=step.state,
+                result=step.result,
+                undo=step.undo,
+                created_at=now,
+                updated_at=now,
+            )
+        return replace(step, id=step_id)
+
+    def save_step(self, step: Step) -> None:
+        now = _now()
+        with self._transaction() as db:
+            db.execute(
+                update(tool_calls)
+                .where(tool_calls.c.id == step.id)
+                .values(
+                    state=step.state,
+                    result=step.result,
+                    undo=step.undo,
+                    undone_at=now if step.undone else None,
+                    updated_at=now,
+                )
+            )
+
+    def step(self, session_id: int, step_id: int) -> tuple[TurnRef, Step] | None:
+        query = (
+            select(tool_calls)
+            .join(tasks, tasks.c.id == tool_calls.c.task_id)
+            .where(tasks.c.session_id == session_id, tool_calls.c.id == step_id)
+        )
+        with self._transaction() as db:
+            row = db.execute(query).first()
+        return (TurnRef(session_id, row.task_id), _step(row)) if row else None
 
     def summary(self, session_id: int) -> Summary | None:
         query = (
@@ -151,6 +229,21 @@ class SqliteStore:
         except SQLAlchemyError as e:
             reason = getattr(e, "orig", None) or e
             raise StorageError(f"Datenbankfehler in {self._path}: {reason}") from e
+
+
+def _step(row: Any) -> Step:
+    return Step(
+        id=row.id,
+        round=row.round,
+        text_before=row.text_before,
+        call=ToolCall(row.name, json.loads(row.arguments)),
+        title=row.title,
+        detail=row.detail,
+        state=StepState(row.state),
+        result=row.result,
+        undo=row.undo,
+        undone=row.undone_at is not None,
+    )
 
 
 def _now() -> str:

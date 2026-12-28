@@ -12,7 +12,10 @@ from cgd.config import Settings
 from cgd.domain.models import Finished, TextDelta
 from cgd.llm.fake import FakeModel
 from cgd.orchestrator.service import Orchestrator
+from cgd.policy.files import FilePolicy, FileScope
 from cgd.storage.store import SqliteStore
+from cgd.tools.files import FileTools
+from cgd.tools.registry import ToolRegistry
 
 TOKEN = "geheim"
 BEARER = {"Authorization": f"Bearer {TOKEN}"}
@@ -30,9 +33,10 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
     async def share() -> float:
         return 1.0
 
-    app = create_app(
-        settings, Orchestrator(model, store, settings, "s", "s"), Auth(TOKEN, 8765), share
-    )
+    scope = FileScope([], settings.write_dir, settings.data_dir)
+    tools = ToolRegistry(FileTools(scope, settings.data_dir / "undo"))
+    orchestrator = Orchestrator(model, store, settings, "s", "s", tools, FilePolicy(scope))
+    app = create_app(settings, orchestrator, Auth(TOKEN, 8765), share)
     with TestClient(app, base_url=ORIGIN) as client:
         yield client
     store.close()
@@ -82,6 +86,9 @@ def test_chat_over_websocket(client: TestClient):
         assert socket.receive_json()["type"] == "error"
         socket.send_json({"type": "session.attach", "session_id": 99})
         assert "gibt es nicht" in socket.receive_json()["message"]
+        for event in ({"type": "approval.decide", "decision": "once"}, {"type": "step.undo"}):
+            socket.send_json({**event, "step_id": 1})
+            assert socket.receive_json()["type"] == "error"
         socket.send_json({"type": "session.attach", "session_id": None})
         assert socket.receive_json()["turns"] == []
         socket.send_json({"type": "input.text", "text": "Hi"})

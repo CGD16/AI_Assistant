@@ -1,5 +1,6 @@
 import asyncio
 import time
+from pathlib import Path
 
 import pytest
 
@@ -15,6 +16,7 @@ from cgd.domain.models import (
     ToolSchema,
 )
 from cgd.llm.ollama import OllamaModel
+from cgd.policy.files import FileScope
 
 pytestmark = pytest.mark.gpu
 
@@ -57,7 +59,11 @@ def test_calculates_correctly_after_short_answers():
     async def go() -> str:
         model = OllamaModel(Settings())
         try:
-            events = model.stream(ChatRequest(system_prompt("JARVIS"), history))
+            events = model.stream(
+                ChatRequest(
+                    system_prompt(Settings(), FileScope([], Path("/w"), Path("/d"))), history
+                )
+            )
             return "".join([e.text async for e in events if isinstance(e, TextDelta)])
         finally:
             await model.aclose()

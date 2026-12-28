@@ -13,12 +13,19 @@ from cgd.domain.models import (
     Finished,
     ModelEvent,
     Profile,
+    Step,
+    StepState,
     TaskState,
     TextDelta,
+    ToolCall,
+    ToolCallRequested,
 )
 from cgd.llm.fake import FakeModel
-from cgd.orchestrator.service import Orchestrator
+from cgd.orchestrator.service import MAX_ROUNDS, Orchestrator
+from cgd.policy.files import FilePolicy, FileScope
 from cgd.storage.store import SqliteStore
+from cgd.tools.files import FileTools
+from cgd.tools.registry import ToolRegistry
 
 END = Finished("stop", 10, 5, 50.0)
 
@@ -83,7 +90,13 @@ def run(
     **settings: Any,
 ) -> None:
     async def go() -> None:
-        orchestrator = Orchestrator(model, store, Settings(**settings), "sys", "summarise")
+        config = Settings(**settings)
+        config.write_dir.mkdir(exist_ok=True)
+        scope = FileScope([], config.write_dir, config.data_dir)
+        tools = ToolRegistry(FileTools(scope, config.data_dir / "undo"))
+        orchestrator = Orchestrator(
+            model, store, config, "sys", "summarise", tools, FilePolicy(scope)
+        )
         try:
             await scenario(orchestrator)
         finally:
@@ -243,3 +256,186 @@ def test_a_new_question_cancels_the_pending_summary(store: SqliteStore):
     run(store, model, scenario, summarise_above_tokens=1000, summarise_after_idle_s=60)
     assert store.summary(1) is None
     assert all(r.profile is Profile.CHAT for r in model.requests)
+
+
+# Tools
+
+
+def write(name: str, content: str = "neu") -> ToolCallRequested:
+    return ToolCallRequested(ToolCall("write_file", {"path": name, "content": content}))
+
+
+def read(name: str) -> ToolCallRequested:
+    return ToolCallRequested(ToolCall("read_file", {"path": name}))
+
+
+async def waiting_step(client: Client) -> int:
+    async with asyncio.timeout(3):
+        while True:
+            for event in client.events:
+                if isinstance(event, p.StepChanged) and event.step.state is StepState.WAITING:
+                    client.events.remove(event)
+                    return event.step.id
+            await asyncio.sleep(0)
+
+
+def start(o: Orchestrator, session: int | None = None) -> Client:
+    client = Client()
+    o.attach(client, session)
+    o.submit(client, "los", Profile.CHAT)
+    return client
+
+
+@pytest.fixture
+def workspace() -> Path:
+    path = Settings().write_dir
+    path.mkdir()
+    return path
+
+
+def test_approved_change_runs_and_can_be_undone(store: SqliteStore, workspace: Path):
+    model = FakeModel(
+        [TextDelta("Ich lege sie an."), write("a.txt"), END],
+        [TextDelta("Fertig."), END],
+        [TextDelta("ok"), END],
+    )
+
+    async def scenario(o: Orchestrator) -> None:
+        client = start(o)
+        step_id = await waiting_step(client)
+        assert not (workspace / "a.txt").exists()
+        o.decide(client, step_id, "once")
+        assert (await client.finished()).state is TaskState.COMPLETED
+        assert (workspace / "a.txt").read_text() == "neu"
+        with pytest.raises(RequestError, match="schon entschieden"):
+            o.decide(client, step_id, "deny")
+
+        stranger = Client()
+        o.attach(stranger, None)
+        with pytest.raises(RequestError):
+            o.undo(stranger, step_id)
+        o.undo(client, step_id)
+        assert not (workspace / "a.txt").exists()
+        assert client.last(p.StepChanged).step.undone
+        with pytest.raises(RequestError):
+            o.undo(client, step_id)
+        await start(o, 1).finished()
+
+    run(store, model, scenario)
+    turn = store.turns(1)[0]
+    assert (turn.answer, turn.steps[0].text_before) == ("Fertig.", "Ich lege sie an.")
+    # Within the turn and afterwards, the model sees the same messages (plus the undo).
+    second, third = (r.messages for r in model.requests[1:])
+    assert third[:2] == second[:2] and "rückgängig" in third[2].content
+    assert second[2].role == "tool" and "angelegt" in second[2].content
+
+
+def test_refused_change_does_not_run_and_is_not_asked_again(store: SqliteStore, workspace: Path):
+    model = FakeModel([write("a"), END], [write("a"), END], [TextDelta("Gut."), END])
+
+    async def scenario(o: Orchestrator) -> None:
+        client = start(o)
+        o.decide(client, await waiting_step(client), "deny")
+        await client.finished()
+
+    run(store, model, scenario)
+    assert list(workspace.iterdir()) == []
+    assert [s.state for s in store.turns(1)[0].steps] == [StepState.DENIED] * 2
+
+
+def test_approval_for_the_task_covers_only_that_tool_and_task(store: SqliteStore, workspace: Path):
+    move = ToolCallRequested(ToolCall("move_path", {"source": "a", "target": "c"}))
+    model = FakeModel(
+        [write("a"), write("b"), move, END], [TextDelta("1"), END], [write("d"), END], [END]
+    )
+
+    async def scenario(o: Orchestrator) -> None:
+        client = start(o)
+        o.decide(client, await waiting_step(client), "task")
+        o.decide(client, await waiting_step(client), "deny")  # the move, not the second file
+        await client.finished()
+        client = start(o, 1)
+        o.decide(client, await waiting_step(client), "deny")
+        await client.finished()
+
+    run(store, model, scenario)
+    assert sorted(f.name for f in workspace.iterdir()) == ["a", "b"]
+
+
+def test_forbidden_and_invalid_calls_are_reported_to_the_model(store: SqliteStore):
+    shell = ToolCallRequested(ToolCall("shell", {"command": "rm -rf ~"}))
+    model = FakeModel([read("/etc/passwd"), write("/tmp/x"), shell, END], [TextDelta("Ok"), END])
+
+    async def scenario(o: Orchestrator) -> None:
+        await start(o).finished()
+
+    run(store, model, scenario)
+    states = [s.state for s in store.turns(1)[0].steps]
+    assert states == [StepState.DENIED, StepState.DENIED, StepState.ERROR]
+    results = model.requests[1].messages[2:]
+    assert ["Nicht ausgeführt" in m.content for m in results] == [True, True, False]
+    assert "root:" not in repr(results)
+
+
+@pytest.mark.parametrize("how", ["cancel", "timeout", "shutdown"])
+def test_unanswered_approval_never_runs(store: SqliteStore, workspace: Path, how: str):
+    model = FakeModel([write("a"), END], [TextDelta("Schade."), END])
+
+    async def scenario(o: Orchestrator) -> None:
+        client = start(o)
+        await waiting_step(client)
+        if how == "cancel":
+            o.cancel(1)
+        if how != "shutdown":
+            await client.finished()
+
+    run(store, model, scenario, approval_timeout_s=0.05 if how == "timeout" else 60)
+    assert list(workspace.iterdir()) == []
+    assert store.turns(1)[0].steps[0].state is StepState.DENIED
+
+
+def test_reconnecting_client_sees_the_open_request(store: SqliteStore, workspace: Path):
+    model = FakeModel([TextDelta("Moment."), write("a"), END], [TextDelta("Ja."), END])
+
+    async def scenario(o: Orchestrator) -> None:
+        first = start(o)
+        step_id = await waiting_step(first)
+        o.detach(first)
+        second = Client()
+        o.attach(second, 1)
+        active = second.last(p.Snapshot).active
+        assert active and (active.text, active.steps[0].text_before) == ("", "Moment.")
+        assert active.steps[0].state is StepState.WAITING
+        o.decide(second, step_id, "once")
+        await second.finished()
+
+    run(store, model, scenario)
+    assert (workspace / "a").exists()
+
+
+def test_endless_tool_use_stops(store: SqliteStore, workspace: Path):
+    (workspace / "a").write_text("wort " * 2000)
+    model = FakeModel(*([read("a"), END] for _ in range(MAX_ROUNDS)), [TextDelta("Ende"), END])
+
+    async def scenario(o: Orchestrator) -> None:
+        end = await start(o).finished()
+        assert end.notice and "umfangreich" in end.notice
+
+    run(store, model, scenario)
+    assert model.requests[-1].tools == ()
+    assert all(r.tools for r in model.requests[:-1])
+
+
+def test_crash_leaves_a_clear_state(tmp_path: Path):
+    data = tmp_path / "crashed"
+    store = SqliteStore(data)
+    ref = store.begin_turn(None, "F", Profile.CHAT)
+    call = ToolCall("write_file", {})
+    for state in (StepState.WAITING, StepState.RUNNING):
+        store.add_step(ref, Step(0, 0, "", call, "t", state=state))
+    store.close()
+    reopened = SqliteStore(data)
+    turn = reopened.turns(1)[0]
+    assert turn.state is TaskState.FAILED
+    assert [s.state for s in turn.steps] == [StepState.DENIED, StepState.UNKNOWN]
+    reopened.close()

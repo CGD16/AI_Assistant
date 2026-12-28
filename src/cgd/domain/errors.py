@@ -6,6 +6,10 @@ class RequestError(Exception):
     """A request cannot be accepted. The message is safe to show to the user."""
 
 
+class ToolError(Exception):
+    """A tool could not do its work. The message is shown to the user and to the model."""
+
+
 class ModelError(Exception):
     """The model could not answer. The message is safe to show to the user."""
 

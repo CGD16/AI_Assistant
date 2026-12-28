@@ -1,11 +1,11 @@
 :root {
   --bg: #ffffff; --side: #f3f5f6; --text: #1b2326; --muted: #5a686e; --line: #d8dfe2;
-  --accent: #0e7490; --on-accent: #ffffff; --mine: #e3f1f5; --code: #f3f5f6; --bad: #b3261e;
+  --accent: #0e7490; --on-accent: #ffffff; --mine: #e3f1f5; --code: #f3f5f6; --bad: #b3261e; --good: #17693a;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #12181b; --side: #182023; --text: #e4eaec; --muted: #9aa8ad; --line: #2c383d;
-    --accent: #4fc0dc; --on-accent: #08242c; --mine: #1b3841; --code: #1c262a; --bad: #ff9b92;
+    --accent: #4fc0dc; --on-accent: #08242c; --mine: #1b3841; --code: #1c262a; --bad: #ff9b92; --good: #7fd6a0;
   }
 }
 * { box-sizing: border-box; }
@@ -69,3 +69,20 @@ textarea { width: 100%; resize: none; max-height: 40vh; padding: .7rem .9rem; bo
   #sidebar { display: none; position: fixed; inset: 0 auto 0 0; width: min(18rem, 85vw); z-index: 1; }
   #sidebar.open { display: flex; box-shadow: 0 0 0 100vmax rgb(0 0 0 / .4); }
 }
+
+.steps > .answer { margin-bottom: .75rem; }
+.step { border: 1px solid var(--line); border-radius: 10px; padding: .55rem .85rem; margin: 0 0 .75rem; font-size: .92rem; }
+.step.waiting { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.step-head { display: flex; justify-content: space-between; gap: 1rem; }
+.step-title { overflow-wrap: anywhere; }
+.step-state { color: var(--muted); white-space: nowrap; }
+.step.waiting .step-state { color: var(--accent); font-weight: 600; }
+.step.error .step-state, .step.denied .step-state, .step.unknown .step-state { color: var(--bad); }
+.step-result { margin: .35rem 0 0; color: var(--muted); overflow-wrap: anywhere; }
+.step summary { cursor: pointer; color: var(--muted); width: fit-content; }
+.step pre { margin: .4rem 0 0; max-height: 22rem; overflow: auto; background: var(--code); border-radius: 6px; padding: .6rem .8rem; font: .85rem/1.45 ui-monospace, monospace; }
+.step .added { color: var(--good); }
+.step .removed { color: var(--bad); }
+.step-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .6rem; }
+.step-actions button { padding: .3rem .75rem; }
+.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }

@@ -25,7 +25,10 @@ from cgd.domain.errors import StorageError
 from cgd.llm.gateway import ModelGateway
 from cgd.llm.ollama import OllamaModel
 from cgd.orchestrator.service import Orchestrator
+from cgd.policy.files import FilePolicy, FileScope, display
 from cgd.storage.store import SqliteStore
+from cgd.tools.files import FileTools
+from cgd.tools.registry import ToolRegistry
 
 
 def prompt(name: str, /, **values: str) -> str:
@@ -35,8 +38,13 @@ def prompt(name: str, /, **values: str) -> str:
     return text
 
 
-def system_prompt(name: str) -> str:
-    return prompt("system", name=name)
+def system_prompt(settings: Settings, scope: FileScope) -> str:
+    return prompt(
+        "system",
+        name=settings.assistant_name,
+        read_dirs=", ".join(map(display, scope.read_dirs)),
+        write_dir=display(scope.write_dir),
+    )
 
 
 def serve(
@@ -47,12 +55,19 @@ def serve(
     store = SqliteStore(settings.data_dir)
     try:
         model = OllamaModel(settings)
+        try:
+            settings.write_dir.expanduser().mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise ServiceError(f"Kein Zugriff auf {settings.write_dir}: {e.strerror}") from e
+        scope = FileScope(settings.read_dirs, settings.write_dir, settings.data_dir)
         orchestrator = Orchestrator(
             ModelGateway(model, settings),
             store,
             settings,
-            system_prompt(settings.assistant_name),
+            system_prompt(settings, scope),
             prompt("summarise"),
+            ToolRegistry(FileTools(scope, settings.data_dir / "undo")),
+            FilePolicy(scope),
         )
         auth = Auth(load_or_create_token(settings.data_dir / "token"), settings.port)
         app = create_app(settings, orchestrator, auth, model.gpu_share)

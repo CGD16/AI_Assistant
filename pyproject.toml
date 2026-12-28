@@ -62,7 +62,8 @@ layers = [
     "cgd.app",
     "cgd.api | cgd.clients",
     "cgd.orchestrator",
-    "cgd.llm | cgd.storage",
+    "cgd.llm | cgd.storage | cgd.tools",
+    "cgd.policy",
     "cgd.config",
     "cgd.protocol",
     "cgd.domain",
@@ -77,6 +78,8 @@ source_modules = [
     "cgd.clients",
     "cgd.orchestrator",
     "cgd.llm",
+    "cgd.tools",
+    "cgd.policy",
     "cgd.config",
     "cgd.protocol",
     "cgd.domain",
@@ -88,10 +91,17 @@ allow_indirect_imports = true
 name = "The orchestrator only knows ports, not implementations"
 type = "forbidden"
 source_modules = ["cgd.orchestrator"]
-forbidden_modules = ["cgd.llm", "cgd.storage"]
+forbidden_modules = ["cgd.llm", "cgd.storage", "cgd.tools", "cgd.policy"]
 
 [[tool.importlinter.contracts]]
 name = "Clients only use the protocol"
 type = "forbidden"
 source_modules = ["cgd.clients"]
-forbidden_modules = ["cgd.api", "cgd.orchestrator", "cgd.llm", "cgd.storage"]
+forbidden_modules = [
+    "cgd.api",
+    "cgd.orchestrator",
+    "cgd.llm",
+    "cgd.storage",
+    "cgd.tools",
+    "cgd.policy",
+]
