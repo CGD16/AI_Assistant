@@ -137,3 +137,20 @@ def test_addresses_in_questions():
         "a.example/x_(y)", "heise.de", "b.example/c", "c.example?q=1",
     ]  # fmt: skip
     assert list(urls_in("Schreib an anna@firma.de")) == []
+
+
+def test_applications_need_approval_and_only_get_readable_files():
+    def start(*reads: Path, exposure: Exposure = Exposure()) -> Decision:  # noqa: B008
+        return POLICY.decide(
+            Action(CALL, Risk.REVERSIBLE, "", reads=reads, app=Path("x")), exposure
+        )
+
+    assert start() == start(DOCS / "a.pdf") == Decision("ask")
+    assert not start(exposure=WEB).grantable
+    assert start(Path("/etc/passwd")).outcome == start(DOCS / ".env").outcome == "deny"
+    # An application must never hide behind a call that is allowed without asking.
+    for action in (
+        Action(CALL, Risk.READ, "", reads=(DOCS / "a",), app=Path("x")),
+        Action(CALL, Risk.READ, "", query="x", app=Path("x")),
+    ):
+        assert POLICY.decide(action, Exposure()).outcome == "deny"

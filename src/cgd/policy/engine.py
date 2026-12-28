@@ -23,7 +23,7 @@ class AssistantPolicy:
 
     def decide(self, action: Action, exposure: Exposure) -> Decision:
         if action.query or action.url:
-            if action.reads or action.writes or action.risk is not Risk.READ:
+            if action.reads or action.writes or action.app or action.risk is not Risk.READ:
                 return NOT_ENABLED
             if action.query and action.url:
                 return NOT_ENABLED
@@ -36,15 +36,21 @@ class AssistantPolicy:
                 if reason := self._scope.refusal(path, write=write):
                     return Decision("deny", reason)
         match action.risk:
-            case Risk.READ if action.reads and not action.writes:
+            case Risk.REVERSIBLE if action.app and not action.writes:
+                return _ask(exposure)
+            case Risk.READ if action.reads and not (action.writes or action.app):
                 return Decision("allow")
-            case Risk.REVERSIBLE if action.writes:
-                # A page may have suggested the change, so the user has to see each one.
-                return (
-                    Decision("ask", FROM_WEB, grantable=False) if exposure.web else Decision("ask")
-                )
+            case Risk.REVERSIBLE if action.writes and not action.app:
+                return _ask(exposure)
             case _:
                 return NOT_ENABLED
+
+
+def _ask(exposure: Exposure) -> Decision:
+    if exposure.web:
+        # A page may have suggested the action, so the user has to see each one.
+        return Decision("ask", FROM_WEB, grantable=False)
+    return Decision("ask")
 
 
 def _search(exposure: Exposure) -> Decision:

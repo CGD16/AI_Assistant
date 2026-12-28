@@ -29,8 +29,10 @@ from cgd.orchestrator.service import MAX_ROUNDS, Orchestrator
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope
 from cgd.storage.store import SqliteStore
+from cgd.tools.desktop import DesktopTools
 from cgd.tools.files import FileTools
 from cgd.tools.registry import ToolRegistry
+from cgd.tools.sandbox import Sandbox
 from cgd.tools.web import WebTools
 
 END = Finished("stop", 10, 5, 50.0)
@@ -101,7 +103,10 @@ def run(
         config.write_dir.mkdir(exist_ok=True)
         scope = FileScope([], config.write_dir, config.data_dir)
         tools = ToolRegistry(
-            FileTools(scope, config.data_dir / "undo"), WebTools(config.searxng_url)
+            FileTools(scope, config.data_dir / "undo"),
+            WebTools(config.searxng_url),
+            Sandbox(scope, config.data_dir / "runs"),
+            DesktopTools(scope),
         )
         orchestrator = Orchestrator(
             model, store, config, "sys", "summarise", tools, AssistantPolicy(scope)

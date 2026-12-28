@@ -1,4 +1,3 @@
-import runpy
 import stat
 from collections.abc import Iterator
 from pathlib import Path
@@ -16,8 +15,10 @@ from cgd.orchestrator.service import Orchestrator
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope
 from cgd.storage.store import SqliteStore
+from cgd.tools.desktop import DesktopTools
 from cgd.tools.files import FileTools
 from cgd.tools.registry import ToolRegistry
+from cgd.tools.sandbox import Sandbox
 from cgd.tools.web import WebTools
 
 TOKEN = "geheim"
@@ -38,10 +39,13 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
 
     scope = FileScope([], settings.write_dir, settings.data_dir)
     tools = ToolRegistry(
-        FileTools(scope, settings.data_dir / "undo"), WebTools("http://127.0.0.1:1")
+        FileTools(scope, settings.data_dir / "undo"),
+        WebTools("http://127.0.0.1:1"),
+        Sandbox(scope, settings.data_dir / "runs"),
+        DesktopTools(scope),
     )
     orchestrator = Orchestrator(model, store, settings, "s", "s", tools, AssistantPolicy(scope))
-    app = create_app(settings, orchestrator, Auth(TOKEN, 8765, settings.site_url), share)
+    app = create_app(settings, orchestrator, Auth(TOKEN, 8765), share)
     with TestClient(app, base_url=ORIGIN) as client:
         yield client
     store.close()
@@ -115,62 +119,3 @@ def test_token_file_is_private_and_reused(tmp_path: Path):
     token = load_or_create_token(path)
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert load_or_create_token(path) == token
-
-
-# The published page
-
-SITE = {"Origin": "https://cgd16.github.io"}
-
-
-def pair(client: TestClient) -> str:
-    code = client.post("/api/site-code", headers=BEARER).json()["code"]
-    answer = client.post("/api/site-login", headers=SITE, json={"code": code})
-    assert client.post("/api/site-login", headers=SITE, json={"code": code}).status_code == 401
-    return answer.json()["token"]
-
-
-def test_published_page_gets_access_only_after_pairing(client: TestClient):
-    preflight = client.options("/api/site-login", headers=SITE)
-    assert preflight.headers["access-control-allow-origin"] == SITE["Origin"]
-    # Not even the permanent token helps, and the page cannot create a code for itself.
-    assert client.get("/api/sessions", headers={**SITE, **BEARER}).status_code == 401
-    assert client.post("/api/site-code", headers={**SITE, **BEARER}).status_code == 401
-    token = pair(client)
-    assert token != TOKEN
-    bearer = {"Authorization": f"Bearer {token}"}
-    assert client.get("/api/sessions", headers={**SITE, **bearer}).json() == []
-    assert client.post("/api/site-code", headers={**SITE, **bearer}).status_code == 401
-    protocols = {"Sec-WebSocket-Protocol": f"cgd, {token}"}
-    with client.websocket_connect("/ws", headers={**HOST, **SITE, **protocols}) as socket:
-        assert socket.accepted_subprotocol == "cgd"
-        socket.send_json({"type": "session.attach", "session_id": None})
-        assert socket.receive_json()["turns"] == []
-
-
-def test_access_of_the_published_page_is_useless_elsewhere(client: TestClient):
-    token = pair(client)
-    for origin in ({"Origin": "https://evil.example"}, {"Origin": ORIGIN}, {}):
-        headers = {**origin, "Authorization": f"Bearer {token}"}
-        answer = client.get("/api/sessions", headers=headers)
-        assert answer.status_code == 401
-        assert "access-control-allow-origin" not in answer.headers
-        protocols = {"Sec-WebSocket-Protocol": f"cgd, {token}"}
-        with (
-            pytest.raises(WebSocketDisconnect),
-            client.websocket_connect("/ws", headers={**HOST, **origin, **protocols}),
-        ):
-            pass
-    code = client.post("/api/site-code", headers=BEARER).json()["code"]
-    evil = client.post(
-        "/api/site-login", headers={"Origin": "https://evil.example"}, json={"code": code}
-    )
-    assert evil.status_code == 403
-    assert client.get("/login", params={"code": code}).status_code == 401
-
-
-def test_published_page_is_built_from_the_local_one(tmp_path: Path):
-    script = Path(__file__).parents[2] / "deploy" / "site" / "build.py"
-    runpy.run_path(str(script))["build"](tmp_path)
-    page = (tmp_path / "index.html").read_text()
-    assert "/static/" not in page and "cgd-online" in page and "script-src 'self'" in page
-    assert (tmp_path / "app.js").exists() and (tmp_path / "vendor" / "purify.js").exists()

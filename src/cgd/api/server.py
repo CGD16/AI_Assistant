@@ -11,7 +11,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.websockets import WebSocketDisconnect
 
 from cgd import protocol as p
-from cgd.api.auth import COOKIE, SUBPROTOCOL, Auth
+from cgd.api.auth import COOKIE, Auth
 from cgd.api.gpu import read_gpu
 from cgd.config import Settings
 from cgd.domain.errors import RequestError, StorageError
@@ -45,15 +45,7 @@ def create_app(
     async def headers(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        from_site = request.headers.get("origin") == auth.site_origin
-        if from_site and request.method == "OPTIONS":
-            response = Response(status_code=204)
-            response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
-        else:
-            response = await call_next(request)
-        if from_site:
-            response.headers["Access-Control-Allow-Origin"] = auth.site_origin
-            response.headers["Vary"] = "Origin"
+        response = await call_next(request)
         response.headers["Content-Security-Policy"] = CSP
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -75,21 +67,6 @@ def create_app(
         if not auth.has_header(request):
             raise HTTPException(401)
         return {"code": auth.new_code()}
-
-    @app.post("/api/site-code")
-    async def site_code(request: Request) -> dict[str, str]:
-        if not (auth.allows(request) and auth.has_header(request)):
-            raise HTTPException(401)
-        return {"code": auth.new_site_code()}
-
-    @app.post("/api/site-login")
-    async def site_login(request: Request, body: p.SiteLogin) -> dict[str, str]:
-        if request.headers.get("origin") != auth.site_origin:
-            raise HTTPException(403)
-        token = auth.redeem_site(body.code)
-        if token is None:
-            raise HTTPException(401, "Der Code ist abgelaufen.")
-        return {"token": token}
 
     @app.get("/login")
     async def login(code: str) -> Response:
@@ -130,8 +107,7 @@ def create_app(
         if not auth.allows(socket):
             await socket.close(1008)
             return
-        offered = socket.scope.get("subprotocols", [])
-        await socket.accept(subprotocol=SUBPROTOCOL if SUBPROTOCOL in offered else None)
+        await socket.accept()
         await _serve_client(socket, orchestrator)
 
     app.mount("/static", StaticFiles(packages=[("cgd", "web")]))

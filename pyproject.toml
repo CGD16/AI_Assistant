@@ -10,6 +10,7 @@ dependencies = [
     "httpx>=0.28",
     "pydantic>=2.14",
     "pydantic-settings>=2.16",
+    "pyside6-webengine>=6.12",
     "sqlalchemy>=2.1",
     "trafilatura>=2.0",
     "uvicorn>=0.38",
@@ -37,10 +38,11 @@ packages = ["src/cgd"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-m 'not gpu and not network'"
+addopts = "-m 'not gpu and not network and not memory'"
 markers = [
     "gpu: needs a running Ollama server with the configured model",
     "network: needs internet access and the SearXNG container",
+    "memory: exceeds a memory limit on purpose, which makes GNOME warn that memory is full",
 ]
 
 [tool.ruff]
@@ -54,6 +56,8 @@ include = ["src", "tests"]
 typeCheckingMode = "strict"
 venvPath = "."
 venv = ".venv"
+# Not the project folder itself, where cgd.py would be found instead of the package.
+executionEnvironments = [{ root = "src" }, { root = "tests", extraPaths = ["src"] }]
 
 [tool.importlinter]
 root_package = "cgd"

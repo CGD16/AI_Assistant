@@ -157,10 +157,6 @@ server_event: TypeAdapter[ServerEvent] = TypeAdapter(ServerEvent)
 # REST
 
 
-class SiteLogin(Wire):
-    code: str
-
-
 class SessionView(Wire):
     id: int
     title: str

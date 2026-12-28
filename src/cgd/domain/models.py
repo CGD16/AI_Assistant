@@ -109,6 +109,7 @@ class Action:
     expected: str = ""  # state of the target that the user saw when deciding
     query: str = ""  # text sent to search engines
     url: str = ""  # address of a web page to load
+    app: Path | None = None  # desktop application to start, outside the sandbox
 
 
 class Origin(StrEnum):

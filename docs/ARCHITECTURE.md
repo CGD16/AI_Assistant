@@ -41,7 +41,7 @@ Scope labels: **Essential** (needed for a usable assistant), **Optional** (usefu
 
 ## 1. Executive summary
 
-CGD is a **local, single-user, modular monolith**: one asynchronous Python process (the *daemon*) that owns all state, plus thin clients (terminal, voice, later desktop and web) that connect over one WebSocket protocol. Model inference runs outside the process in Ollama.
+CGD is a **local, single-user, modular monolith**: one asynchronous Python process (the *daemon*) that owns all state, plus thin clients (terminal, app window, browser, later voice) that connect over one WebSocket protocol. Model inference runs outside the process in Ollama.
 
 The decisions that shape everything else:
 
@@ -69,7 +69,7 @@ flowchart TB
     subgraph Clients["Clients (thin, no business logic)"]
         CLI["Terminal client"]
         Voice["Voice client"]
-        Web["Web / desktop UI (later)"]
+        Web["App window and browser"]
     end
     subgraph Daemon["cgd daemon (one asyncio process)"]
         API["API: WebSocket + REST"]
@@ -1096,7 +1096,13 @@ Combine closely related functions, but never mix risk classes: `mail(action="sen
 
 Web pages are loaded by `cgd/tools/web.py`: http and https on the standard ports only, no credentials in addresses, no cookies. The host name is resolved first, every address must be public, and the connection goes to exactly the checked address, so a second lookup cannot lead into the local network. Redirects are checked in the same way. Remaining gaps: an injected page can still influence the text of an answer, and a file that contains web content counts as private, not as untrusted.
 
-Open: sandbox, standing grants, hash chain of the audit log, removal of old backups.
+Programs run through `cgd/tools/sandbox.py`: `systemd-run --user --scope` sets the limits, and `bwrap` creates new namespaces without network, home directory or D-Bus. The working directory is the lower layer of an overlay. A program can therefore use its files under their normal names, while every change lands in a separate directory that becomes a new result folder. Blocked credential files are hidden. Remaining gaps: the sandbox shares the kernel with the system, so a kernel vulnerability could break it, and `/usr` is readable. The output counts as private once the working directory contains files.
+
+`cgd/tools/desktop.py` starts applications and opens files with `gio`, outside the sandbox and with the user's rights. Files that could execute code are not opened. Both always ask.
+
+The app window (`cgd/clients/window.py`) shows the local interface with Qt WebEngine. It cannot leave the address of the local service; links open in the normal browser.
+
+Open: standing grants, hash chain of the audit log, removal of old backups.
 
 ### 15.1 Threat model
 
@@ -1149,7 +1155,7 @@ flowchart TD
 - **Sandbox.** `bwrap` with read-only system directories, one writable work directory, no home directory, no D-Bus, a cleared environment and no network by default. `systemd-run --user` limits memory, CPU, process count and time.
 - **Command validation.** Argument lists and an allowlist of programs. Do not attempt to recognise dangerous shell strings with patterns; that approach is easy to bypass.
 - **Secrets.** Kept in GNOME Keyring and injected by the tool at execution. The model sees only a name such as `mail_account`. Output passes a redaction filter before it reaches context or logs.
-- **Authentication.** Bind to loopback, or better a Unix socket with mode 0600. Loopback TCP needs a random token **and** an `Origin` check, otherwise any website you visit could try to connect to the local WebSocket. The published page (`cgd online`) is the only foreign origin that is accepted: it exchanges a single-use code for a separate token that is valid only from that origin and until the service stops. Its content security policy only permits connections to this computer. The remaining risk is a changed page, since its scripts could then also approve actions.
+- **Authentication.** Bind to loopback, or better a Unix socket with mode 0600. Loopback TCP needs a random token **and** an `Origin` check, otherwise any website you visit could try to connect to the local WebSocket.
 - **Audit log.** Append-only table: time, principal, tool, redacted arguments, decision and rule, approver, result, trace ID. A hash chain reveals accidental or casual tampering; it does not stop an attacker with your account rights.
 - **Rate limits.** Per tool and task, for example 30 fetches per task and 5 external messages per hour **[E]**. A global stop command cancels all tasks and revokes temporary grants.
 
@@ -1711,7 +1717,7 @@ client_event_adapter: TypeAdapter[ClientEvent] = TypeAdapter(ClientEvent)
 
 ## 21. First implementation plan
 
-Goal: Phase 1, in steps that each leave a working, tested program. Status: steps 1–9 are implemented; step 10, image attachment and structured logging are open. Of Phase 2, the policy, the file tools, web research, approvals, taint and undo are implemented; application launch and the sandbox are open. With 35 German requests, 16 of them run twice, `qwen3.5:27b` chose the right tool, or none, in 51 of 51 cases **[M]**. It needs an explicit rule for this: before that, it answered questions about recent events from outdated memory, and once invented sources. The service therefore points out links that occur in no tool result.
+Goal: Phase 1, in steps that each leave a working, tested program. Status: steps 1–9 are implemented; step 10, image attachment and structured logging are open. Of Phase 2, the policy, the file tools, web research, approvals, taint, undo, application launch and the sandbox are implemented. With 35 German requests, 16 of them run twice, `qwen3.5:27b` chose the right tool, or none, in 51 of 51 cases **[M]**. It needs an explicit rule for this: before that, it answered questions about recent events from outdated memory, and once invented sources. The service therefore points out links that occur in no tool result.
 
 | Step | Build | Verify |
 |---|---|---|

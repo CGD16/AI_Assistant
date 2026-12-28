@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import re
+import threading
 import time
 from collections.abc import Callable, Sequence
 from contextlib import aclosing
@@ -327,6 +328,7 @@ class Orchestrator:
 
     async def _execute(self, running: _Running, step: Step, action: Action) -> Step:
         undo = ""
+        stop = threading.Event()
 
         def save_undo(data: str) -> None:
             nonlocal undo
@@ -335,7 +337,7 @@ class Orchestrator:
 
         def work() -> tuple[StepState, ToolOutput]:
             try:
-                return StepState.OK, self._toolbox.execute(action, save_undo)
+                return StepState.OK, self._toolbox.execute(action, save_undo, stop.is_set)
             except (ToolError, StorageError) as e:
                 return StepState.ERROR, ToolOutput(str(e))
             except Exception:
@@ -353,10 +355,12 @@ class Orchestrator:
             except asyncio.CancelledError:
                 # A change that has begun is completed and recorded before the task ends.
                 cancelled = True
+                stop.set()
         state, output = job.result()
         result = _shorten(output.text, self._result_budget(running))
         # A failed change has either not begun or can still be reversed by hand.
         step = replace(step, state=state, result=result, undo=undo if state is StepState.OK else "")
+        step = replace(step, origin=output.origin, links=output.links)
         step = self._change_step(running, step)
         if cancelled:
             raise asyncio.CancelledError

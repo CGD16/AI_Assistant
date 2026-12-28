@@ -9,8 +9,10 @@ from cgd.domain.errors import ToolError
 from cgd.domain.models import Action, Exposure, ToolCall
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope
+from cgd.tools.desktop import DesktopTools
 from cgd.tools.files import MAX_READ_CHARS, FileTools
 from cgd.tools.registry import ToolRegistry
+from cgd.tools.sandbox import Sandbox
 from cgd.tools.web import WebTools
 
 
@@ -23,7 +25,10 @@ class Bench:
         self.outside.mkdir()
         scope = FileScope([self.docs], self.work, root / "data")
         self.tools = ToolRegistry(
-            FileTools(scope, root / "data" / "undo"), WebTools("http://127.0.0.1:1")
+            FileTools(scope, root / "data" / "undo"),
+            WebTools("http://127.0.0.1:1"),
+            Sandbox(scope, root / "data" / "runs"),
+            DesktopTools(scope),
         )
         self.policy = AssistantPolicy(scope)
         self.undo_data = ""
@@ -34,7 +39,9 @@ class Bench:
 
     def execute(self, action: Action) -> str:
         assert self.policy.decide(action, Exposure()).outcome != "deny"
-        return self.tools.execute(action, lambda data: setattr(self, "undo_data", data)).text
+        return self.tools.execute(
+            action, lambda data: setattr(self, "undo_data", data), lambda: False
+        ).text
 
     def run(self, name: str, **arguments: Any) -> str:
         return self.execute(self.prepare(name, **arguments))

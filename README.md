@@ -6,7 +6,7 @@ CGD is a personal AI assistant designed to go beyond traditional chatbot capabil
 
 The long-term vision is to develop an AI system that acts as an intelligent interface between the user and their digital environment.
 
-**Status:** Phase 1 is almost complete, Phase 2 is in progress. CGD chats in the browser and in the terminal, reads files, changes them with approval, and searches the internet, with a language model that runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
+**Status:** Phase 1 is almost complete, Phase 2 is in progress. CGD runs as a desktop app. It reads files, changes them with approval, searches the internet, runs small programs in a sandbox and starts applications, with a language model that runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
 
 ---
 
@@ -195,13 +195,14 @@ In use today:
 | Database | SQLite, SQLAlchemy Core, Alembic | Conversations, tool calls, migrations |
 | Web search | SearXNG in a Docker container | Searching without account or API key |
 | Web reading | httpx, trafilatura | Loading pages and extracting their text |
-| Web interface | HTML, CSS and JavaScript without a build step | Chat in the browser |
+| Interface | HTML, CSS and JavaScript without a build step | Chat in the app and in the browser |
+| App window | PySide6 with Qt WebEngine | Shows the interface in its own window |
+| Sandbox | bubblewrap, systemd | Runs programs without internet or access to personal files |
 
 Planned:
 
 | Component | Technology | Phase |
 |---|---|---|
-| Sandbox | bubblewrap | 2 |
 | Speech-to-Text | faster-whisper | 3 |
 | Text-to-Speech | Qwen3-TTS, with Piper as fallback | 3 |
 | Voice activity detection | Silero VAD | 3 |
@@ -247,6 +248,8 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 - [x] Implement conversation management.
 - [x] Introduce configuration management.
 - [x] Add a web interface.
+- [x] Add a desktop app.
+- [ ] Offer the app as a download.
 - [ ] Add structured logging and traces.
 - [ ] Attach images to messages.
 
@@ -263,10 +266,10 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 - [x] Add function calling.
 - [x] Integrate web research.
 - [x] Implement file operations.
-- [ ] Launch applications.
+- [x] Launch applications.
 - [x] Introduce permission management.
 - [x] Undo changes to files.
-- [ ] Run programs in a sandbox.
+- [x] Run programs in a sandbox.
 
 **Expected result:** CGD can execute practical tasks instead of only generating responses.
 
@@ -375,6 +378,7 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 
 ```text
 AI_Assistant/
+├── cgd.py                # starts the app: python cgd.py
 ├── src/cgd/
 │   ├── app.py            # command line, connects all parts
 │   ├── config.py         # settings
@@ -383,14 +387,13 @@ AI_Assistant/
 │   ├── orchestrator/     # conversation flow, tool calls, approvals
 │   ├── llm/              # Ollama, GPU access
 │   ├── policy/           # what is allowed, for files and the web
-│   ├── tools/            # file and web tools
+│   ├── tools/            # files, web, sandbox, applications
 │   ├── storage/          # SQLite and migrations
 │   ├── api/              # HTTP and WebSocket server, sign-in
-│   ├── clients/          # terminal client
-│   ├── web/              # page shown in the browser
+│   ├── clients/          # app window, terminal
+│   ├── web/              # interface shown in the app and the browser
 │   └── prompts/          # instructions for the model
 ├── deploy/searxng/       # container for the search engine
-├── deploy/site/          # builds the published page
 ├── docs/ARCHITECTURE.md
 ├── tests/                # unit, and contract tests against real services
 ├── environment.yml       # conda
@@ -398,7 +401,7 @@ AI_Assistant/
 └── uv.lock
 ```
 
-Import rules between these packages are checked automatically with `uv run lint-imports`. Directories for voice, memory and perception are added in their phases.
+Import rules between these packages are checked with `cd src && uv run lint-imports ../pyproject.toml`. Directories for voice, memory and perception are added in their phases.
 
 ---
 
@@ -406,7 +409,7 @@ Import rules between these packages are checked automatically with `uv run lint-
 
 Security is a fundamental requirement.
 
-CGD follows a permission-based execution model. What applies today is listed under [Getting Started](#what-the-assistant-may-do-with-files); isolation in a sandbox is still missing.
+CGD follows a permission-based execution model. What applies today is listed under [Getting Started](#what-the-assistant-may-do-with-files).
 
 Important principles:
 
@@ -443,17 +446,25 @@ The development of CGD follows several important principles:
 
 ## Getting Started
 
-Requires Linux, [uv](https://docs.astral.sh/uv/) and a running [Ollama](https://ollama.com) server. The default model needs a GPU with 24 GB of memory. Searching the internet also needs Docker, see [Internet search](#internet-search).
+CGD cannot be downloaded as a finished app yet, so it is started from this folder. It requires Linux, [uv](https://docs.astral.sh/uv/) and a running [Ollama](https://ollama.com) server. The default model needs a GPU with 24 GB of memory. Searching the internet also needs Docker, see [Internet search](#internet-search), and running programs needs `bubblewrap` and systemd.
 
 ```bash
-ollama pull qwen3.5:27b
-uv sync
+ollama pull qwen3.5:27b    # once
+uv sync                    # once, and after updates
+python cgd.py              # start the app
+```
+
+`cgd.py` finds the libraries installed by `uv sync` by itself, so no environment has to be activated. Closing the window ends CGD. Links open in the normal browser.
+
+Other commands:
+
+```bash
 uv run cgd web             # chat in the browser, http://localhost:8765
-uv run cgd online          # the same through the published page, see below
 uv run cgd                 # chat in the terminal, /hilfe lists the commands
 uv run pytest              # unit tests
 uv run pytest -m gpu       # tests against the real model
 uv run pytest -m network   # tests against real websites
+uv run pytest -m memory    # memory limit of the sandbox; GNOME then warns that memory is full
 ```
 
 Settings can be changed in `~/.config/cgd/config.toml` or with `CGD_*` environment variables, for example `CGD_MODEL`. All settings are listed in [config.py](src/cgd/config.py). With conda instead of uv:
@@ -461,11 +472,11 @@ Settings can be changed in `~/.config/cgd/config.toml` or with `CGD_*` environme
 ```bash
 conda env create -f environment.yml      # once
 conda activate cgd
-cgd web                                  # the same commands without "uv run"
+python cgd.py                            # the other commands work without "uv run"
 python -m pip install --group dev        # only for tests and checks
 ```
 
-Both can run at the same time and share their conversations. The service only accepts connections from this computer, and a browser has to be signed in once through `uv run cgd web`.
+App, browser and terminal can be used at the same time and share their conversations. If a service is already running, the app connects to it, so after an update an old one has to be stopped first. The service only accepts connections from this computer, and a browser has to be signed in once through `uv run cgd web`.
 
 ### What the assistant may do with files
 
@@ -475,7 +486,21 @@ Both can run at the same time and share their conversations. The service only ac
 | Create, copy, move, change | only `~/cgd-workspace`, and only after you approve | `CGD_WRITE_DIR` |
 | Never | credentials such as `.env`, SSH keys, password files, `.git`, browser data | – |
 
-Every change can be undone, as long as the file has not been changed since. The assistant has no tool to delete files or run programs.
+Every change can be undone, as long as the file has not been changed since. The assistant has no tool to delete files.
+
+### Running programs and starting applications
+
+Each of these actions needs your approval.
+
+| | What happens |
+|---|---|
+| Run a program | The assistant writes Python or Bash code, which you can read before approving it. It runs in a sandbox. |
+| Start an application | Starts an installed desktop application, as if you had clicked its icon. |
+| Open a file | Opens a file or folder in its default application. Files that could run code are refused. |
+
+A program in the sandbox has no internet access and sees only system files and `~/cgd-workspace`, without the credentials listed above. It cannot change the originals: new and changed files are placed in a new folder such as `~/cgd-workspace/ergebnis-1`, which can be undone. It is stopped after 60 seconds, or when it uses more than 4 GB of memory or writes more than 500 MB; in the last case, its files are discarded.
+
+Applications run outside the sandbox with your normal rights. The assistant can start them but not operate them.
 
 ### Internet search
 
@@ -497,16 +522,6 @@ The container starts again together with Docker until it is stopped. It only acc
 
 Addresses in the local network are never loaded. The assistant sees the text of a page, without JavaScript, logins or PDF. Search queries reach the search engines, and the pages it opens see your IP address. It is told to name its sources; links that do not occur in any result are pointed out below the answer. Search engines sometimes block automated queries, in which case fewer results are returned.
 
-### Published page
-
-[cgd16.github.io/cgd_assistent](https://cgd16.github.io/cgd_assistent/) offers the same functions as the local page. It contains only the interface: the browser connects it to the service on the same computer, so it does not work from a phone or another computer.
-
-`cgd online` starts the service if necessary and opens the page with a single-use code. The browser may ask whether the page can access the local network; this has to be allowed. Access ends when the service stops, and then needs `cgd online` again. Without that command, the page has no access.
-
-While connected, the page can do everything the local page can, including reading files and approving changes. Whoever can change the page, for example through access to the GitHub account, could misuse this. `cgd web` does not have this risk.
-
-GitHub Actions publishes the page from `src/cgd/web` after each push that changes it. This requires *Settings > Pages > Source: GitHub Actions*, and the repository name determines the address. For another address, set `CGD_SITE_URL`.
-
 ### Stored data
 
 Conversations are stored unencrypted in `~/.local/share/cgd/cgd.db`. The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -517,13 +532,13 @@ Conversations are stored unencrypted in `~/.local/share/cgd/cgd.db`. The archite
 
 | Area | State |
 |---|---|
-| Text chat in browser and terminal | Works |
+| Text chat in the app, the browser and the terminal | Works |
 | Saved conversations, automatic shortening of long ones | Works |
 | Reading, creating, copying, moving and changing files, with approval and undo | Works |
 | Internet search and reading web pages, with sources | Works |
-| Published page that connects to the local service | Works after publishing |
+| Running programs in a sandbox, starting applications | Works |
+| App as a download | Open, for now started with `python cgd.py` |
 | Image input, structured logging | Open, Phase 1 |
-| Launching applications, sandbox | Open, Phase 2 |
 | Voice, long-term memory, automation, perception | Planned, Phases 3 to 8 |
 
 Known limits: PDF and Office files cannot be read yet, and conversations cannot be deleted in the interface.

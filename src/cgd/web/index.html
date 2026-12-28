@@ -12,30 +12,10 @@
 <script src="/static/app.js" defer></script>
 </head>
 <body>
-<section id="welcome" hidden>
-  <div>
-    <h1>CGD</h1>
-    <p>Dein persönlicher Assistent. Modell, Dateien und Gespräche bleiben auf deinem Computer, diese Seite ist nur die Bedienoberfläche.</p>
-    <div id="pair" hidden>
-      <button id="connect" class="primary" type="button">Mit CGD verbinden</button>
-      <p>Dein Browser fragt eventuell, ob diese Seite auf Geräte oder Apps im lokalen Netzwerk zugreifen darf. Erlaube das, sonst kann sie CGD nicht erreichen.</p>
-    </div>
-    <div id="how">
-      <h2>So verbindest du dich</h2>
-      <p>Starte auf dem Computer, auf dem CGD installiert ist, diesen Befehl. Er öffnet diese Seite mit einem Einmal-Code:</p>
-      <pre>cgd online</pre>
-      <p>Von anderen Geräten aus, zum Beispiel vom Handy, funktioniert die Seite nicht. <a href="https://github.com/CGD16/AI_Assistant#getting-started">Installation</a></p>
-    </div>
-    <p id="pair-error" role="alert"></p>
-    <h2>Funktionen</h2>
-    <div id="features" class="cards"></div>
-  </div>
-</section>
 <aside id="sidebar">
   <div class="brand" id="name">CGD</div>
   <button id="new" type="button">Neues Gespräch</button>
   <nav id="sessions" aria-label="Gespräche"></nav>
-  <button id="disconnect" type="button" hidden>Verbindung trennen</button>
   <dl id="status">
     <div><dt>Modell</dt><dd id="s-model">–</dd></div>
     <div><dt>GPU-Speicher</dt><dd id="s-memory">–</dd></div>

@@ -18,6 +18,7 @@ from cgd.domain.errors import ToolError
 from cgd.domain.models import Action, Risk, ToolCall
 from cgd.policy.files import FileScope, display, resolve
 from cgd.tools.arguments import Arguments
+from cgd.tools.sandbox import tree_state
 
 MAX_TEXT_BYTES = 5_000_000
 MAX_COPY_BYTES = 500_000_000
@@ -306,6 +307,14 @@ class FileTools:
                 _rename(target, source)
                 _remove_empty(record["folders"])
                 return f"{display(source)} ist wieder am alten Ort."
+            case "folder":
+                path = self._changeable(record["path"])
+                if not path.is_dir():
+                    raise ToolError(f"{display(path)} gibt es nicht mehr.")
+                if tree_state(path) != record["state"]:
+                    raise ToolError(f"{display(path)} wurde inzwischen geändert und bleibt so.")
+                shutil.move(path, self._new_backup())
+                return f"{display(path)} wurde wieder entfernt."
             case _:
                 raise ToolError("Diese Änderung lässt sich nicht rückgängig machen.")
 

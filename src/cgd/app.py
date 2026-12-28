@@ -18,7 +18,7 @@ from pydantic import ValidationError
 
 from cgd.api.auth import Auth, load_or_create_token
 from cgd.api.server import create_app
-from cgd.clients.connection import Service, ServiceError, online_url
+from cgd.clients.connection import Service, ServiceError
 from cgd.clients.terminal import Terminal
 from cgd.config import USER_CONFIG, Settings
 from cgd.domain.errors import StorageError
@@ -28,8 +28,10 @@ from cgd.orchestrator.service import Orchestrator
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope, display
 from cgd.storage.store import SqliteStore
+from cgd.tools.desktop import DesktopTools
 from cgd.tools.files import FileTools
 from cgd.tools.registry import ToolRegistry
+from cgd.tools.sandbox import Sandbox
 from cgd.tools.web import WebTools
 
 
@@ -50,11 +52,7 @@ def system_prompt(settings: Settings, scope: FileScope) -> str:
 
 
 def serve(
-    settings: Settings,
-    *,
-    open_browser: bool = False,
-    online: bool = False,
-    stop_with_parent: bool = False,
+    settings: Settings, *, open_browser: bool = False, stop_with_parent: bool = False
 ) -> None:
     """Run the service until it is interrupted."""
     listener = _listen(settings.port)
@@ -73,23 +71,21 @@ def serve(
             system_prompt(settings, scope),
             prompt("summarise"),
             ToolRegistry(
-                FileTools(scope, settings.data_dir / "undo"), WebTools(settings.searxng_url)
+                FileTools(scope, settings.data_dir / "undo"),
+                WebTools(settings.searxng_url),
+                Sandbox(scope, settings.data_dir / "runs"),
+                DesktopTools(scope),
             ),
             AssistantPolicy(scope),
         )
-        auth = Auth(
-            load_or_create_token(settings.data_dir / "token"), settings.port, settings.site_url
-        )
+        auth = Auth(load_or_create_token(settings.data_dir / "token"), settings.port)
         app = create_app(settings, orchestrator, auth, model.gpu_share)
         server = uvicorn.Server(
             uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=3)
         )
         if open_browser:
             # The socket already accepts connections, so the browser cannot be too early.
-            if online:
-                url = online_url(settings.site_url, auth.new_site_code(), settings.port)
-            else:
-                url = f"http://localhost:{settings.port}/login?code={auth.new_code()}"
+            url = f"http://localhost:{settings.port}/login?code={auth.new_code()}"
             print(f"{settings.assistant_name} läuft auf http://localhost:{settings.port}")
             print("Beenden mit Strg+C", flush=True)
             _browse(url)
@@ -137,7 +133,7 @@ def _running_service(settings: Settings) -> Generator[Service]:
         yield service
         return
     process = subprocess.Popen(
-        [sys.executable, "-m", "cgd.app", "serve", "--stop-with-parent"],
+        [sys.executable, "-P", "-m", "cgd.app", "serve", "--stop-with-parent"],
         stdin=subprocess.PIPE,
         start_new_session=True,  # Ctrl+C in the terminal must not reach the service.
     )
@@ -162,9 +158,9 @@ def _running_service(settings: Settings) -> Generator[Service]:
 def main() -> None:
     parser = argparse.ArgumentParser(prog="cgd", description="Dein persönlicher Assistent")
     commands = parser.add_subparsers(dest="command", metavar="")
+    commands.add_parser("app", help="App in einem eigenen Fenster")
     commands.add_parser("chat", help="Chat im Terminal (Standard)")
     commands.add_parser("web", help="Weboberfläche starten und im Browser öffnen")
-    commands.add_parser("online", help="mit der veröffentlichten Webseite verbinden")
     background = commands.add_parser("serve", help="nur den Dienst starten")
     background.add_argument("--stop-with-parent", action="store_true", help=argparse.SUPPRESS)
     arguments = parser.parse_args()
@@ -176,13 +172,18 @@ def main() -> None:
         sys.exit(f"Ungültige Konfiguration (CGD_*-Variablen oder {USER_CONFIG}):\n{e}")
     try:
         match arguments.command:
-            case "web" | "online" as command:
-                online = command == "online"
+            case "app":
+                # Loaded only here, because Qt is large and needs a graphical desktop.
+                from cgd.clients.window import show
+
+                with _running_service(settings) as service:
+                    show(service)
+            case "web":
                 service = Service(settings.port, settings.data_dir / "token")
                 if service.is_running():
-                    _browse(service.site_url(settings.site_url) if online else service.login_url())
+                    _browse(service.login_url())
                 else:
-                    serve(settings, open_browser=True, online=online)
+                    serve(settings, open_browser=True)
             case "serve":
                 serve(settings, stop_with_parent=arguments.stop_with_parent)
             case _:

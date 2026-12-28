@@ -46,8 +46,13 @@ class Toolbox(Protocol):
         """Validate a call and describe its effect without changing anything."""
         ...
 
-    def execute(self, action: Action, save_undo: Callable[[str], None]) -> ToolOutput:
-        """Carry out an authorised action. `save_undo` is called before anything changes."""
+    def execute(
+        self, action: Action, save_undo: Callable[[str], None], cancelled: Callable[[], bool]
+    ) -> ToolOutput:
+        """Carry out an authorised action. `save_undo` is called before anything changes.
+
+        Long actions ask `cancelled` regularly; short changes are completed regardless.
+        """
         ...
 
     def undo(self, data: str) -> str: ...
