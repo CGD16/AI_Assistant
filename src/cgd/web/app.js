@@ -8,6 +8,16 @@ const el = (tag, className, text) => {
   return node;
 };
 
+// The published page talks to the service on this computer; the local page to its own server.
+const online = document.querySelector("meta[name='cgd-online']") !== null;
+let access = null; // { port, token }, only used online
+if (online) {
+  try {
+    access = JSON.parse(localStorage.getItem("cgd-access"));
+  } catch { /* unreadable, so connect again */ }
+}
+const host = () => (online ? `127.0.0.1:${access.port}` : location.host);
+
 let socket = null;
 let retryDelay = 500;
 let sessionId = null; // the session shown by the last snapshot
@@ -134,7 +144,7 @@ function stepChanged(event) {
   if (follow) scrollToEnd();
 }
 
-let assistantName = "JARVIS";
+let assistantName = "CGD";
 function showWaiting() {
   const waiting = document.querySelector(".step.waiting") !== null;
   document.title = waiting ? `Freigabe nötig – ${assistantName}` : assistantName;
@@ -210,11 +220,49 @@ function showSnapshot(event) {
   const wanted = sessionId === null ? "#neu" : `#${sessionId}`;
   if (location.hash !== wanted) history.replaceState(null, "", wanted);
   if (event.active) startTask(event.active);
-  else if (!event.turns.length) $("messages").append(el("p", "empty", "Womit kann ich dir helfen?"));
+  else if (!event.turns.length) $("messages").append(showStart());
   updateControls();
   showWaiting();
   markCurrent();
   scrollToEnd(true);
+}
+
+// What the assistant can do. "…" marks the part that the user fills in.
+const FEATURES = [
+  ["Im Internet suchen", "Aktuelles mit Quellen", "Suche im Internet nach …"],
+  ["Webseite lesen", "Zusammenfassen oder befragen", "Fass mir diese Seite zusammen: …"],
+  ["Ordner ansehen", "Was liegt wo?", "Welche Dateien liegen in meinen Downloads?"],
+  ["Datei lesen", "Inhalt erklären oder zusammenfassen", "Lies die Datei … und fass sie zusammen."],
+  ["Dateien durchsuchen", "Nach Namen oder Inhalt", "Suche in meinen Dokumenten nach …"],
+  ["Datei schreiben", "Mit Freigabe und Rückgängig", "Schreibe eine Datei notiz.md mit folgendem Inhalt: …"],
+  ["Datei kopieren", "In den Arbeitsordner, mit Freigabe", "Kopiere die Datei … in den Arbeitsordner."],
+  ["Verschieben, umbenennen", "Im Arbeitsordner, mit Freigabe", "Benenne im Arbeitsordner die Datei … um in "],
+  ["Gründlich nachdenken", "Langsamer, für schwierige Fragen", "Denke gründlich nach: …", true],
+];
+
+function showFeatures(box, usable) {
+  box.replaceChildren(...FEATURES.map(([title, hint, text, reason]) => {
+    const card = el(usable ? "button" : "div", "card");
+    card.append(el("strong", "", title), el("span", "", hint));
+    if (usable) {
+      card.type = "button";
+      card.addEventListener("click", () => {
+        setInput(text);
+        $("reason").checked = Boolean(reason);
+        const gap = text.indexOf("…");
+        $("input").focus();
+        if (gap >= 0) $("input").setSelectionRange(gap, gap + 1);
+      });
+    }
+    return card;
+  }));
+  return box;
+}
+
+function showStart() {
+  const start = el("div", "empty");
+  start.append(el("p", "", "Womit kann ich dir helfen?"), showFeatures(el("div", "cards"), true));
+  return start;
 }
 
 const isAtEnd = () => $("scroll").scrollHeight - $("scroll").scrollTop - $("scroll").clientHeight < 60;
@@ -228,7 +276,8 @@ const isOpen = () => socket?.readyState === WebSocket.OPEN;
 const send = (event) => socket.send(JSON.stringify(event));
 
 function connect() {
-  socket = new WebSocket(`ws://${location.host}/ws`);
+  socket = online
+    ? new WebSocket(`ws://${host()}/ws`, ["cgd", access.token]) : new WebSocket(`ws://${host()}/ws`);
   socket.onopen = () => {
     retryDelay = 500;
     $("offline").hidden = true;
@@ -240,10 +289,17 @@ function connect() {
     unsent = null; // The next snapshot shows whether it was accepted.
     $("offline").hidden = false;
     updateControls();
-    setTimeout(connect, retryDelay);
+    if (!access && online) return;
+    setTimeout(reconnect, retryDelay);
     retryDelay = Math.min(retryDelay * 2, 5000);
   };
   socket.onmessage = ({ data }) => receive(JSON.parse(data));
+}
+
+async function reconnect() {
+  // A WebSocket does not say why it failed, so ask whether the access is still valid.
+  if (online && await api("/api/sessions") === "denied") disconnect("Die Verbindung ist abgelaufen.");
+  else connect();
 }
 
 function receive(event) {
@@ -275,7 +331,9 @@ function attachFromAddress() {
 
 async function api(path) {
   try {
-    const response = await fetch(path);
+    const response = await fetch(online ? `http://${host()}${path}` : path,
+      online ? { headers: { Authorization: `Bearer ${access.token}` } } : {});
+    if (online && response.status === 401) return "denied";
     return response.ok ? await response.json() : null;
   } catch {
     return null;
@@ -287,7 +345,7 @@ async function api(path) {
 let sessions = [];
 async function refreshSessions() {
   const list = await api("/api/sessions");
-  if (!list) return;
+  if (!Array.isArray(list)) return;
   sessions = list;
   $("sessions").replaceChildren(...list.map((s) => {
     const link = el("a", "", s.title);
@@ -309,9 +367,9 @@ function markCurrent() {
 }
 
 async function refreshStatus() {
-  if (document.hidden) return;
+  if (document.hidden || (online && !access)) return;
   const status = await api("/api/status");
-  if (!status) return;
+  if (!status?.model) return;
   $("name").textContent = assistantName = status.assistant_name;
   showWaiting();
   const share = status.model_gpu_share;
@@ -384,4 +442,62 @@ window.addEventListener("hashchange", () => {
 });
 
 updateControls();
-connect();
+
+// Connecting the published page
+
+function showWelcome(shown) {
+  $("welcome").hidden = !shown;
+  $("sidebar").hidden = document.querySelector("main").hidden = shown;
+}
+
+function disconnect(message = "") {
+  access = null;
+  localStorage.removeItem("cgd-access");
+  socket?.close();
+  $("pair").hidden = true;
+  $("how").hidden = false;
+  $("pair-error").textContent = message;
+  showWelcome(true);
+}
+
+async function pair(code, port) {
+  $("connect").disabled = true;
+  $("pair-error").textContent = "";
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/api/site-login`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }),
+    });
+    if (!response.ok) return disconnect("Der Code ist abgelaufen. Starte cgd online noch einmal.");
+    access = { port, token: (await response.json()).token };
+    localStorage.setItem("cgd-access", JSON.stringify(access));
+    showWelcome(false);
+    connect();
+  } catch {
+    $("pair-error").textContent =
+      "CGD ist nicht erreichbar. Läuft cgd online noch, und hast du den Zugriff im Browser erlaubt?";
+  } finally {
+    $("connect").disabled = false;
+  }
+}
+
+function startOnline() {
+  // Inside another website, clicks on approvals could be tricked out of the user.
+  if (window.top !== window.self) return;
+  showFeatures($("features"), false);
+  $("disconnect").hidden = false;
+  $("disconnect").addEventListener("click", () => disconnect());
+  const link = new URLSearchParams(location.hash.slice(1));
+  const code = link.get("code");
+  const port = Number(link.get("port"));
+  if (code && Number.isInteger(port) && port > 0 && port < 65536) {
+    history.replaceState(null, "", location.pathname);
+    $("pair").hidden = false;
+    $("how").hidden = true;
+    $("connect").addEventListener("click", () => pair(code, port));
+    showWelcome(true);
+  } else if (access) reconnect();
+  else showWelcome(true);
+}
+
+if (online) startOnline();
+else connect();

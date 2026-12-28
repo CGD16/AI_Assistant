@@ -33,6 +33,10 @@ class Service:
         code = self._request("POST", "/api/login-code").json()["code"]
         return f"http://{self._address}/login?code={code}"
 
+    def site_url(self, site: str) -> str:
+        code = self._request("POST", "/api/site-code").json()["code"]
+        return online_url(site, code, self._port)
+
     def sessions(self) -> list[p.SessionView]:
         data = self._request("GET", "/api/sessions").json()
         return [p.SessionView.model_validate(s) for s in data]
@@ -66,6 +70,11 @@ class Service:
             return {"Authorization": f"Bearer {self._token_file.read_text().strip()}"}
         except OSError as e:
             raise ServiceError(f"Zugangsdatei fehlt: {self._token_file}") from e
+
+
+def online_url(site: str, code: str, port: int) -> str:
+    """The part after # stays in the browser and is not sent to the web host."""
+    return f"{site}#code={code}&port={port}"
 
 
 def send(socket: ClientConnection, event: p.ClientEvent) -> None:

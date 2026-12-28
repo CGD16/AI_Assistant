@@ -1,7 +1,7 @@
-# CGD / JARVIS: Technical Architecture Blueprint
+# CGD: Technical Architecture Blueprint
 
 Status: design baseline, 2026-12-28. No application code exists yet.
-Naming: **CGD** is the project and Python package (`cgd`); **JARVIS** is the assistant's persona and is only a configuration value.
+Naming: **CGD** is the name of the project, the assistant and the Python package (`cgd`). The displayed name can be changed with `CGD_ASSISTANT_NAME`.
 
 **How to read the evidence in this document**
 
@@ -1149,7 +1149,7 @@ flowchart TD
 - **Sandbox.** `bwrap` with read-only system directories, one writable work directory, no home directory, no D-Bus, a cleared environment and no network by default. `systemd-run --user` limits memory, CPU, process count and time.
 - **Command validation.** Argument lists and an allowlist of programs. Do not attempt to recognise dangerous shell strings with patterns; that approach is easy to bypass.
 - **Secrets.** Kept in GNOME Keyring and injected by the tool at execution. The model sees only a name such as `mail_account`. Output passes a redaction filter before it reaches context or logs.
-- **Authentication.** Bind to loopback, or better a Unix socket with mode 0600. Loopback TCP needs a random token **and** an `Origin` check, otherwise any website you visit could try to connect to the local WebSocket.
+- **Authentication.** Bind to loopback, or better a Unix socket with mode 0600. Loopback TCP needs a random token **and** an `Origin` check, otherwise any website you visit could try to connect to the local WebSocket. The published page (`cgd online`) is the only foreign origin that is accepted: it exchanges a single-use code for a separate token that is valid only from that origin and until the service stops. Its content security policy only permits connections to this computer. The remaining risk is a changed page, since its scripts could then also approve actions.
 - **Audit log.** Append-only table: time, principal, tool, redacted arguments, decision and rule, approver, result, trace ID. A hash chain reveals accidental or casual tampering; it does not stop an attacker with your account rights.
 - **Rate limits.** Per tool and task, for example 30 fetches per task and 5 external messages per hour **[E]**. A global stop command cancels all tasks and revokes temporary grants.
 
@@ -1341,7 +1341,7 @@ Voice and memory are independent of each other; swap them if you prefer.
 | **Testing** | 40 labelled screenshots; injection text inside images |
 | **Done when** | At least 85 % correct on the set; no capture without a visible indication |
 
-### Phase 8: Advanced JARVIS (open-ended)
+### Phase 8: Advanced CGD (open-ended)
 
 | | |
 |---|---|

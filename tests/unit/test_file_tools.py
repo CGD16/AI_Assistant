@@ -152,7 +152,7 @@ def test_nothing_is_overwritten_by_copy_or_move(bench: Bench):
 
 
 def test_undo_keeps_later_changes(bench: Bench):
-    bench.run("write_file", path="a", content="von JARVIS")
+    bench.run("write_file", path="a", content="von CGD")
     (bench.work / "a").write_text("von mir")
     with pytest.raises(ToolError, match="bleibt deshalb so"):
         bench.undo()

@@ -390,6 +390,7 @@ AI_Assistant/
 │   ├── web/              # page shown in the browser
 │   └── prompts/          # instructions for the model
 ├── deploy/searxng/       # container for the search engine
+├── deploy/site/          # builds the published page
 ├── docs/ARCHITECTURE.md
 ├── tests/                # unit, and contract tests against real services
 ├── environment.yml       # conda
@@ -448,6 +449,7 @@ Requires Linux, [uv](https://docs.astral.sh/uv/) and a running [Ollama](https://
 ollama pull qwen3.5:27b
 uv sync
 uv run cgd web             # chat in the browser, http://localhost:8765
+uv run cgd online          # the same through the published page, see below
 uv run cgd                 # chat in the terminal, /hilfe lists the commands
 uv run pytest              # unit tests
 uv run pytest -m gpu       # tests against the real model
@@ -495,6 +497,16 @@ The container starts again together with Docker until it is stopped. It only acc
 
 Addresses in the local network are never loaded. The assistant sees the text of a page, without JavaScript, logins or PDF. Search queries reach the search engines, and the pages it opens see your IP address. It is told to name its sources; links that do not occur in any result are pointed out below the answer. Search engines sometimes block automated queries, in which case fewer results are returned.
 
+### Published page
+
+[cgd16.github.io/cgd_assistent](https://cgd16.github.io/cgd_assistent/) offers the same functions as the local page. It contains only the interface: the browser connects it to the service on the same computer, so it does not work from a phone or another computer.
+
+`cgd online` starts the service if necessary and opens the page with a single-use code. The browser may ask whether the page can access the local network; this has to be allowed. Access ends when the service stops, and then needs `cgd online` again. Without that command, the page has no access.
+
+While connected, the page can do everything the local page can, including reading files and approving changes. Whoever can change the page, for example through access to the GitHub account, could misuse this. `cgd web` does not have this risk.
+
+GitHub Actions publishes the page from `src/cgd/web` after each push that changes it. This requires *Settings > Pages > Source: GitHub Actions*, and the repository name determines the address. For another address, set `CGD_SITE_URL`.
+
 ### Stored data
 
 Conversations are stored unencrypted in `~/.local/share/cgd/cgd.db`. The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -509,6 +521,7 @@ Conversations are stored unencrypted in `~/.local/share/cgd/cgd.db`. The archite
 | Saved conversations, automatic shortening of long ones | Works |
 | Reading, creating, copying, moving and changing files, with approval and undo | Works |
 | Internet search and reading web pages, with sources | Works |
+| Published page that connects to the local service | Works after publishing |
 | Image input, structured logging | Open, Phase 1 |
 | Launching applications, sandbox | Open, Phase 2 |
 | Voice, long-term memory, automation, perception | Planned, Phases 3 to 8 |
