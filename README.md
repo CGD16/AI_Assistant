@@ -288,7 +288,7 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 - [ ] Add Voice Activity Detection.
 - [x] Implement wake-word detection.
 - [ ] Support streaming responses.
-- [ ] Add interruption handling.
+- [x] Add interruption handling.
 
 **Expected result:** A voice-enabled personal AI assistant.
 
@@ -519,7 +519,8 @@ A question ends after 2 seconds of silence, so short pauses for thought are fine
 
 - Unlike with *Sprechen*, the question is **sent immediately**, and the answer is always read aloud. Changes still need your click.
 - The microphone stays open while the box is ticked, as long as the window or the browser tab is open. The sound only goes to the local service, is evaluated there after every pause in speech, and is never stored.
-- CGD does not listen while it works, answers or reads aloud, so it cannot be interrupted by voice yet.
+- **Interrupting:** CGD also listens while it works or reads aloud. "CGD, stopp" or "CGD, hör auf" silences it and cancels the answer. A new question after the name replaces the old one. The voice gets quieter as soon as somebody speaks, and continues if CGD was not meant.
+- The echo filter of the browser keeps CGD from hearing its own voice through the loudspeakers. Approvals cannot be given by voice.
 - Similar words can occasionally trigger it, and a call can be missed.
 
 To start listening together with the app, set `listen_for_name = true` in `~/.config/cgd/config.toml`.
@@ -604,7 +605,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Speaking instead of typing | Works |
 | Reading answers aloud | Works |
 | Calling CGD by its name | Works |
-| Interrupting by voice | Planned, Phase 3 |
+| Interrupting by voice | Works |
 | Long-term memory, automation, perception | Planned, Phases 4 to 8 |
 
 Known limits: PDF files on the internet cannot be read yet, only downloaded ones.

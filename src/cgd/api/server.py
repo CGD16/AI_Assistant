@@ -172,16 +172,28 @@ def create_app(
             return
         await socket.accept()
         listener = NameListener(speech, settings.assistant_name, settings.question_pause_s)
+        is_speech = False
         try:
             while (message := await socket.receive())["type"] == "websocket.receive":
                 piece = message.get("bytes")
                 if piece is None:
-                    listener.reset()
+                    # The page also says when the assistant works or speaks.
+                    match message.get("text"):
+                        case "busy" | "idle" as state:
+                            listener.is_busy = state == "busy"
+                        case _:
+                            listener.reset()
+                            is_speech = False
                 elif len(piece) > SAMPLE_RATE * 2 * MAX_PIECE_SECONDS:
                     await socket.close(1009)
                     return
-                elif heard := await asyncio.to_thread(listener.hear, piece):
-                    await socket.send_json(asdict(heard))
+                else:
+                    heard = await asyncio.to_thread(listener.hear, piece)
+                    if listener.is_speech != is_speech:
+                        is_speech = listener.is_speech
+                        await socket.send_json({"is_speech": is_speech})
+                    if heard:
+                        await socket.send_json(asdict(heard))
         except SpeechError as e:
             log.warning("Listening ended: %s", e)
             await socket.close(1011, "Das Zuhören wurde beendet: Die Spracherkennung ging nicht.")

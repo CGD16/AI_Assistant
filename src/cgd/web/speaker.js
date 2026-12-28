@@ -14,6 +14,7 @@ const NO_END = /(?:\d|\b(?:bzw|usw|etc|ca|vgl|ggf|evtl|inkl|exkl|zzgl|sog|Prof|A
 
 class Speaker {
   #run = null; // { context, controller, rest, inCode, parts, sources, end, complete, wake }
+  #recent = []; // the last parts that were said
   #changed;
   #failed;
 
@@ -27,8 +28,12 @@ class Speaker {
 
   start() {
     this.stop();
+    const context = new AudioContext();
+    const volume = context.createGain();
+    volume.connect(context.destination);
+    this.#recent = [];
     this.#run = {
-      context: new AudioContext(), controller: new AbortController(), rest: "", inCode: false,
+      context, volume, controller: new AbortController(), rest: "", inCode: false,
       parts: [], sources: new Set(), end: 0, complete: false, wake: () => {},
     };
     this.#play(this.#run);
@@ -61,6 +66,17 @@ class Speaker {
     run.wake();
     run.context.close();
     this.#changed();
+  }
+
+  /** Whether the word is being said now, or was a moment ago. */
+  isSaying(word) {
+    return this.isActive && this.#recent.some((part) => part.includes(word));
+  }
+
+  /** While somebody else speaks, so that the microphone understands them better. */
+  lower(isLow) {
+    const { volume, context } = this.#run ?? {};
+    volume?.gain.setTargetAtTime(isLow ? 0.15 : 1, context.currentTime, 0.05);
   }
 
   #divide(everything) {
@@ -110,8 +126,11 @@ class Speaker {
           await change();
           continue;
         }
-        const sound = await this.#fetch(run, run.parts.shift());
-        if (sound && this.#run === run) this.#schedule(run, sound);
+        const part = run.parts.shift();
+        const sound = await this.#fetch(run, part);
+        if (!sound || this.#run !== run) continue;
+        this.#recent = [...this.#recent, part].slice(-PARTS_AHEAD - 1);
+        this.#schedule(run, sound);
       }
     } catch (error) {
       if (this.#run !== run) return; // stopped meanwhile
@@ -136,7 +155,7 @@ class Speaker {
   #schedule(run, sound) {
     const source = run.context.createBufferSource();
     source.buffer = sound;
-    source.connect(run.context.destination);
+    source.connect(run.volume);
     source.onended = () => {
       run.sources.delete(source);
       run.wake();

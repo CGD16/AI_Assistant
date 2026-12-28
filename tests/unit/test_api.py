@@ -229,9 +229,11 @@ def test_answers_are_read_aloud(client: TestClient):
 
 
 def test_listening_for_the_name(client: TestClient, monkeypatch: pytest.MonkeyPatch):
-    def hear(_: NameListener, piece: bytes) -> Heard | None:
+    def hear(listener: NameListener, piece: bytes) -> Heard | None:
+        listener.is_speech = piece == b"Rede"
         if piece == b"kaputt":
             raise SpeechError("Whisper")
+        assert listener.is_busy
         return Heard(called=True, command="Hilfe") if piece == b"Ruf" else None
 
     monkeypatch.setattr(NameListener, "hear", hear)
@@ -244,13 +246,18 @@ def test_listening_for_the_name(client: TestClient, monkeypatch: pytest.MonkeyPa
             pass
     for last, code in ((b"kaputt", 1011), (bytes(64_001), 1009)):
         with client.websocket_connect("/api/listen", headers={**HOST, **BEARER}) as socket:
+            socket.send_text("busy")
             socket.send_bytes(b"nichts")
             socket.send_text("reset")
+            socket.send_bytes(b"Rede")
+            assert socket.receive_json() == {"is_speech": True}
             socket.send_bytes(b"Ruf")
+            assert socket.receive_json() == {"is_speech": False}
             assert socket.receive_json() == {
                 "called": True,
                 "command": "Hilfe",
                 "is_name_alone": False,
+                "is_stop": False,
             }
             socket.send_bytes(last)
             with pytest.raises(WebSocketDisconnect) as closed:

@@ -109,29 +109,51 @@ $("aloud").addEventListener("change", () => {
 // Calling the assistant by its name
 
 let isCalled = false; // the name was said, the question is not finished
-const listener = new NameListener(({ called, command, is_name_alone }) => {
-  isCalled = called && !command;
-  if (is_name_alone) signal();
-  if (command && !$("delete").open) ask(command);
+let nextQuestion = null; // asked by voice while another answer was still being written
+const listener = new NameListener((event) => {
+  // In case the microphone hears the loudspeaker, "Ich bin CGD" must not count as a call.
+  if (!event.is_stop && speaker.isSaying(assistantName)) return void listener.forget();
+  isCalled = event.called && !event.command;
+  if (event.called) speaker.stop(); // whoever calls wants to be heard, whatever comes next
+  if (event.is_name_alone) signal();
+  if (event.is_stop) {
+    nextQuestion = null;
+    stop();
+  } else if (event.command && !$("delete").open) askNext(event.command);
   showListening();
-}, (message) => {
+}, (isSpeech) => speaker.lower(isSpeech), (message) => {
   isCalled = false;
+  speaker.lower(false);
   showListening();
   $("error").textContent = message;
 });
 
+/** Asks at once, or as soon as the answer that is being written has been cancelled. */
+function askNext(question) {
+  if (document.querySelector(".step.waiting")) {
+    // Neither may a voice approve anything, nor should "ja" cancel the task.
+    $("error").textContent = "Freigaben gehen nur per Klick.";
+    speaker.start();
+    speaker.add($("error").textContent);
+    speaker.finish();
+  } else if (active || unsent) {
+    nextQuestion = question;
+    stop();
+  } else ask(question);
+}
+
 function showListening() {
-  // The assistant must not hear its own voice, nor a recording that is meant for the input field.
-  const isBusy = active !== null || unsent !== null || speaker.isActive || recording !== null
-    || speechBusy;
-  if (isBusy) isCalled = false;
-  listener.pause(isBusy);
+  // A recording is meant for the input field.
+  const isPaused = recording !== null || speechBusy;
+  if (isPaused) isCalled = false;
+  listener.pause(isPaused);
+  listener.setBusy(active !== null || unsent !== null || speaker.isActive);
   const isOn = listener.isActive;
   $("listen").checked = isOn;
-  $("listening").classList.toggle("on", isOn && !isBusy);
+  $("listening").classList.toggle("on", isOn && !isPaused);
   $("listening").classList.toggle("called", isCalled);
   $("listen-text").textContent = isCalled ? "Ich höre …" : !isOn ? `Auf „Hey ${assistantName}“ hören`
-    : isBusy ? "Hört gerade nicht zu" : `Hört auf „Hey ${assistantName}“`;
+    : isPaused ? "Hört gerade nicht zu" : `Hört auf „Hey ${assistantName}“`;
 }
 
 /** A short sound, because the user may not be looking at the screen. */
@@ -287,6 +309,7 @@ function startTask(task) {
   }
   updateControls();
   scrollToEnd(true);
+  if (nextQuestion) stop(); // asked before this one had started
 }
 
 function showThinking(thinking) {
@@ -327,10 +350,16 @@ function finishTask(event) {
   updateControls();
   if (follow) scrollToEnd();
   refreshStatus();
+  if (nextQuestion) {
+    const question = nextQuestion;
+    nextQuestion = null;
+    ask(question);
+  }
 }
 
 function showSnapshot(event) {
   speaker.stop();
+  nextQuestion = null;
   sessionId = event.session_id;
   active = null;
   $("messages").replaceChildren();
@@ -409,6 +438,7 @@ function connect() {
   };
   socket.onclose = () => {
     unsent = null; // The next snapshot shows whether it was accepted.
+    nextQuestion = null;
     $("offline").hidden = false;
     updateControls();
     setTimeout(connect, retryDelay);

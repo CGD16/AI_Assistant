@@ -3,16 +3,19 @@
 // Keeps the microphone open and passes the sound on to the local service, which answers when
 // somebody says the name of the assistant.
 
-const PIECE = 4800; // samples, 0.3 seconds
+const PIECE = 2400; // samples, 0.15 seconds
 
 class NameListener {
   #run = null; // { stream, context, socket, piece, filled }
   #paused = false;
+  #busy = false;
   #heard;
   #ended;
+  #speech;
 
-  /** `heard` gets { called, command, is_name_alone }, `ended` a message if listening stopped by itself. */
-  constructor(heard, ended) {
+  /** `heard` gets { called, command, is_name_alone, is_stop }, `speech` whether somebody speaks, `ended` a message if listening stopped by itself. */
+  constructor(heard, speech, ended) {
+    this.#speech = speech;
     this.#heard = heard;
     this.#ended = ended;
   }
@@ -25,7 +28,10 @@ class NameListener {
     try {
       const ready = await fetch("/api/speech/prepare", { method: "POST" });
       if (!ready.ok) throw new Error((await ready.json()).detail);
-      run.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } })
+      run.stream = await navigator.mediaDevices.getUserMedia({
+        // Without this, the assistant would hear its own voice.
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+      })
         .catch((error) => { throw new Error(microphoneProblem(error)); });
       if (this.#run !== run) return void this.#close(run);
       run.stream.getTracks()[0].onended = () => this.#fail(run, "Das Mikrofon ist nicht mehr da.");
@@ -40,8 +46,12 @@ class NameListener {
       run.socket.onclose = ({ reason }) =>
         this.#fail(run, reason || "Das Zuhören wurde beendet: keine Verbindung zum Dienst.");
       run.socket.onmessage = ({ data }) => {
-        if (this.#run === run && !this.#paused) this.#heard(JSON.parse(data));
+        if (this.#run !== run || this.#paused) return;
+        const event = JSON.parse(data);
+        if ("is_speech" in event) this.#speech(event.is_speech);
+        else this.#heard(event);
       };
+      if (this.#busy) run.socket.send("busy");
       const node = new AudioWorkletNode(run.context, "recorder", { numberOfOutputs: 0 });
       node.port.onmessage = ({ data }) => this.#collect(run, data);
       run.context.createMediaStreamSource(run.stream).connect(node);
@@ -66,8 +76,17 @@ class NameListener {
   }
 
   /** Drops a question that has not been finished. */
-  forget() {
-    if (this.#run?.socket?.readyState === WebSocket.OPEN) this.#run.socket.send("reset");
+  forget() { this.#tell("reset"); }
+
+  /** While the assistant works or speaks, the service pays special attention to "stopp". */
+  setBusy(busy) {
+    if (busy === this.#busy) return;
+    this.#busy = busy;
+    this.#tell(busy ? "busy" : "idle");
+  }
+
+  #tell(message) {
+    if (this.#run?.socket?.readyState === WebSocket.OPEN) this.#run.socket.send(message);
   }
 
   #collect(run, samples) {

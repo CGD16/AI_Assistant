@@ -139,6 +139,48 @@ def test_question_after_the_name_alone_and_only_for_a_while():
     assert hear(listener, SPEECH, SILENCE) == []
 
 
+@pytest.mark.parametrize("text", ["Stopp!", "stop", "Hör bitte auf.", "Danke, das reicht."])
+def test_stop_does_not_wait_for_the_end_of_the_pause(text: str):
+    stop = Heard(called=True, command=text, is_stop=True)
+    listener = NameListener(Speech(f"CGD, {text}"), "CGD", find=loud_parts)
+    assert hear(listener, SPEECH, SILENCE) == [stop]
+    assert hear(listener, SILENCE, SILENCE, SILENCE) == []
+
+    listener = NameListener(Speech("Hey CGD.", text), "CGD", find=loud_parts)
+    assert hear(listener, SPEECH, SILENCE, SPEECH, SILENCE) == [NAME, stop]
+
+
+def test_while_busy_stop_is_expected():
+    stop = Heard(called=True, command="Stopp", is_stop=True)
+    listener = NameListener(Speech("I don't think so.", "Also CGD, stopp!"), "CGD", find=loud_parts)
+    listener.is_busy = True
+    assert hear(listener, SPEECH, SILENCE) == [stop]
+
+    # Neither longer sentences nor ones without the name are taken for it.
+    texts = ["Ich sage stopp.", "Ich sage stopp!", "CGD, sag stopp!", "Ich.", "Ich."]
+    listener = NameListener(Speech(*texts), "CGD", find=loud_parts)
+    listener.is_busy = True
+    assert hear(listener, SPEECH, SILENCE, SILENCE) == []
+    speech = Speech("Hey CGD, wie spät ist es?")
+    listener = NameListener(speech, "CGD", find=loud_parts)
+    listener.is_busy = True
+    assert hear(listener, SPEECH, SILENCE, SILENCE) == [CALLED, question("Wie spät ist es?")]
+
+
+def test_a_question_may_begin_with_stop():
+    listener = NameListener(Speech("CGD, stopp die Zeit."), "CGD", find=loud_parts)
+    assert hear(listener, SPEECH, SILENCE, SILENCE) == [CALLED, question("Stopp die Zeit.")]
+
+
+def test_it_is_known_whether_somebody_speaks():
+    listener = NameListener(Speech(*["Schönes Wetter."] * 3), "CGD", find=loud_parts)
+    states: list[bool] = []
+    for second in (SILENCE, SPEECH, SPEECH, SILENCE):
+        listener.hear(second)
+        states.append(listener.is_speech)
+    assert states == [False, True, True, False]
+
+
 def test_reset_forgets_what_was_heard():
     speech = Speech("Hey CGD, wie spät")
     listener = NameListener(speech, "CGD", find=loud_parts)

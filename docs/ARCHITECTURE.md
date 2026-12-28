@@ -768,7 +768,7 @@ flowchart LR
 | Stage | Choice | Rationale |
 |---|---|---|
 | Capture | `sounddevice` on PipeWire | Selects devices by name, handles hot-plugging through reconnect |
-| Echo cancellation | PipeWire `module-echo-cancel` (WebRTC) | **Essential for barge-in on loudspeakers**; otherwise the assistant interrupts itself. A headset avoids the problem |
+| Echo cancellation | Built into Chromium (WebRTC), used by the page; PipeWire `module-echo-cancel` for a separate voice client | **Essential for barge-in on loudspeakers**; otherwise the assistant interrupts itself. A headset avoids the problem |
 | Noise reduction | None beyond WebRTC at first | Aggressive denoising can reduce STT accuracy |
 | VAD | Silero VAD 6.3 | Small, runs on the CPU |
 | Wake word | Silero VAD and Whisper; LiveKit WakeWord 2.x remains an option | No ready-made model exists for "CGD"; see below |
@@ -782,7 +782,9 @@ flowchart LR
 - **Accuracy [M], five artificial voices:** 105 of 120 calls with eight different greetings worked, from 15 of 15 for Hi, Na and Guten Morgen to 8 of 15 for Moin; Hey reached 14. The name without a greeting worked in 12 of 15, and with a pause of 2.5 s after the name in 11 of 15. Results vary by two or three between runs, because the voices do. Of 120 similar sentences, three triggered it, such as "Hallo Siggi, was gibt es?". Real voices, background noise and hours of television are untested.
 - **Three attempts:** Whisper first listens without a hint, which keeps "CDU" or "KGB" from becoming "CGD". If it does not find the name and no other abbreviation comes first, it gets the hint "Hi CGD, hey CGD, hallo CGD.", and then a second one. A hint with only "Hallo CGD." made it leave out the name after "Hey" and "Hi" in most cases.
 - **Safety:** anybody in the room, or a video, can call the assistant. A call has the same rights as typed text and no more: approvals need a click.
-- Listening pauses while the assistant works or speaks, because it would otherwise hear itself.
+- **Interrupting:** listening continues while the assistant works or speaks. The echo cancellation of Chromium, which the app window uses as well, removes the assistant's own voice: with the loudspeaker signal fed into the microphone at full level, nothing of it was left **[M]**. Its voice is lowered while somebody else speaks, because a call at the same volume is otherwise distorted (13 instead of 8 of 16 calls understood **[M]**). A call silences it at once; "stopp" cancels the answer, and a question replaces it.
+- **"Stopp" while busy:** short phrases are recognised once more with hints that contain "CGD, stopp". In 40 other sentences this invented no call. In a virtual sound system, 11 of 12 calls stopped the voice in the browser and 7 of 7 in the app window, 1.0–1.4 s after the last word **[M]**. Real rooms and loudspeakers are untested, and so is the echo cancellation of Firefox.
+- While a step waits for approval, a spoken sentence neither approves nor cancels it, except for "stopp".
 
 **Wake word caveat.** The LiveKit trainer generates its speech samples through LiveKit's hosted inference service **[S]**. Only the phrase is involved, not your recordings, but it is an external account. Detection then runs locally. The published accuracy (89 % against 46 % for openWakeWord at 0.5 false alarms per hour) is the vendor's own benchmark for one English phrase **[S]**.
 
@@ -872,7 +874,7 @@ Kokoro does not list German, and Voxtral-TTS is limited to non-commercial use **
 
 - The page divides the streamed Markdown into sentences and plays them in order through Web Audio, with at most three parts prepared ahead. This works in the app and the browser without a separate voice client.
 - Numbers, dates, units and abbreviations are rewritten before they are spoken. The rules come from a round trip in which Whisper listens to Piper: "28. Dezember" was split at the full stop, and 1234 was understood in only 10 of 20 attempts as digits, but in 20 of 20 as words **[M]**.
-- Only the window that sent the question speaks. A recording silences the voice, since there is no echo cancellation yet; interrupting by voice needs it.
+- Only the window that sent the question speaks. A recording with *Sprechen* silences the voice.
 
 ## 11. Multimodal perception
 

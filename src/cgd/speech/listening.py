@@ -28,6 +28,18 @@ COMMAND_SECONDS = 8  # how long to wait for the question after the name alone
 HINTS = ("Hi {0}, hey {0}, hallo {0}.", "Hey {0}, na {0}, okay {0}.")
 MAX_NAME_WORDS = 5  # "Guten Morgen, sie geht er" is as long as the name alone can get
 
+# While the assistant speaks, a call is harder to understand, and "stopp" is the most likely one.
+STOP_HINTS = ("Hallo {0}, stopp! Hey {0}, hör auf!", "{0}, stopp! Hallo {0}, stopp!")
+MAX_STOP_SECONDS = 4
+
+# The whole question has to consist of this, so "Stopp die Zeit" is an ordinary question.
+_STOP = re.compile(
+    r"\W*(?:bitte\W+)?(?:stopp?t?|halt|aufhören|hör\W+(?:bitte\W+)?auf|abbrechen|brich\W+ab|abbruch"
+    r"|ruhe|still|leise|sei\W+(?:bitte\W+)?(?:still|ruhig|leise)|genug|schluss|(?:das\W+)?reicht"
+    r"|danke\W+(?:das\W+)?reicht)(?:\W+(?:bitte|jetzt|danke|stopp?))*\W*",
+    re.IGNORECASE,
+)
+
 # How German pronounces single letters, for names such as CGD.
 _LETTERS = {
     **{"A": "a", "B": "be", "C": "ze", "D": "de", "E": "e", "F": "ef", "G": "ge", "H": "ha"},
@@ -54,6 +66,7 @@ class Heard:
     called: bool
     command: str = ""
     is_name_alone: bool = False
+    is_stop: bool = False
 
 
 def _sounds(text: str) -> str:
@@ -114,7 +127,8 @@ def begins_with_other_abbreviation(text: str, name: str) -> bool:
     """Such as "CDU" or "CDs", but not "CGB" or "HCGT", which could still be the name."""
     greeting = re.match(rf"\W*{GREETING}\b\W*", text, re.IGNORECASE)
     letters = _ABBREVIATION.match(text[greeting.end() :] if greeting else text.lstrip(' „"'))
-    return letters is not None and _wrong_letters(letters[1], name) > 1
+    # After a greeting, more is needed to rule the name out.
+    return letters is not None and _wrong_letters(letters[1], name) > (2 if greeting else 1)
 
 
 class NameListener:
@@ -132,10 +146,13 @@ class NameListener:
         self._find = find
         self._question_pause = int(question_pause_s * SAMPLE_RATE)
         self._waiting = bytearray()
+        self.is_speech = False  # whether somebody is speaking at the moment
+        self.is_busy = False  # whether the assistant works or speaks; set from outside
         self._forget_call()
 
     def reset(self) -> None:
         self._waiting.clear()
+        self.is_speech = False
         self._forget_call()
 
     def _forget_call(self) -> None:
@@ -149,12 +166,12 @@ class NameListener:
         length = len(self._waiting) // 2
         audio = np.frombuffer(bytes(self._waiting[: length * 2]), "<i2").astype(np.float32) / 32768
         parts = self._find(audio, PAUSE_SECONDS)
+        self.is_speech = bool(parts) and length - parts[0][1] < PAUSE_SECONDS * SAMPLE_RATE
         if not parts:
             del self._waiting[: max(0, length - int(KEPT_SECONDS * SAMPLE_RATE)) * 2]
             return self._pass_silence(len(recording) // 2)
         start, end = parts[0]
-        is_over = length - end >= PAUSE_SECONDS * SAMPLE_RATE
-        if not is_over and length - start < MAX_PHRASE_SECONDS * SAMPLE_RATE:
+        if self.is_speech and length - start < MAX_PHRASE_SECONDS * SAMPLE_RATE:
             return None
         phrase = bytes(self._waiting[start * 2 : end * 2])
         del self._waiting[: end * 2]
@@ -176,6 +193,9 @@ class NameListener:
         text = self._speech.transcribe(phrase) if self._time_left else self._called(phrase)
         if text is None or (self._time_left and not text):
             return None
+        if _STOP.fullmatch(text):
+            self._forget_call()
+            return Heard(called=True, command=text, is_stop=True)
         if not text:
             self._time_left = COMMAND_SECONDS * SAMPLE_RATE
             return Heard(called=True, is_name_alone=True)
@@ -189,6 +209,8 @@ class NameListener:
     def _called(self, phrase: bytes) -> str | None:
         plain = self._speech.transcribe(phrase)
         command = _without_repetition(plain, self._name)
+        if len((command or "").split()) <= 2 and self._says_stop(phrase):
+            return "Stopp"
         if command is not None or begins_with_other_abbreviation(plain, self._name):
             return command
         for hint in HINTS:
@@ -198,3 +220,13 @@ class NameListener:
             if command or (command == "" and len(plain.split()) <= MAX_NAME_WORDS):
                 return command
         return None
+
+    def _says_stop(self, phrase: bytes) -> bool:
+        if not self.is_busy or len(phrase) > MAX_STOP_SECONDS * SAMPLE_RATE * 2:
+            return False
+        name = re.compile(rf"\b{r'\W?'.join(map(re.escape, self._name))}\b", re.IGNORECASE)
+        for hint in STOP_HINTS:
+            text = self._speech.transcribe(phrase, hint=hint.format(self._name))
+            if (found := name.search(text)) and _STOP.fullmatch(text, found.end()):
+                return True
+        return False
