@@ -4,8 +4,6 @@ import re
 from collections.abc import Iterable
 from pathlib import Path
 
-from cgd.domain.models import Action, Decision, Risk
-
 # Compared in lower case with every part of a path.
 SECRET_DIRS = frozenset(
     {
@@ -54,26 +52,6 @@ class FileScope:
         if write and path == self.write_dir:
             return "Der Arbeitsordner selbst darf nicht ersetzt oder verschoben werden."
         return None
-
-
-class FilePolicy:
-    """Reading in scope is allowed, reversible changes need approval, the rest is refused."""
-
-    def __init__(self, scope: FileScope):
-        self._scope = scope
-
-    def decide(self, action: Action) -> Decision:
-        for paths, write in ((action.reads, False), (action.writes, True)):
-            for path in paths:
-                if reason := self._scope.refusal(path, write=write):
-                    return Decision("deny", reason)
-        match action.risk:
-            case Risk.READ if not action.writes:
-                return Decision("allow")
-            case Risk.REVERSIBLE if action.writes:
-                return Decision("ask")
-            case _:
-                return Decision("deny", "Diese Art von Aktion ist nicht freigeschaltet.")
 
 
 def resolve(path: Path) -> Path:

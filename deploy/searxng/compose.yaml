@@ -1,0 +1,24 @@
+# Search engine for CGD, reachable only from this computer. See "Internet search" in the README.
+name: cgd-searxng
+
+services:
+  searxng:
+    image: searxng/searxng:2026.12.26-34c191342
+    container_name: cgd-searxng
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8888:8080"
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:?Create deploy/searxng/.env first, see the README}
+    volumes:
+      - ./settings.yml:/etc/searxng/settings.yml:ro,Z
+    user: "977:977" # searxng, instead of root
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/cache/searxng:uid=977,gid=977
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    logging:
+      options: { max-size: 5m, max-file: "2" }

@@ -6,12 +6,14 @@ grows at the end and is shortened rarely and in large steps, instead of a little
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from itertools import groupby
 
 from cgd.domain.errors import RequestError
 from cgd.domain.models import Message, Step, StepState, Summary, TaskState, Turn
 
 INCOMPLETE = " [Antwort hier abgebrochen]"
+WEEKDAYS = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
 LABELS = {
     StepState.WAITING: "Nicht ausgeführt",
     StepState.RUNNING: "Nicht beendet",
@@ -33,7 +35,7 @@ def estimate_tokens(text: str) -> int:
 
 
 def build_context(
-    turns: Sequence[Turn], summary: Summary | None, question: str, limit: int
+    turns: Sequence[Turn], summary: Summary | None, question: str, asked_at: datetime, limit: int
 ) -> Context:
     # The summary contains user text, so it must not gain the authority of the system prompt.
     head = (
@@ -44,13 +46,13 @@ def build_context(
         if summary
         else ()
     )
-    free = limit - cost(head) - estimate_tokens(question)
+    free = limit - cost(head) - cost((asked := _question(question, asked_at),))
     if free < 0:
         raise RequestError("Die Nachricht ist zu lang. Bitte teile sie auf.")
     relevant = _relevant(turns, summary)
     kept = _newest_within(relevant, free)
     history = tuple(m for turn in kept for m in _messages(turn))
-    return Context((*head, *history, Message("user", question)), len(relevant) - len(kept))
+    return Context((*head, *history, asked), len(relevant) - len(kept))
 
 
 def turns_to_summarise(
@@ -107,10 +109,17 @@ def step_messages(steps: Sequence[Step]) -> list[Message]:
     return messages
 
 
+def _question(text: str, asked_at: datetime) -> Message:
+    """The time is part of the message, because a changing system prompt would defeat the cache."""
+    at = asked_at.astimezone()
+    sent = f"{WEEKDAYS[at.weekday()]}, {at:%d.%m.%Y, %H:%M} Uhr"
+    return Message("user", f"{text}\n\n(Gesendet: {sent})")
+
+
 def _messages(turn: Turn) -> list[Message]:
     suffix = "" if turn.state is TaskState.COMPLETED else INCOMPLETE
     return [
-        Message("user", turn.question),
+        _question(turn.question, turn.asked_at),
         *step_messages(turn.steps),
         Message("assistant", turn.answer + suffix),
     ]

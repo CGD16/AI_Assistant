@@ -25,10 +25,12 @@ from cgd.domain.errors import StorageError
 from cgd.llm.gateway import ModelGateway
 from cgd.llm.ollama import OllamaModel
 from cgd.orchestrator.service import Orchestrator
-from cgd.policy.files import FilePolicy, FileScope, display
+from cgd.policy.engine import AssistantPolicy
+from cgd.policy.files import FileScope, display
 from cgd.storage.store import SqliteStore
 from cgd.tools.files import FileTools
 from cgd.tools.registry import ToolRegistry
+from cgd.tools.web import WebTools
 
 
 def prompt(name: str, /, **values: str) -> str:
@@ -66,8 +68,10 @@ def serve(
             settings,
             system_prompt(settings, scope),
             prompt("summarise"),
-            ToolRegistry(FileTools(scope, settings.data_dir / "undo")),
-            FilePolicy(scope),
+            ToolRegistry(
+                FileTools(scope, settings.data_dir / "undo"), WebTools(settings.searxng_url)
+            ),
+            AssistantPolicy(scope),
         )
         auth = Auth(load_or_create_token(settings.data_dir / "token"), settings.port)
         app = create_app(settings, orchestrator, auth, model.gpu_share)

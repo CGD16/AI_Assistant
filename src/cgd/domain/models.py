@@ -107,12 +107,40 @@ class Action:
     reads: tuple[Path, ...] = ()
     writes: tuple[Path, ...] = ()
     expected: str = ""  # state of the target that the user saw when deciding
+    query: str = ""  # text sent to search engines
+    url: str = ""  # address of a web page to load
+
+
+class Origin(StrEnum):
+    """What a tool result contains, which restricts what may happen after the model saw it."""
+
+    NONE = ""
+    PRIVATE = "private"  # the user's files
+    WEB = "web"  # written by strangers, may contain instructions
+
+
+@dataclass(frozen=True, slots=True)
+class ToolOutput:
+    text: str
+    origin: Origin = Origin.NONE
+    links: tuple[str, ...] = ()  # addresses found by the search engine
+
+
+@dataclass(frozen=True, slots=True)
+class Exposure:
+    """What the model has seen in a session, as far as it matters for permissions."""
+
+    private: bool = False
+    web: bool = False
+    links: tuple[str, ...] = ()
+    questions: tuple[str, ...] = ()  # typed by the user
 
 
 @dataclass(frozen=True, slots=True)
 class Decision:
     outcome: Literal["allow", "ask", "deny"]
     reason: str = ""
+    grantable: bool = True  # approval may cover later calls of the tool within the task
 
 
 class StepState(StrEnum):
@@ -138,6 +166,11 @@ class Step:
     result: str = ""
     undo: str = ""  # how to reverse the change; empty if nothing was changed
     undone: bool = False
+    origin: Origin = Origin.NONE
+    links: tuple[str, ...] = ()
+    # Not saved, these only matter while waiting for approval:
+    warning: str = ""
+    grantable: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +181,7 @@ class Turn:
     question: str
     answer: str
     state: TaskState
+    asked_at: datetime
     steps: tuple[Step, ...] = ()
 
 

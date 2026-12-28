@@ -70,7 +70,7 @@ function showStep(box, step) {
     card.append(details);
   }
   if (step.result && step.state !== "ok") card.append(el("p", "step-result", step.result));
-  else if (step.result && !step.detail) {
+  else if (step.result && !step.can_undo && !step.undone) {
     const details = el("details");
     details.append(el("summary", "", "Ergebnis"), el("pre", "", step.result));
     card.append(details);
@@ -87,9 +87,12 @@ function showStep(box, step) {
     });
     actions.append(button);
   };
+  if (step.warning) card.append(el("p", "step-warning", step.warning));
   if (waiting) {
     action("Erlauben", "primary", { type: "approval.decide", decision: "once" });
-    action("Für diese Aufgabe erlauben", "", { type: "approval.decide", decision: "task" });
+    if (step.grantable) {
+      action("Für diese Aufgabe erlauben", "", { type: "approval.decide", decision: "task" });
+    }
     action("Ablehnen", "", { type: "approval.decide", decision: "deny" });
   } else if (step.can_undo) action("Rückgängig", "", { type: "step.undo" });
   if (actions.children.length) card.append(actions);

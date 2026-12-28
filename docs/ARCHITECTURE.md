@@ -1087,11 +1087,14 @@ Combine closely related functions, but never mix risk classes: `mail(action="sen
 
 ## 15. Security and permissions
 
-**Implemented so far** (file tools, `cgd/policy/files.py` and `cgd/tools/files.py`): fixed read directories, one working directory for changes, blocked credential files, approval of every change, undo with backups, and a record of every call in the `tool_calls` table. It deliberately differs from the design below in three points:
+**Implemented so far** (`cgd/policy/` and `cgd/tools/`): fixed read directories, one working directory for changes, blocked credential files, approval of every change, undo with backups, web access with taint tracking, and a record of every call in the `tool_calls` table. It deliberately differs from the design below in these points:
 
 - Paths outside the permitted directories are refused, not offered for approval.
-- Every change needs approval, also reversible ones. "For this task" extends an approval to further calls of the same tool within one answer. Taint tracking is therefore not needed yet; it becomes necessary together with web access.
-- An approval refers to the id of a stored, unchangeable action instead of a hash. Before execution, the tool checks that the file is still in the state that was shown.
+- Every change needs approval, also reversible ones. "For this task" extends an approval to further calls of the same tool within one answer.- An approval refers to the id of a stored, unchangeable action instead of a hash. Before execution, the tool checks that the file is still in the state that was shown.
+- Taint applies to the whole conversation, not to one task, because earlier tool results stay in the model's context. Each saved call has an origin: `private` (files) or `web`. After `web`, a change can only be approved once, not for the task. After `private`, searching asks.
+- Reading a page asks for every address that neither you typed nor a search returned, also without private data in the conversation. This includes links found on a page.
+
+Web pages are loaded by `cgd/tools/web.py`: http and https on the standard ports only, no credentials in addresses, no cookies. The host name is resolved first, every address must be public, and the connection goes to exactly the checked address, so a second lookup cannot lead into the local network. Redirects are checked in the same way. Remaining gaps: an injected page can still influence the text of an answer, and a file that contains web content counts as private, not as untrusted.
 
 Open: sandbox, standing grants, hash chain of the audit log, removal of old backups.
 
@@ -1708,7 +1711,7 @@ client_event_adapter: TypeAdapter[ClientEvent] = TypeAdapter(ClientEvent)
 
 ## 21. First implementation plan
 
-Goal: Phase 1, in steps that each leave a working, tested program. Status: steps 1–9 are implemented; step 10, image attachment and structured logging are open. Of Phase 2, the policy, the file tools, approvals and undo are implemented; web research, application launch and the sandbox are open. In a set of 20 German requests, run twice, `qwen3.5:27b` chose the right tool, or none, in 40 of 40 cases **[M]**.
+Goal: Phase 1, in steps that each leave a working, tested program. Status: steps 1–9 are implemented; step 10, image attachment and structured logging are open. Of Phase 2, the policy, the file tools, web research, approvals, taint and undo are implemented; application launch and the sandbox are open. With 35 German requests, 16 of them run twice, `qwen3.5:27b` chose the right tool, or none, in 51 of 51 cases **[M]**. It needs an explicit rule for this: before that, it answered questions about recent events from outdated memory, and once invented sources. The service therefore points out links that occur in no tool result.
 
 | Step | Build | Verify |
 |---|---|---|

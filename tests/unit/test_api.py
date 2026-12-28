@@ -12,10 +12,12 @@ from cgd.config import Settings
 from cgd.domain.models import Finished, TextDelta
 from cgd.llm.fake import FakeModel
 from cgd.orchestrator.service import Orchestrator
-from cgd.policy.files import FilePolicy, FileScope
+from cgd.policy.engine import AssistantPolicy
+from cgd.policy.files import FileScope
 from cgd.storage.store import SqliteStore
 from cgd.tools.files import FileTools
 from cgd.tools.registry import ToolRegistry
+from cgd.tools.web import WebTools
 
 TOKEN = "geheim"
 BEARER = {"Authorization": f"Bearer {TOKEN}"}
@@ -34,8 +36,10 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         return 1.0
 
     scope = FileScope([], settings.write_dir, settings.data_dir)
-    tools = ToolRegistry(FileTools(scope, settings.data_dir / "undo"))
-    orchestrator = Orchestrator(model, store, settings, "s", "s", tools, FilePolicy(scope))
+    tools = ToolRegistry(
+        FileTools(scope, settings.data_dir / "undo"), WebTools("http://127.0.0.1:1")
+    )
+    orchestrator = Orchestrator(model, store, settings, "s", "s", tools, AssistantPolicy(scope))
     app = create_app(settings, orchestrator, Auth(TOKEN, 8765), share)
     with TestClient(app, base_url=ORIGIN) as client:
         yield client

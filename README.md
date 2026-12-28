@@ -475,6 +475,7 @@ uv run cgd web             # chat in the browser, http://localhost:8765
 uv run cgd                 # chat in the terminal, /hilfe lists the commands
 uv run pytest              # unit tests
 uv run pytest -m gpu       # tests against the real model
+uv run pytest -m network   # tests against real websites
 ```
 
 Settings can be changed in `~/.config/cgd/config.toml` or with `CGD_*` environment variables, for example `CGD_MODEL`. With conda instead of uv:
@@ -496,7 +497,27 @@ Both can run at the same time and share their conversations. The service only ac
 | Create, copy, move, change | only `~/cgd-workspace`, and only after you approve | `CGD_WRITE_DIR` |
 | Never | credentials such as `.env`, SSH keys, password files, `.git`, browser data | – |
 
-Every change can be undone, as long as the file has not been changed since. The assistant has no tool to delete files, run programs or access the internet.
+Every change can be undone, as long as the file has not been changed since. The assistant has no tool to delete files or run programs.
+
+### Internet search
+
+The assistant searches through [SearXNG](https://docs.searxng.org), which runs in a container on this computer and passes queries on to several search engines. No account or API key is needed. To set it up, with Docker installed:
+
+```bash
+echo "SEARXNG_SECRET=$(openssl rand -hex 32)" > deploy/searxng/.env    # once
+docker compose -f deploy/searxng/compose.yaml up -d                   # start
+docker compose -f deploy/searxng/compose.yaml down                    # stop and remove
+```
+
+The container starts again together with Docker until it is stopped. It only accepts connections from this computer, at `http://127.0.0.1:8888`; `CGD_SEARXNG_URL` selects another instance. Without it, everything except searching still works.
+
+| | Without asking | Only after you approve |
+|---|---|---|
+| Search | as long as no files were read in the conversation | afterwards, because the query could contain private data |
+| Read a web page | addresses that you typed or that a search returned | all other addresses, one at a time |
+| Change files | – | always; after web content was read, each change separately |
+
+Addresses in the local network are never loaded. The assistant sees the text of a page, without JavaScript, logins or PDF. Search queries reach the search engines, and the pages it opens see your IP address. It is told to name its sources; links that do not occur in any result are pointed out below the answer. Search engines sometimes block automated queries, in which case fewer results are returned.
 
 Conversations are stored unencrypted in `~/.local/share/cgd/cgd.db`. The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -508,7 +529,7 @@ Conversations are stored unencrypted in `~/.local/share/cgd/cgd.db`. The archite
 
 The architecture is defined. Text chat with a local model works in the browser and in the terminal; conversations are saved, and long ones are shortened automatically.
 
-It can read files and, with approval, change files in one directory. Next in Phase 2: web research.
+It can read files, change files in one directory with approval, search the internet and read web pages.
 
 Future development will follow the incremental roadmap described above.
 

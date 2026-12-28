@@ -3,27 +3,32 @@ import stat
 import subprocess
 import sys
 import time
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from alembic import command
 from alembic.autogenerate import compare_metadata
+from alembic.config import Config
 from alembic.migration import MigrationContext
 from sqlalchemy import create_engine
 
 from cgd.domain.errors import StorageError
-from cgd.domain.models import Profile, Summary, TaskState
+from cgd.domain.models import Origin, Profile, Summary, TaskState
 from cgd.storage.schema import metadata
 from cgd.storage.store import SqliteStore
 
 WRITER = """
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from cgd.domain.models import Profile, Summary, TaskState
 from cgd.storage.store import SqliteStore
 store = SqliteStore(Path(sys.argv[1]))
 session = None
 for i in range(1_000_000):
-    ref = store.begin_turn(session, f"F{i}", Profile.CHAT)
+    ref = store.begin_turn(session, f"F{i}", Profile.CHAT, datetime.now(UTC))
     session = ref.session_id
     store.finish_turn(ref, f"A{i}" * 500, TaskState.COMPLETED)
     print(i, flush=True)
@@ -56,10 +61,12 @@ def test_killed_process_loses_no_finished_turn(tmp_path: Path, delay: float):
 
 def test_sessions_are_ordered_by_last_use(tmp_path: Path):
     store = SqliteStore(tmp_path)
-    first = store.begin_turn(None, "erste", Profile.CHAT)
+    first = store.begin_turn(None, "erste", Profile.CHAT, datetime.now(UTC))
     store.finish_turn(first, "a", TaskState.COMPLETED)
-    store.finish_turn(store.begin_turn(None, "zweite", Profile.CHAT), "b", TaskState.COMPLETED)
-    store.begin_turn(first.session_id, "nochmal", Profile.CHAT)
+    store.finish_turn(
+        store.begin_turn(None, "zweite", Profile.CHAT, datetime.now(UTC)), "b", TaskState.COMPLETED
+    )
+    store.begin_turn(first.session_id, "nochmal", Profile.CHAT, datetime.now(UTC))
     assert [(s.title, s.turns) for s in store.sessions(10)] == [("erste", 2), ("zweite", 1)]
     assert len(store.sessions(1)) == 1
     store.close()
@@ -67,7 +74,7 @@ def test_sessions_are_ordered_by_last_use(tmp_path: Path):
 
 def test_newest_summary_counts(tmp_path: Path):
     store = SqliteStore(tmp_path)
-    ref = store.begin_turn(None, "F", Profile.CHAT)
+    ref = store.begin_turn(None, "F", Profile.CHAT, datetime.now(UTC))
     assert store.summary(ref.session_id) is None
     store.save_summary(ref.session_id, Summary(ref.turn_id, "alt"))
     store.save_summary(ref.session_id, Summary(ref.turn_id, "neu"))
@@ -104,3 +111,32 @@ def test_unusable_databases_are_reported(tmp_path: Path):
         db.execute("UPDATE alembic_version SET version_num = '9999'")
     with pytest.raises(StorageError, match="neueren Version"):
         SqliteStore(newer)
+
+
+def test_files_read_before_the_upgrade_count_as_private(tmp_path: Path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'cgd.db'}")
+    config = Config()
+    config.set_main_option("script_location", "cgd.storage:migrations")
+    with engine.begin() as db:
+        config.attributes["connection"] = db
+        command.upgrade(config, "0003")
+        now = "'2026-12-01T10:00:00.000000+00:00'"
+        db.exec_driver_sql(f"INSERT INTO sessions VALUES (1, {now})")
+        db.exec_driver_sql(f"INSERT INTO tasks VALUES (1, 1, 'chat', 'completed', {now}, {now})")
+        db.exec_driver_sql(f"INSERT INTO messages VALUES (1, 1, 'user', 'F', {now})")
+        for i, (name, state) in enumerate(
+            [("read_file", "ok"), ("read_file", "error"), ("write_file", "ok")], 1
+        ):
+            db.exec_driver_sql(
+                f"INSERT INTO tool_calls VALUES "
+                f"({i}, 1, 0, '', '{name}', '{{}}', 't', '', '{state}', '', '', NULL, {now}, {now})"
+            )
+    engine.dispose()
+    store = SqliteStore(tmp_path)
+    turn = store.turns(1)[0]
+    assert [s.origin for s in turn.steps] == [Origin.PRIVATE, Origin.NONE, Origin.NONE]
+    assert turn.asked_at == datetime(2026, 12, 1, 10, tzinfo=UTC)
+    changed = replace(turn.steps[2], origin=Origin.WEB, links=("https://a.example/ä",))
+    store.save_step(changed)
+    assert store.turns(1)[0].steps[2] == changed
+    store.close()

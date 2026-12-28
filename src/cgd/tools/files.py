@@ -12,11 +12,12 @@ from pathlib import Path
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from cgd.domain.errors import ToolError
 from cgd.domain.models import Action, Risk, ToolCall
 from cgd.policy.files import FileScope, display, resolve
+from cgd.tools.arguments import Arguments
 
 MAX_TEXT_BYTES = 5_000_000
 MAX_COPY_BYTES = 500_000_000
@@ -28,10 +29,6 @@ SKIPPED_DIRS = frozenset({"node_modules", ".venv", "venv", "__pycache__", ".cach
 
 SaveUndo = Callable[[str], None]
 PathText = Annotated[str, Field(min_length=1, max_length=4096)]
-
-
-class Arguments(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
 
 class ListDirectory(Arguments):

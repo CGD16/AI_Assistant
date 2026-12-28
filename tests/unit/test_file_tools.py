@@ -6,10 +6,12 @@ from typing import Any
 import pytest
 
 from cgd.domain.errors import ToolError
-from cgd.domain.models import Action, ToolCall
-from cgd.policy.files import FilePolicy, FileScope
+from cgd.domain.models import Action, Exposure, ToolCall
+from cgd.policy.engine import AssistantPolicy
+from cgd.policy.files import FileScope
 from cgd.tools.files import MAX_READ_CHARS, FileTools
 from cgd.tools.registry import ToolRegistry
+from cgd.tools.web import WebTools
 
 
 class Bench:
@@ -20,8 +22,10 @@ class Bench:
         self.outside = root / "outside"
         self.outside.mkdir()
         scope = FileScope([self.docs], self.work, root / "data")
-        self.tools = ToolRegistry(FileTools(scope, root / "data" / "undo"))
-        self.policy = FilePolicy(scope)
+        self.tools = ToolRegistry(
+            FileTools(scope, root / "data" / "undo"), WebTools("http://127.0.0.1:1")
+        )
+        self.policy = AssistantPolicy(scope)
         self.undo_data = ""
 
     def prepare(self, name: str, **arguments: Any) -> Action:
@@ -29,8 +33,8 @@ class Bench:
         return self.tools.prepare(ToolCall(name, arguments))
 
     def execute(self, action: Action) -> str:
-        assert self.policy.decide(action).outcome != "deny"
-        return self.tools.execute(action, lambda data: setattr(self, "undo_data", data))
+        assert self.policy.decide(action, Exposure()).outcome != "deny"
+        return self.tools.execute(action, lambda data: setattr(self, "undo_data", data)).text
 
     def run(self, name: str, **arguments: Any) -> str:
         return self.execute(self.prepare(name, **arguments))
@@ -182,7 +186,7 @@ def test_escapes_are_refused(bench: Bench, path: str):
         bench.prepare("copy_file", source=path, target="kopie"),
         bench.prepare("move_path", source=path, target="kopie"),
     ):
-        assert bench.policy.decide(action).outcome == "deny"
+        assert bench.policy.decide(action, Exposure()).outcome == "deny"
         assert "geheimer Inhalt" not in action.detail
 
 

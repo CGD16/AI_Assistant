@@ -1,10 +1,12 @@
 from collections.abc import AsyncGenerator, Callable, Sequence
+from datetime import datetime
 from typing import Protocol
 
 from cgd.domain.models import (
     Action,
     ChatRequest,
     Decision,
+    Exposure,
     ModelEvent,
     Profile,
     SessionInfo,
@@ -12,6 +14,7 @@ from cgd.domain.models import (
     Summary,
     TaskState,
     ToolCall,
+    ToolOutput,
     ToolSchema,
     Turn,
     TurnRef,
@@ -28,7 +31,7 @@ class ChatModel(Protocol):
 
 
 class Policy(Protocol):
-    def decide(self, action: Action) -> Decision:
+    def decide(self, action: Action, exposure: Exposure) -> Decision:
         """Deterministic and without a model: this is what limits the assistant."""
         ...
 
@@ -43,7 +46,7 @@ class Toolbox(Protocol):
         """Validate a call and describe its effect without changing anything."""
         ...
 
-    def execute(self, action: Action, save_undo: Callable[[str], None]) -> str:
+    def execute(self, action: Action, save_undo: Callable[[str], None]) -> ToolOutput:
         """Carry out an authorised action. `save_undo` is called before anything changes."""
         ...
 
@@ -53,7 +56,9 @@ class Toolbox(Protocol):
 class ConversationStore(Protocol):
     """Synchronous on purpose: writes are short, and must also succeed during cancellation."""
 
-    def begin_turn(self, session_id: int | None, question: str, profile: Profile) -> TurnRef:
+    def begin_turn(
+        self, session_id: int | None, question: str, profile: Profile, asked_at: datetime
+    ) -> TurnRef:
         """Save a question before the model runs. Without a session, a new one is created."""
         ...
 

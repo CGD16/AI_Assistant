@@ -182,14 +182,17 @@ def _ask_approval(step: p.StepView) -> p.DecideApproval | None:
         print(dim(f"  │ {_printable(line)}"))
     if len(lines) > 40:
         print(dim(f"  │ … {len(lines) - 40} weitere Zeilen, vollständig auf der Webseite"))
+    more = "[a]lle dieser Art in dieser Aufgabe, " if step.grantable else ""
+    if step.warning:
+        print(f"Achtung: {_printable(step.warning)}")
     previous = signal.signal(signal.SIGINT, signal.default_int_handler)
     try:
         while True:
-            answer = input("Erlauben? [j]a, [a]lle dieser Art in dieser Aufgabe, [n]ein: ")
+            answer = input(f"Erlauben? [j]a, {more}[n]ein: ")
             match answer.strip().lower():
                 case "j" | "ja":
                     return p.DecideApproval(step_id=step.id, decision="once")
-                case "a" | "alle":
+                case "a" | "alle" if step.grantable:
                     return p.DecideApproval(step_id=step.id, decision="task")
                 case "n" | "nein":
                     return p.DecideApproval(step_id=step.id, decision="deny")

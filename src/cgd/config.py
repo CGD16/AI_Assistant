@@ -56,6 +56,7 @@ class Settings(BaseSettings):
     read_dirs: list[Path] = Field(default_factory=_default_read_dirs)
     write_dir: Path = Field(default_factory=lambda: Path.home() / "cgd-workspace")
     approval_timeout_s: float = Field(default=1800, gt=0)
+    searxng_url: str = "http://127.0.0.1:8888"
     ollama_url: str = "http://127.0.0.1:11434"
     model: str = "qwen3.5:27b"
     # Ollama reloads the model when this changes, so every request uses the same value.

@@ -5,9 +5,9 @@ from typing import Any
 from pydantic import ValidationError
 
 from cgd.domain.errors import ToolError
-from cgd.domain.models import Action, ToolCall, ToolSchema
+from cgd.domain.models import Action, Origin, ToolCall, ToolOutput, ToolSchema
+from cgd.tools.arguments import Arguments
 from cgd.tools.files import (
-    Arguments,
     CopyFile,
     FileTools,
     ListDirectory,
@@ -16,18 +16,29 @@ from cgd.tools.files import (
     SearchFiles,
     WriteFile,
 )
+from cgd.tools.web import FetchUrl, WebSearch, WebTools
 
 TOOLS: Mapping[str, type[Arguments]] = {
     re.sub(r"(?<=[a-z])(?=[A-Z])", "_", kind.__name__).lower(): kind
-    for kind in (ListDirectory, ReadFile, SearchFiles, WriteFile, CopyFile, MovePath)
+    for kind in (
+        ListDirectory,
+        ReadFile,
+        SearchFiles,
+        WriteFile,
+        CopyFile,
+        MovePath,
+        WebSearch,
+        FetchUrl,
+    )  # fmt: skip
 }
 
 
 class ToolRegistry:
-    """Implements the `Toolbox` port with the file tools."""
+    """Implements the `Toolbox` port with the file and web tools."""
 
-    def __init__(self, files: FileTools):
+    def __init__(self, files: FileTools, web: WebTools):
         self._files = files
+        self._web = web
         # The order is fixed: the tool list is part of the cached beginning of every prompt.
         self._schemas = tuple(
             ToolSchema(name, kind.__doc__ or "", _parameters(kind)) for name, kind in TOOLS.items()
@@ -39,12 +50,18 @@ class ToolRegistry:
 
     def prepare(self, call: ToolCall) -> Action:
         arguments = self._arguments(call)
+        if isinstance(arguments, WebSearch | FetchUrl):
+            return self._web.prepare(call, arguments)
         with _os_errors():
             return self._files.prepare(call, arguments)
 
-    def execute(self, action: Action, save_undo: Callable[[str], None]) -> str:
+    def execute(self, action: Action, save_undo: Callable[[str], None]) -> ToolOutput:
+        arguments = self._arguments(action.call)
+        if isinstance(arguments, WebSearch | FetchUrl):
+            return self._web.execute(action, arguments)
         with _os_errors():
-            return self._files.execute(action, self._arguments(action.call), save_undo)
+            text = self._files.execute(action, arguments, save_undo)
+        return ToolOutput(text, Origin.NONE if action.writes else Origin.PRIVATE)
 
     def undo(self, data: str) -> str:
         with _os_errors():

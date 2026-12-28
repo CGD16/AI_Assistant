@@ -52,6 +52,8 @@ tool_calls = Table(
     Column("result", Text, nullable=False),
     Column("undo", Text, nullable=False),
     Column("undone_at", Text),
+    Column("origin", Text, nullable=False, server_default=""),
+    Column("links", Text, nullable=False, server_default="[]"),
     Column("created_at", Text, nullable=False),
     Column("updated_at", Text, nullable=False),
     Index("ix_tool_calls_task", "task_id"),

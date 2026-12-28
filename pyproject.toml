@@ -11,6 +11,7 @@ dependencies = [
     "pydantic>=2.14",
     "pydantic-settings>=2.16",
     "sqlalchemy>=2.1",
+    "trafilatura>=2.0",
     "uvicorn>=0.38",
     "websockets>=15",
 ]
@@ -36,8 +37,11 @@ packages = ["src/cgd"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-m 'not gpu'"
-markers = ["gpu: needs a running Ollama server with the configured model"]
+addopts = "-m 'not gpu and not network'"
+markers = [
+    "gpu: needs a running Ollama server with the configured model",
+    "network: needs internet access and the SearXNG container",
+]
 
 [tool.ruff]
 line-length = 100

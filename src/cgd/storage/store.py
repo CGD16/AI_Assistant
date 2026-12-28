@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from cgd.domain.errors import StorageError
 from cgd.domain.models import (
+    Origin,
     Profile,
     SessionInfo,
     Step,
@@ -65,8 +66,10 @@ class SqliteStore:
         self._engine.dispose()
         self._lock.close()
 
-    def begin_turn(self, session_id: int | None, question: str, profile: Profile) -> TurnRef:
-        now = _now()
+    def begin_turn(
+        self, session_id: int | None, question: str, profile: Profile, asked_at: datetime
+    ) -> TurnRef:
+        now = _iso(asked_at)
         with self._transaction() as db:
             if session_id is None:
                 session_id = _insert(db, sessions, created_at=now)
@@ -105,6 +108,7 @@ class SqliteStore:
                 question.c.content,
                 func.coalesce(answer.c.content, ""),
                 tasks.c.state,
+                tasks.c.created_at,
             )
             .select_from(tasks)
             .join(question, (question.c.task_id == tasks.c.id) & (question.c.role == "user"))
@@ -122,8 +126,8 @@ class SqliteStore:
             ):
                 steps.setdefault(row.task_id, []).append(_step(row))
             return [
-                Turn(i, q, a, TaskState(s), tuple(steps.get(i, ())))
-                for i, q, a, s in db.execute(query)
+                Turn(i, q, a, TaskState(s), datetime.fromisoformat(at), tuple(steps.get(i, ())))
+                for i, q, a, s, at in db.execute(query)
             ]
 
     def add_step(self, turn: TurnRef, step: Step) -> Step:
@@ -142,6 +146,8 @@ class SqliteStore:
                 state=step.state,
                 result=step.result,
                 undo=step.undo,
+                origin=step.origin,
+                links=json.dumps(step.links),
                 created_at=now,
                 updated_at=now,
             )
@@ -157,6 +163,8 @@ class SqliteStore:
                     state=step.state,
                     result=step.result,
                     undo=step.undo,
+                    origin=step.origin,
+                    links=json.dumps(step.links),
                     undone_at=now if step.undone else None,
                     updated_at=now,
                 )
@@ -243,11 +251,17 @@ def _step(row: Any) -> Step:
         result=row.result,
         undo=row.undo,
         undone=row.undone_at is not None,
+        origin=Origin(row.origin),
+        links=tuple(json.loads(row.links)),
     )
 
 
 def _now() -> str:
-    return datetime.now(UTC).isoformat(timespec="microseconds")
+    return _iso(datetime.now(UTC))
+
+
+def _iso(time: datetime) -> str:
+    return time.astimezone(UTC).isoformat(timespec="microseconds")
 
 
 def _insert(db: Connection, table: Any, **values: Any) -> int:

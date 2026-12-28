@@ -1,0 +1,13 @@
+use_default_settings: true
+
+general:
+  instance_name: CGD
+  enable_metrics: false
+
+search:
+  formats: [html, json] # CGD uses JSON
+  safe_search: 1
+
+server:
+  limiter: false # protects public instances from bots; this one is private
+  image_proxy: false

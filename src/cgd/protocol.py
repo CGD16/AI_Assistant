@@ -40,7 +40,7 @@ class DecideApproval(Wire):
 
     type: Literal["approval.decide"] = "approval.decide"
     step_id: int
-    decision: Literal["once", "task", "deny"]  # task: also later calls of the same tool
+    decision: Literal["once", "task", "deny"]  # task: see StepView.grantable
 
 
 class UndoStep(Wire):
@@ -66,6 +66,8 @@ class StepView(Wire):
     result: str
     can_undo: bool
     undone: bool
+    warning: str = ""  # what to look out for before approving
+    grantable: bool = False  # approval can be extended to the whole task
 
 
 class TurnView(Wire):
