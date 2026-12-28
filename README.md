@@ -581,7 +581,7 @@ Addresses in the local network are never loaded. The assistant sees the text of 
 
 ### Conversation mode
 
-*Gesprächsmodus* at the top right replaces the chat with a dark stage and a face that looks at you. The sidebar and the input field stay usable. Its glow gets stronger while CGD speaks, so it goes well with *Vorlesen* or *Auf „Hey CGD“ hören*; the mode itself does not switch the voice on.
+*Gesprächsmodus* at the top right replaces the chat with a dark stage and a face that looks at you. The sidebar and the input field stay usable. Its glow gets stronger while CGD speaks. *Vorlesen* is ticked automatically and returns to its previous state when you leave, unless you change it yourself in the meantime.
 
 The newest question and answer appear as subtitles, including requests for approval. *Zurück zur Chat-Ansicht* or Escape leads back to the whole conversation; an answer that is being written or read aloud continues. *Einstellungen* in the sidebar switches between a male and a female face. The animation stops if the system is set to reduced motion.
 

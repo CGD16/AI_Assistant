@@ -99,16 +99,28 @@ function offerReading(answer, text) {
 
 $("quiet").addEventListener("click", () => speaker.stop());
 $("aloud").addEventListener("change", () => {
-  if (!$("aloud").checked) speaker.stop();
-  else if (active && !speaker.isActive && !recording) {
-    speaker.start();
-    speaker.add(active.text);
-  }
+  aloudBefore = null; // a choice made on the stage also applies afterwards
+  if ($("aloud").checked) readActive();
+  else speaker.stop();
 });
+function readActive() {
+  if (!active || speaker.isActive || recording) return;
+  speaker.start();
+  speaker.add(active.text);
+}
 
 // Conversation mode
 
+let aloudBefore = null; // whether "Vorlesen" was ticked before the stage ticked it
 const stage = new Stage(() => speaker.level, (isOpen) => {
+  if (isOpen) {
+    aloudBefore = $("aloud").checked;
+    $("aloud").checked = true;
+    readActive();
+  } else if (aloudBefore !== null) {
+    $("aloud").checked = aloudBefore; // what is being said now is still finished
+    aloudBefore = null;
+  }
   // The stage starts calm: only what is said from now on appears as subtitles.
   for (const node of $("messages").children) node.classList.toggle("past", isOpen && !active);
   $("stage-toggle").textContent = isOpen ? "Zurück zur Chat-Ansicht" : "Gesprächsmodus";
@@ -698,7 +710,7 @@ async function refreshStatus() {
   if (!status) return;
   $("name").textContent = assistantName = status.assistant_name;
   showWaiting();
-  if (isFirstStatus) $("aloud").checked = status.speak_answers;
+  if (isFirstStatus && !stage.isOpen) $("aloud").checked = status.speak_answers;
   if (isFirstStatus && status.listen_for_name && !listener.isActive) listener.start();
   isFirstStatus = false;
   showPreferences(status.preferences);
