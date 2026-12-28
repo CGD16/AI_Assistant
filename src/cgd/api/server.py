@@ -1,7 +1,7 @@
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict
 from importlib.resources import files
 
@@ -17,11 +17,13 @@ from cgd.api.auth import COOKIE, Auth
 from cgd.api.gpu import read_gpu
 from cgd.config import Settings
 from cgd.domain.errors import RequestError, SpeechError, StorageError, ToolError
+from cgd.domain.models import Fact
 from cgd.orchestrator.service import Orchestrator
 from cgd.speech.listening import NameListener
 from cgd.speech.recognition import MAX_SECONDS, SAMPLE_RATE, SpeechRecognizer
 from cgd.speech.synthesis import MAX_CHARACTERS, SpeechSynthesizer
 from cgd.tools.attachments import Attachments
+from cgd.tools.memory import MemoryTools
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +45,7 @@ def create_app(
     attachments: Attachments,
     speech: SpeechRecognizer,
     voice: SpeechSynthesizer,
+    memory: MemoryTools,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
@@ -120,6 +123,26 @@ def create_app(
                 attachments.delete(name)
         except (RequestError, StorageError, ToolError) as e:
             raise HTTPException(409, str(e)) from e
+        return {"deleted": True}
+
+    @app.get("/api/memory", dependencies=protected)
+    async def facts() -> list[p.FactView]:
+        return [_fact_view(fact) for fact in memory.facts()]
+
+    @app.post("/api/memory", dependencies=protected)
+    async def add_fact(fact: p.FactText) -> p.FactView:
+        with _problems():
+            return _fact_view(memory.add(fact.text))
+
+    @app.put("/api/memory/{number}", dependencies=protected)
+    async def change_fact(number: int, fact: p.FactText) -> p.FactView:
+        with _problems():
+            return _fact_view(memory.change(number, fact.text))
+
+    @app.delete("/api/memory/{number}", dependencies=protected)
+    async def delete_fact(number: int) -> dict[str, bool]:
+        with _problems():
+            memory.delete(number)
         return {"deleted": True}
 
     @app.get("/api/status", dependencies=protected)
@@ -227,6 +250,18 @@ def create_app(
 
     app.mount("/static", StaticFiles(packages=[("cgd", "web")]))
     return app
+
+
+@contextmanager
+def _problems() -> Generator[None]:
+    try:
+        yield
+    except (ToolError, StorageError) as e:
+        raise HTTPException(409, str(e)) from e
+
+
+def _fact_view(fact: Fact) -> p.FactView:
+    return p.FactView(**asdict(fact))
 
 
 async def _serve_client(socket: WebSocket, orchestrator: Orchestrator) -> None:

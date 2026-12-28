@@ -119,7 +119,7 @@ const listener = new NameListener((event) => {
   if (event.is_stop) {
     nextQuestion = null;
     stop();
-  } else if (event.command && !$("delete").open) askNext(event.command);
+  } else if (event.command && !isDialogOpen()) askNext(event.command);
   showListening();
 }, (isSpeech) => speaker.lower(isSpeech), (message) => {
   isCalled = false;
@@ -394,6 +394,7 @@ const FEATURES = [
   ["Programm ausführen", "In einer Sandbox, mit Freigabe", "Schreibe ein Python-Programm und führe es aus: …"],
   ["App starten", "Mit Freigabe", "Öffne …"],
   ["Datei öffnen", "Im Standardprogramm, mit Freigabe", "Zeig mir die Datei …"],
+  ["Etwas merken", "Gilt in jedem Gespräch", "Merk dir, dass …"],
   ["Gründlich nachdenken", "Langsamer, für schwierige Fragen", "Denke gründlich nach: …", true],
 ];
 
@@ -417,6 +418,7 @@ function showStart() {
   return start;
 }
 
+const isDialogOpen = () => document.querySelector("dialog[open]") !== null;
 const isAtEnd = () => $("scroll").scrollHeight - $("scroll").scrollTop - $("scroll").clientHeight < 60;
 const scrollToEnd = () => { $("scroll").scrollTop = $("scroll").scrollHeight; };
 const number = (value, digits = 0) =>
@@ -553,6 +555,93 @@ $("delete-yes").addEventListener("click", async () => {
   else $("delete").close();
 });
 $("delete-no").addEventListener("click", () => $("delete").close());
+
+// Memory
+
+async function openMemory() {
+  $("memory-error").textContent = "";
+  $("fact-new").value = "";
+  $("facts").replaceChildren();
+  openMenu(false);
+  $("memory").showModal();
+  await refreshFacts();
+}
+
+async function refreshFacts() {
+  const facts = await api("/api/memory");
+  if (!facts) $("memory-error").textContent = "Das Gedächtnis konnte nicht geladen werden.";
+  else if (facts.length) $("facts").replaceChildren(...facts.map(showFact));
+  else $("facts").replaceChildren(el("li", "hint", "Noch nichts gemerkt."));
+}
+
+function showFact(fact) {
+  const row = el("li");
+  const button = (label, action, className) => {
+    const node = el("button", className, label);
+    node.type = "button";
+    node.addEventListener("click", action);
+    return node;
+  };
+  const source = el("span", "", { manual: "von dir eingetragen", chat: "aus einem Gespräch" }[fact.source]);
+  if (fact.session_id !== null) {
+    const link = el("a", "", "zum Gespräch");
+    link.href = `#${fact.session_id}`;
+    link.addEventListener("click", () => $("memory").close());
+    source.replaceChildren(link);
+  }
+  source.append(`, ${new Date(fact.created_at).toLocaleDateString("de-DE")}`);
+  const foot = el("div", "fact-foot");
+  const show = () => {
+    foot.replaceChildren(source, button("Ändern", edit), button("Löschen", confirm));
+    row.replaceChildren(el("span", "fact", fact.text), foot);
+  };
+  const edit = () => {
+    const form = el("form");
+    const input = el("input");
+    input.value = fact.text;
+    input.maxLength = 400;
+    input.setAttribute("aria-label", "Eintrag ändern");
+    const save = el("button", "", "Speichern");
+    form.append(input, save, button("Abbrechen", show));
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      changeMemory("PUT", `/${fact.id}`, input.value);
+    });
+    row.replaceChildren(form);
+    input.focus();
+  };
+  const confirm = () => {
+    const remove = button("Endgültig löschen", () => changeMemory("DELETE", `/${fact.id}`), "danger");
+    foot.replaceChildren(source, remove, button("Behalten", show));
+    remove.focus();
+  };
+  show();
+  return row;
+}
+
+async function changeMemory(method, path, text) {
+  let problem = "Keine Verbindung zum Dienst.";
+  try {
+    const response = await fetch(`/api/memory${path}`, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: text === undefined ? undefined : JSON.stringify({ text }),
+    });
+    const { detail } = await response.json();
+    // Anything but a sentence is a list of technical details about invalid input.
+    problem = response.ok ? "" : typeof detail === "string" ? detail : "Das ist kein gültiger Eintrag.";
+  } catch { /* the message above fits */ }
+  $("memory-error").textContent = problem;
+  if (!problem) await refreshFacts();
+  return !problem;
+}
+
+$("memory-open").addEventListener("click", openMemory);
+$("memory-close").addEventListener("click", () => $("memory").close());
+$("fact-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (await changeMemory("POST", "", $("fact-new").value)) $("fact-new").value = "";
+});
 
 let isFirstStatus = true;
 async function refreshStatus() {
@@ -732,7 +821,7 @@ $("input").addEventListener("keydown", (event) => {
 const stop = () => { if (active && isOpen()) send({ type: "task.cancel", task_id: active.id }); };
 $("stop").addEventListener("click", () => { speaker.stop(); stop(); });
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || $("delete").open) return;
+  if (event.key !== "Escape" || isDialogOpen()) return;
   if (recording) return void stopRecording(false);
   if ($("sidebar").classList.contains("open")) openMenu(false);
   else if (isCalled) {
@@ -884,7 +973,7 @@ const toggleRecording = () => (recording ? stopRecording(true) : startRecording(
 $("speak").addEventListener("click", toggleRecording);
 let keyDownAt = 0;
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "F9" || event.repeat || $("delete").open) return;
+  if (event.key !== "F9" || event.repeat || isDialogOpen()) return;
   event.preventDefault();
   keyDownAt = recording ? 0 : Date.now();
   toggleRecording();

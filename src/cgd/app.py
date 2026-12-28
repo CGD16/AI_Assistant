@@ -33,6 +33,7 @@ from cgd.storage.store import SqliteStore
 from cgd.tools.attachments import Attachments
 from cgd.tools.desktop import DesktopTools
 from cgd.tools.files import FileTools
+from cgd.tools.memory import MemoryTools
 from cgd.tools.registry import ToolRegistry
 from cgd.tools.sandbox import Sandbox
 from cgd.tools.web import WebTools
@@ -88,6 +89,7 @@ def serve(
         except OSError as e:
             raise ServiceError(f"Kein Zugriff auf {settings.write_dir}: {e.strerror}") from e
         scope = FileScope(settings.read_dirs, settings.write_dir, settings.data_dir)
+        memory = MemoryTools(store)
         orchestrator = Orchestrator(
             ModelGateway(model, settings),
             store,
@@ -99,8 +101,10 @@ def serve(
                 WebTools(settings.searxng_url),
                 Sandbox(scope, settings.data_dir / "runs"),
                 DesktopTools(scope),
+                memory,
             ),
             AssistantPolicy(scope),
+            store,
         )
         auth = Auth(load_or_create_token(settings.data_dir / "token"), settings.port)
         app = create_app(
@@ -111,6 +115,7 @@ def serve(
             Attachments(scope),
             speech_recognizer(settings),
             speech_synthesizer(settings),
+            memory,
         )
         server = uvicorn.Server(
             uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=3)

@@ -17,6 +17,7 @@
 <aside id="sidebar">
   <div class="brand" id="name">CGD</div>
   <button id="new" type="button">Neues Gespräch</button>
+  <button id="memory-open" type="button">Gedächtnis</button>
   <nav id="sessions" aria-label="Gespräche"></nav>
   <dl id="status">
     <div><dt>Modell</dt><dd id="s-model">–</dd></div>
@@ -56,13 +57,25 @@
 <dialog id="delete" aria-labelledby="delete-heading">
   <h2 id="delete-heading">Gespräch löschen?</h2>
   <p id="delete-title"></p>
-  <p>Das ist endgültig. Dateien, die CGD angelegt oder geändert hat, bleiben, lassen sich aber nicht mehr rückgängig machen.</p>
+  <p>Das ist endgültig. Dateien, die CGD angelegt oder geändert hat, bleiben, lassen sich aber nicht mehr rückgängig machen. Auch was CGD sich gemerkt hat, bleibt im Gedächtnis.</p>
   <label id="delete-files" hidden><input id="delete-files-too" type="checkbox"> <span></span></label>
   <p id="delete-error" role="alert"></p>
   <div class="step-actions">
     <button id="delete-yes" type="button" class="danger">Löschen</button>
     <button id="delete-no" type="button" autofocus>Behalten</button>
   </div>
+</dialog>
+<dialog id="memory" aria-labelledby="memory-heading">
+  <h2 id="memory-heading">Gedächtnis</h2>
+  <p>Das weiß CGD in jedem Gespräch über dich. Es merkt sich nur etwas, wenn du darum bittest, zum Beispiel mit „Merk dir, dass …“.</p>
+  <ul id="facts"></ul>
+  <form id="fact-form">
+    <input id="fact-new" maxlength="400" placeholder="Etwas eintragen" aria-label="Neuer Eintrag" autocomplete="off">
+    <button type="submit">Eintragen</button>
+  </form>
+  <p id="memory-error" role="alert"></p>
+  <p class="hint">Gelöschtes ist endgültig weg. In den Gesprächen selbst steht weiterhin, was dort gesagt wurde.</p>
+  <div class="step-actions"><button id="memory-close" type="button" autofocus>Schließen</button></div>
 </dialog>
 </body>
 </html>

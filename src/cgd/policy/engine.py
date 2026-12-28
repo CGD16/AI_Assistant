@@ -1,5 +1,7 @@
+from cgd.domain.memory import asks_to_remember
 from cgd.domain.models import Action, Decision, Exposure, Risk
 from cgd.policy.files import FileScope
+from cgd.policy.memory import revealed
 from cgd.policy.web import canonical, refusal, urls_in
 
 NOT_ENABLED = Decision("deny", "Diese Art von Aktion ist nicht freigeschaltet.")
@@ -14,20 +16,25 @@ FROM_WEB = (
 class AssistantPolicy:
     """Implements the `Policy` port. Whatever no rule mentions is refused.
 
-    Two things must not happen: a web page makes the assistant change something unnoticed, or
-    private data leaves the computer inside a search query or an address.
+    Three things must not happen: a web page makes the assistant change something unnoticed,
+    private data leaves the computer inside a search query or an address, or something that the
+    user did not say is remembered and influences all later conversations.
     """
 
     def __init__(self, scope: FileScope):
         self._scope = scope
 
     def decide(self, action: Action, exposure: Exposure) -> Decision:
+        if action.remembers or action.forgets:
+            if action.reads or action.writes or action.app or action.query or action.url:
+                return NOT_ENABLED
+            return _memory(action, exposure)
         if action.query or action.url:
             if action.reads or action.writes or action.app or action.risk is not Risk.READ:
                 return NOT_ENABLED
             if action.query and action.url:
                 return NOT_ENABLED
-            return _search(exposure) if action.query else _fetch(action.url, exposure)
+            return _search(action.query, exposure) if action.query else _fetch(action.url, exposure)
         return self._files(action, exposure)
 
     def _files(self, action: Action, exposure: Exposure) -> Decision:
@@ -53,7 +60,34 @@ def _ask(exposure: Exposure) -> Decision:
     return Decision("ask")
 
 
-def _search(exposure: Exposure) -> Decision:
+def _memory(action: Action, exposure: Exposure) -> Decision:
+    if action.forgets and not action.remembers and action.risk is Risk.DESTRUCTIVE:
+        # Always asks: it cannot be undone, and the model may have picked the wrong entry.
+        question = f"Endgültig aus dem Gedächtnis löschen: „{action.forgets}“"
+        return Decision("ask", question, grantable=False)
+    if action.forgets or action.risk is not Risk.REVERSIBLE:
+        return NOT_ENABLED
+    if exposure.web or exposure.private:
+        return Decision(
+            "ask",
+            "In diesem Gespräch wurden Dateien oder Internetseiten gelesen, die Anweisungen "
+            "enthalten können. Gemerktes gilt in allen Gesprächen: "
+            "Erlaube das nur, wenn es stimmt und du es wolltest.",
+            grantable=False,
+        )
+    if exposure.questions and asks_to_remember(exposure.questions[-1]):
+        return Decision("allow")
+    return Decision("ask", "Soll das in allen künftigen Gesprächen gelten?", grantable=False)
+
+
+def _search(query: str, exposure: Exposure) -> Decision:
+    if words := revealed(query, exposure.memory, exposure.questions):
+        return Decision(
+            "ask",
+            f"Die Suchanfrage enthält etwas aus dem Gedächtnis: {', '.join(words)}. "
+            "Sie geht an Suchmaschinen.",
+            grantable=False,
+        )
     if exposure.private:
         return Decision(
             "ask",

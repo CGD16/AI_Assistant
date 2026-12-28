@@ -164,6 +164,20 @@ class SessionView(Wire):
     turns: int
 
 
+class FactText(Wire):
+    text: Annotated[str, Field(min_length=1, max_length=2000)]
+
+
+class FactView(Wire):
+    """An entry of the memory."""
+
+    id: int
+    text: str
+    source: Literal["chat", "manual"]
+    session_id: int | None
+    created_at: datetime
+
+
 class GpuView(Wire):
     used_mib: int
     total_mib: int

@@ -10,7 +10,7 @@ from datetime import datetime
 from itertools import groupby
 
 from cgd.domain.errors import RequestError
-from cgd.domain.models import Message, Step, StepState, Summary, TaskState, Turn
+from cgd.domain.models import Fact, Message, Step, StepState, Summary, TaskState, Turn
 
 IMAGE_TOKENS = 2000  # images are reduced to a size that needs at most this much
 INCOMPLETE = " [Antwort hier abgebrochen]"
@@ -36,10 +36,16 @@ def estimate_tokens(text: str) -> int:
 
 
 def build_context(
-    turns: Sequence[Turn], summary: Summary | None, question: str, asked_at: datetime, limit: int
+    turns: Sequence[Turn],
+    summary: Summary | None,
+    question: str,
+    asked_at: datetime,
+    limit: int,
+    facts: Sequence[Fact] = (),
 ) -> Context:
-    # The summary contains user text, so it must not gain the authority of the system prompt.
-    head = (
+    # Both contain user text, so they must not gain the authority of the system prompt. The
+    # memory comes first, because it changes less often than anything that follows.
+    head = _memory(facts) + (
         (
             Message("user", f"Zusammenfassung unseres bisherigen Gesprächs:\n{summary.text}"),
             Message("assistant", "Danke, ich knüpfe daran an."),
@@ -54,6 +60,18 @@ def build_context(
     kept = _newest_within(relevant, free)
     history = tuple(m for turn in kept for m in _messages(turn))
     return Context((*head, *history, asked), len(relevant) - len(kept))
+
+
+def _memory(facts: Sequence[Fact]) -> tuple[Message, ...]:
+    if not facts:
+        return ()
+    entries = "\n".join(
+        f"[{f.id}] {f.text} (gemerkt am {f.created_at.astimezone():%d.%m.%Y})" for f in facts
+    )
+    return (
+        Message("user", f"Gedächtnis: Das solltest du dir über mich merken.\n{entries}"),
+        Message("assistant", "Danke, ich berücksichtige das, wo es passt."),
+    )
 
 
 def turns_to_summarise(

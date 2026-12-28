@@ -18,6 +18,7 @@ from cgd.tools.files import (
     SearchFiles,
     WriteFile,
 )
+from cgd.tools.memory import UNDO, Forget, MemoryTools, Remember
 from cgd.tools.sandbox import RunCode, Sandbox
 from cgd.tools.web import FetchUrl, WebSearch, WebTools
 
@@ -35,6 +36,8 @@ TOOLS: Mapping[str, type[Arguments]] = {
         RunCode,
         OpenApp,
         OpenFile,
+        Remember,
+        Forget,
     )
 }
 
@@ -42,11 +45,19 @@ TOOLS: Mapping[str, type[Arguments]] = {
 class ToolRegistry:
     """Implements the `Toolbox` port by passing each call to the tools it belongs to."""
 
-    def __init__(self, files: FileTools, web: WebTools, sandbox: Sandbox, desktop: DesktopTools):
+    def __init__(
+        self,
+        files: FileTools,
+        web: WebTools,
+        sandbox: Sandbox,
+        desktop: DesktopTools,
+        memory: MemoryTools,
+    ):
         self._files = files
         self._web = web
         self._sandbox = sandbox
         self._desktop = desktop
+        self._memory = memory
         # The order is fixed: the tool list is part of the cached beginning of every prompt.
         self._schemas = tuple(
             ToolSchema(name, cleandoc(kind.__doc__ or ""), _parameters(kind))
@@ -61,6 +72,8 @@ class ToolRegistry:
         arguments = self._arguments(call)
         if isinstance(arguments, WebSearch | FetchUrl):
             return self._web.prepare(call, arguments)
+        if isinstance(arguments, Remember | Forget):
+            return self._memory.prepare(call, arguments)
         with _os_errors():
             match arguments:
                 case RunCode():
@@ -76,6 +89,8 @@ class ToolRegistry:
         arguments = self._arguments(action.call)
         if isinstance(arguments, WebSearch | FetchUrl):
             return self._web.execute(action, arguments)
+        if isinstance(arguments, Remember | Forget):
+            return self._memory.execute(action, arguments, save_undo)
         with _os_errors():
             match arguments:
                 case RunCode():
@@ -86,10 +101,14 @@ class ToolRegistry:
                     return self._files.execute(action, arguments, save_undo)
 
     def undo(self, data: str) -> str:
+        if data.startswith(UNDO):
+            return self._memory.undo(data)
         with _os_errors():
             return self._files.undo(data)
 
     def forget(self, data: str) -> None:
+        if data.startswith(UNDO):
+            return  # nothing was kept, and what is remembered outlives the conversation
         with _os_errors():
             self._files.forget(data)
 

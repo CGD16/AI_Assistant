@@ -33,6 +33,7 @@ from cgd.policy.files import FileScope
 from cgd.storage.store import SqliteStore
 from cgd.tools.desktop import DesktopTools
 from cgd.tools.files import FileTools
+from cgd.tools.memory import MemoryTools
 from cgd.tools.registry import ToolRegistry
 from cgd.tools.sandbox import Sandbox
 from cgd.tools.web import WebTools
@@ -109,9 +110,10 @@ def run(
             WebTools(config.searxng_url),
             Sandbox(scope, config.data_dir / "runs"),
             DesktopTools(scope),
+            MemoryTools(store),
         )
         orchestrator = Orchestrator(
-            model, store, config, "sys", "summarise", tools, AssistantPolicy(scope)
+            model, store, config, "sys", "summarise", tools, AssistantPolicy(scope), store
         )
         try:
             await scenario(orchestrator)
@@ -678,3 +680,74 @@ def test_question_for_a_deleted_session_does_not_start_a_new_one(store: SqliteSt
 
     run(store, FakeModel(), scenario)
     assert not store.sessions(10)
+
+
+def test_memory_is_known_in_new_conversations(store: SqliteStore):
+    def call(name: str, **arguments: Any) -> ToolCallRequested:
+        return ToolCallRequested(ToolCall(name, arguments))
+
+    model = FakeModel(
+        [call("remember", text="Wohnt in Leipzig"), END],
+        [TextDelta("Gemerkt."), END],
+        [TextDelta("In Leipzig."), END],
+        [call("forget", number=1), END],
+        [TextDelta("Vergessen."), END],
+        [TextDelta("Weiß ich nicht."), END],
+    )
+
+    async def ask(o: Orchestrator, text: str) -> Client:
+        client = Client()
+        o.attach(client, None)
+        o.submit(client, text, Profile.CHAT)
+        return client
+
+    async def scenario(o: Orchestrator) -> None:
+        client = await ask(o, "Merk dir, dass ich in Leipzig wohne")
+        await client.finished()
+        # Asked for explicitly, so it happens at once and can be undone.
+        step = client.last(p.StepChanged).step
+        assert (step.state, step.can_undo) == (StepState.OK, True)
+        assert store.facts()[0].session_id == 1
+
+        await (await ask(o, "Wo wohne ich?")).finished()
+        first = model.requests[2].messages[0]
+        assert model.requests[2].system == "sys"
+        assert first.role == "user" and "[1] Wohnt in Leipzig" in first.content
+
+        client = await ask(o, "Vergiss das")
+        step_id = await waiting_step(client)
+        second = Client()
+        o.attach(second, 3)
+        active = second.last(p.Snapshot).active
+        assert active and "Wohnt in Leipzig" in active.steps[0].warning
+        o.decide(client, step_id, "once")
+        await client.finished()
+        # The record of the call must not become a new copy of what was forgotten.
+        assert "Leipzig" not in repr(store.turns(3))
+
+        await (await ask(o, "Wo wohne ich?")).finished()
+        assert "Leipzig" not in repr(model.requests[-1].messages)
+
+    run(store, model, scenario)
+
+
+@pytest.mark.parametrize(
+    ("question", "answer", "is_pointed_out"),
+    [
+        ("Vergiss, wo ich wohne", "Ist für immer gelöscht.", True),
+        ("Merk dir, dass ich Tee mag", "Gemerkt!", True),
+        ("Ich mag Tee", "Das merke ich mir.", True),
+        ("Ich mag Tee", "Schön!", False),
+    ],
+)
+def test_claims_about_the_memory_are_checked(
+    store: SqliteStore, question: str, answer: str, is_pointed_out: bool
+):
+    async def scenario(o: Orchestrator) -> None:
+        client = Client()
+        o.attach(client, None)
+        o.submit(client, question, Profile.CHAT)
+        notice = (await client.finished()).notice or ""
+        assert ("nichts geändert" in notice) is is_pointed_out
+
+    run(store, FakeModel([TextDelta(answer), END]), scenario)

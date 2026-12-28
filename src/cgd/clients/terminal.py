@@ -15,7 +15,9 @@ HELP = """\
 /gespräche       letzte Gespräche anzeigen
 /öffnen <Nr>     ein früheres Gespräch fortsetzen
 /löschen <Nr>    ein Gespräch endgültig löschen
-/rückgängig      letzte Änderung an Dateien zurücknehmen
+/gedächtnis      anzeigen, was CGD sich gemerkt hat
+/vergessen <Nr>  einen Eintrag im Gedächtnis löschen
+/rückgängig      letzte Änderung zurücknehmen
 /web             diese Gespräche im Browser öffnen
 /hilfe           diese Hilfe
 /ende            beenden (auch Strg+D)
@@ -64,6 +66,10 @@ class Terminal:
                         self._open(rest)
                     case "/löschen":
                         self._delete(rest)
+                    case "/gedächtnis":
+                        self._show_memory()
+                    case "/vergessen":
+                        self._forget(rest)
                     case "/rückgängig":
                         self._undo()
                     case "/web":
@@ -108,6 +114,25 @@ class Terminal:
         if session.id == self._session_id:
             self._session_id = None
         print("Gelöscht.")
+
+    def _show_memory(self) -> None:
+        facts = self._service.facts()
+        if not facts:
+            print("Noch nichts gemerkt. Sag zum Beispiel: Merk dir, dass ich in Leipzig wohne.")
+        for f in facts:
+            print(f"{f.id:>4}  {f.created_at.astimezone():%d.%m.%Y}  {_printable(f.text)}")
+
+    def _forget(self, number: str) -> None:
+        fact = next((f for f in self._service.facts() if str(f.id) == number), None)
+        if fact is None:
+            print("Welcher Eintrag? /gedächtnis zeigt die Nummern.")
+            return
+        print(f"„{_printable(fact.text)}“ wird endgültig gelöscht.")
+        if _yes("Löschen?"):
+            self._service.delete_fact(fact.id)
+            print("Gelöscht.")
+        else:
+            print("Nicht gelöscht.")
 
     def _resume(self, session: p.SessionView) -> None:
         self._session_id = session.id

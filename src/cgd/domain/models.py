@@ -110,6 +110,9 @@ class Action:
     query: str = ""  # text sent to search engines
     url: str = ""  # address of a web page to load
     app: Path | None = None  # desktop application to start, outside the sandbox
+    remembers: str = ""  # text added to the memory
+    forgets: str = ""  # text deleted from the memory
+    turn_id: int | None = None  # the turn it belongs to, added by the orchestrator
 
 
 class Origin(StrEnum):
@@ -135,7 +138,8 @@ class Exposure:
     private: bool = False
     web: bool = False
     links: tuple[str, ...] = ()
-    questions: tuple[str, ...] = ()  # typed by the user
+    questions: tuple[str, ...] = ()  # typed by the user, the current one last
+    memory: tuple[str, ...] = ()  # what the user asked to remember
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,6 +199,17 @@ class Summary:
 
     up_to_turn: int
     text: str
+
+
+@dataclass(frozen=True, slots=True)
+class Fact:
+    """Something the user asked to remember, known in every conversation."""
+
+    id: int
+    text: str
+    source: Literal["chat", "manual"]
+    session_id: int | None  # the conversation it comes from, unless that was deleted
+    created_at: datetime
 
 
 @dataclass(frozen=True, slots=True)

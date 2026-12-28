@@ -7,6 +7,7 @@ from cgd.domain.models import (
     ChatRequest,
     Decision,
     Exposure,
+    Fact,
     ModelEvent,
     Profile,
     SessionInfo,
@@ -99,4 +100,24 @@ class ConversationStore(Protocol):
 
     def sessions(self, limit: int) -> Sequence[SessionInfo]:
         """The most recently used sessions first."""
+        ...
+
+
+class Memory(Protocol):
+    """What the user asked to remember. Implemented by the same store as the conversations."""
+
+    def facts(self) -> Sequence[Fact]:
+        """Everything that is currently remembered, oldest first."""
+        ...
+
+    def add_fact(self, text: str, turn_id: int | None, replaces: int | None) -> Fact:
+        """Save a fact. Without a turn, the user has entered it by hand."""
+        ...
+
+    def take_back(self, fact_id: int) -> bool:
+        """Undo adding a fact, which restores the one it had replaced. False: not possible."""
+        ...
+
+    def delete_fact(self, fact_id: int) -> None:
+        """Remove a fact and its earlier versions without leaving traces."""
         ...

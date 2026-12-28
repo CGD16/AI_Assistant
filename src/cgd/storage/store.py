@@ -26,6 +26,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from cgd.domain.errors import StorageError
 from cgd.domain.models import (
+    Fact,
     Origin,
     Profile,
     SessionInfo,
@@ -37,11 +38,11 @@ from cgd.domain.models import (
     Turn,
     TurnRef,
 )
-from cgd.storage.schema import messages, sessions, summaries, tasks, tool_calls
+from cgd.storage.schema import facts, messages, sessions, summaries, tasks, tool_calls
 
 
 class SqliteStore:
-    """`ConversationStore` in one SQLite file, used by one process at a time."""
+    """`ConversationStore` and `Memory` in one SQLite file, used by one process at a time."""
 
     def __init__(self, data_dir: Path):
         self._path = data_dir / "cgd.db"
@@ -238,6 +239,46 @@ class SqliteStore:
     def delete_session(self, session_id: int) -> None:
         with self._transaction() as db:
             db.execute(delete(sessions).where(sessions.c.id == session_id))
+        self._empty_log()
+
+    def facts(self) -> Sequence[Fact]:
+        query = _FACTS.where(facts.c.replaced_by.is_(None)).order_by(facts.c.id)
+        with self._transaction() as db:
+            return [_fact(row) for row in db.execute(query)]
+
+    def add_fact(self, text: str, turn_id: int | None, replaces: int | None) -> Fact:
+        now = _now()
+        source = "manual" if turn_id is None else "chat"
+        with self._transaction() as db:
+            fact_id = _insert(db, facts, text=text, source=source, task_id=turn_id, created_at=now)
+            if replaces is not None:
+                db.execute(
+                    update(facts)
+                    .where(facts.c.id == replaces, facts.c.replaced_by.is_(None))
+                    .values(replaced_by=fact_id, replaced_at=now)
+                )
+            return _fact(db.execute(_FACTS.where(facts.c.id == fact_id)).one())
+
+    def take_back(self, fact_id: int) -> bool:
+        with self._transaction() as db:
+            current = (facts.c.id == fact_id) & facts.c.replaced_by.is_(None)
+            if db.execute(select(facts.c.id).where(current)).first() is None:
+                return False
+            db.execute(
+                update(facts)
+                .where(facts.c.replaced_by == fact_id)
+                .values(replaced_by=None, replaced_at=None)
+            )
+            db.execute(delete(facts).where(facts.c.id == fact_id))
+        self._empty_log()
+        return True
+
+    def delete_fact(self, fact_id: int) -> None:
+        with self._transaction() as db:
+            db.execute(delete(facts).where(facts.c.id == fact_id))
+        self._empty_log()
+
+    def _empty_log(self) -> None:
         # The log still contains the text until it has been written back and emptied.
         try:
             connection = self._engine.raw_connection()
@@ -261,6 +302,16 @@ class SqliteStore:
         except SQLAlchemyError as e:
             reason = getattr(e, "orig", None) or e
             raise StorageError(f"Datenbankfehler in {self._path}: {reason}") from e
+
+
+_FACTS = select(
+    facts.c.id, facts.c.text, facts.c.source, tasks.c.session_id, facts.c.created_at
+).select_from(facts.outerjoin(tasks, tasks.c.id == facts.c.task_id))
+
+
+def _fact(row: Any) -> Fact:
+    created_at = datetime.fromisoformat(row.created_at)
+    return Fact(row.id, row.text, row.source, row.session_id, created_at)
 
 
 def _step(row: Any) -> Step:

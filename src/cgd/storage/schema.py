@@ -71,3 +71,20 @@ messages = Table(
     Index("ix_messages_task", "task_id"),
     sqlite_autoincrement=True,
 )
+
+# A changed fact is replaced by a new row. Deleting a fact also deletes what it had replaced.
+facts = Table(
+    "facts",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("text", Text, nullable=False),
+    Column("source", Text, nullable=False),
+    Column("task_id", Integer, ForeignKey("tasks.id", ondelete="SET NULL")),
+    Column("created_at", Text, nullable=False),
+    Column("replaced_by", Integer, ForeignKey("facts.id", ondelete="CASCADE")),
+    Column("replaced_at", Text),
+    CheckConstraint("(replaced_by IS NULL) = (replaced_at IS NULL)", name="replaced_has_time"),
+    Index("ix_facts_task", "task_id"),
+    Index("ix_facts_replaced_by", "replaced_by"),
+    sqlite_autoincrement=True,
+)

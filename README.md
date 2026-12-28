@@ -6,7 +6,7 @@ CGD is a personal AI assistant designed to go beyond traditional chatbot capabil
 
 The long-term vision is to develop an AI system that acts as an intelligent interface between the user and their digital environment.
 
-**Status:** Phase 1 is almost complete, Phase 2 is in progress. CGD runs as a desktop app. It reads files of all common formats, including PDF, Office and photos, changes them with approval, searches the internet, runs small programs in a sandbox and starts applications, with a language model that runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
+**Status:** Phases 1 to 3 are almost complete, Phase 4 has begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, changes them with approval, searches the internet, runs small programs in a sandbox and starts applications, with a language model that runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
 
 ---
 
@@ -278,16 +278,16 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 </details>
 
 <details>
-<summary><strong>Phase 3 – Voice Interaction</strong> (in progress)</summary>
+<summary><strong>Phase 3 – Voice Interaction</strong> (complete)</summary>
 
 **Objective:** Enable natural voice conversations.
 
 - [x] Integrate Speech-to-Text.
 - [x] Integrate Text-to-Speech.
 - [x] Implement microphone input.
-- [ ] Add Voice Activity Detection.
+- [x] Add Voice Activity Detection.
 - [x] Implement wake-word detection.
-- [ ] Support streaming responses.
+- [x] Support streaming responses.
 - [x] Add interruption handling.
 
 **Expected result:** A voice-enabled personal AI assistant.
@@ -295,16 +295,17 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 </details>
 
 <details>
-<summary><strong>Phase 4 – Persistent Memory</strong></summary>
+<summary><strong>Phase 4 – Persistent Memory</strong> (in progress)</summary>
 
 **Objective:** Give CGD the ability to remember relevant information.
 
-- Implement working memory.
-- Implement long-term memory.
-- Integrate a vector database.
-- Build a RAG pipeline.
-- Add semantic retrieval.
-- Implement memory consolidation.
+- [x] Implement working memory.
+- [x] Remember and forget on request, with a view to change and delete everything.
+- [ ] Search past conversations.
+- [ ] Integrate a vector database.
+- [ ] Build a RAG pipeline.
+- [ ] Add semantic retrieval.
+- [ ] Implement memory consolidation.
 
 **Expected result:** Context-aware conversations across multiple sessions.
 
@@ -389,7 +390,7 @@ AI_Assistant/
 │   ├── orchestrator/     # conversation flow, tool calls, approvals
 │   ├── llm/              # Ollama, GPU access
 │   ├── policy/           # what is allowed, for files and the web
-│   ├── tools/            # files, web, sandbox, applications
+│   ├── tools/            # files, web, sandbox, applications, memory
 │   ├── speech/           # speech recognition, reading aloud, calling by name
 │   ├── storage/          # SQLite and migrations
 │   ├── api/              # HTTP and WebSocket server, sign-in
@@ -404,7 +405,7 @@ AI_Assistant/
 └── uv.lock
 ```
 
-Import rules between these packages are checked with `cd src && uv run lint-imports ../pyproject.toml`. Directories for voice, memory and perception are added in their phases.
+Import rules between these packages are checked with `cd src && uv run lint-imports ../pyproject.toml`. A directory for perception is added in its phase.
 
 ---
 
@@ -578,11 +579,26 @@ The container starts again together with Docker until it is stopped. It only acc
 
 Addresses in the local network are never loaded. The assistant sees the text of a page, without JavaScript, logins or PDF. Search queries reach the search engines, and the pages it opens see your IP address. It is told to name its sources; links that do not occur in any result are pointed out below the answer. Search engines sometimes block automated queries, in which case fewer results are returned.
 
+### Memory
+
+"Merk dir, dass ich Vegetarier bin" makes CGD remember something in all future conversations. "Ich bin umgezogen, merk dir das" replaces an outdated entry, and "Vergiss, dass …" deletes one. *Gedächtnis* in the sidebar shows everything that is remembered, where it comes from, and lets you add, change and delete entries. In the terminal, use `/gedächtnis` and `/vergessen`.
+
+| | Without asking | Only after you approve |
+|---|---|---|
+| Remember | if your message asks for it; can be undone | if it does not, or if files or web pages were read in the conversation, because they can contain instructions |
+| Forget | – | always, because it cannot be undone |
+| Search the internet | – | if the query contains a name, noun or number that only the memory contains |
+
+- Passwords, PINs, keys and card numbers are refused, as far as they can be recognised.
+- If CGD claims to have remembered or forgotten something without having done so, a note below the answer points it out.
+- A deleted entry and its earlier versions are removed from the database file. The conversation in which you said it is not changed; delete it separately.
+- There is room for about 9,000 characters, because every entry is part of every conversation. CGD does not search past conversations yet, and it cannot remind you at a certain time.
+
 ### Stored data
 
-Conversations are stored unencrypted in `~/.local/share/cgd/cgd.db`.
+Conversations and the memory are stored unencrypted in `~/.local/share/cgd/cgd.db`.
 
-They are deleted with the × next to a conversation in the sidebar, or with `/löschen` in the terminal. This removes the text from the database file as well, together with the backups for undoing changes. Files the assistant created or changed stay as they are, and copies of added files are only deleted if you choose so. Only you can delete conversations; the assistant has no tool for it. Backups of the computer and snapshots of the file system are not covered.
+Conversations are deleted with the × next to a conversation in the sidebar, or with `/löschen` in the terminal. This removes the text from the database file as well, together with the backups for undoing changes. Files the assistant created or changed stay as they are, copies of added files are only deleted if you choose so, and what was remembered stays in the memory. Only you can delete conversations; the assistant has no tool for it. Backups of the computer and snapshots of the file system are not covered.
 
 The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -606,7 +622,9 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Reading answers aloud | Works |
 | Calling CGD by its name | Works |
 | Interrupting by voice | Works |
-| Long-term memory, automation, perception | Planned, Phases 4 to 8 |
+| Remembering and forgetting on request | Works |
+| Searching past conversations and documents | Open, Phase 4 |
+| Automation, perception | Planned, Phases 5 to 8 |
 
 Known limits: PDF files on the internet cannot be read yet, only downloaded ones.
 

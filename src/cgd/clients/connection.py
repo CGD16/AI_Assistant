@@ -43,6 +43,12 @@ class Service:
     def delete_session(self, session_id: int, *, files: bool) -> None:
         self._request("DELETE", f"/api/sessions/{session_id}?files={str(files).lower()}")
 
+    def facts(self) -> list[p.FactView]:
+        return [p.FactView.model_validate(f) for f in self._request("GET", "/api/memory").json()]
+
+    def delete_fact(self, number: int) -> None:
+        self._request("DELETE", f"/api/memory/{number}")
+
     def status(self) -> p.Status:
         return p.Status.model_validate(self._request("GET", "/api/status").json())
 

@@ -23,6 +23,7 @@ from cgd.tools import attachments
 from cgd.tools.attachments import Attachments
 from cgd.tools.desktop import DesktopTools
 from cgd.tools.files import FileTools
+from cgd.tools.memory import MemoryTools
 from cgd.tools.registry import ToolRegistry
 from cgd.tools.sandbox import Sandbox
 from cgd.tools.web import WebTools
@@ -62,8 +63,11 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         WebTools("http://127.0.0.1:1"),
         Sandbox(scope, settings.data_dir / "runs"),
         DesktopTools(scope),
+        memory := MemoryTools(store),
     )
-    orchestrator = Orchestrator(model, store, settings, "s", "s", tools, AssistantPolicy(scope))
+    orchestrator = Orchestrator(
+        model, store, settings, "s", "s", tools, AssistantPolicy(scope), store
+    )
     app = create_app(
         settings,
         orchestrator,
@@ -72,6 +76,7 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         Attachments(scope),
         FakeSpeech(),
         FakeVoice(Path("/gibt/es/nicht")),
+        memory,
     )
     with TestClient(app, base_url=ORIGIN) as client:
         yield client
@@ -263,3 +268,18 @@ def test_listening_for_the_name(client: TestClient, monkeypatch: pytest.MonkeyPa
             with pytest.raises(WebSocketDisconnect) as closed:
                 socket.receive_json()
             assert closed.value.code == code
+
+
+def test_memory_can_be_viewed_changed_and_deleted(client: TestClient):
+    for method, path in (("GET", ""), ("POST", ""), ("PUT", "/1"), ("DELETE", "/1")):
+        assert client.request(method, f"/api/memory{path}", json={"text": "x"}).status_code == 401
+    client.headers.update(BEARER)
+    added = client.post("/api/memory", json={"text": "Mag Tee"}).json()
+    assert (added["id"], added["source"], added["session_id"]) == (1, "manual", None)
+    changed = client.put("/api/memory/1", json={"text": "Mag Kaffee"}).json()
+    assert [f["text"] for f in client.get("/api/memory").json()] == ["Mag Kaffee"]
+    refused = client.post("/api/memory", json={"text": "Mein Passwort ist hunter2"})
+    assert refused.status_code == 409 and "Passwort" in refused.json()["detail"]
+    assert client.delete("/api/memory/1").status_code == 409
+    assert client.delete(f"/api/memory/{changed['id']}").json() == {"deleted": True}
+    assert client.get("/api/memory").json() == []

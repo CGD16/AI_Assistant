@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from cgd import protocol as p
 from cgd.config import Settings
 from cgd.domain.errors import ModelError, RequestError, StorageError, ToolError
+from cgd.domain.memory import asks_to_forget, asks_to_remember, claims_to_remember
 from cgd.domain.models import (
     Action,
     ChatRequest,
@@ -34,7 +35,7 @@ from cgd.domain.models import (
     Turn,
     TurnRef,
 )
-from cgd.domain.ports import ChatModel, ConversationStore, Policy, Toolbox
+from cgd.domain.ports import ChatModel, ConversationStore, Memory, Policy, Toolbox
 from cgd.orchestrator.context import (
     IMAGE_TOKENS,
     build_context,
@@ -94,6 +95,7 @@ class Orchestrator:
         summary_prompt: str,
         toolbox: Toolbox,
         policy: Policy,
+        memory: Memory,
     ):
         self._model = model
         self._store = store
@@ -102,6 +104,7 @@ class Orchestrator:
         self._summary_prompt = summary_prompt
         self._toolbox = toolbox
         self._policy = policy
+        self._memory = memory
         self._clients: dict[Send, int | None] = {}
         self._running: dict[int, _Running] = {}
         self._summarising: dict[int, asyncio.Task[None]] = {}
@@ -164,14 +167,19 @@ class Orchestrator:
             turns, summary = self._store.turns(session_id), self._store.summary(session_id)
         limit = self._input_limit(profile)
         now = datetime.now(UTC)
-        context = build_context(turns, summary, text, now, limit - min(TOOL_RESERVE, limit // 3))
+        facts = self._memory.facts()
+        free = limit - min(TOOL_RESERVE, limit // 3)
+        context = build_context(turns, summary, text, now, free, facts)
 
         if session_id is not None and (job := self._summarising.pop(session_id, None)):
             job.cancel()
         ref = self._store.begin_turn(session_id, text, profile, now)
         earlier = _exposure(
             [s for t in turns for s in t.steps],
-            Exposure(questions=(*(t.question for t in turns), text)),
+            Exposure(
+                questions=(*(t.question for t in turns), text),
+                memory=tuple(f.text for f in facts),
+            ),
         )
         running = _Running(ref, p.ActiveTask(task_id=ref.turn_id, question=text), earlier)
         if context.omitted_turns:
@@ -269,6 +277,13 @@ class Orchestrator:
             if not running.steps:
                 raise ModelError("Das Modell hat keine Antwort geliefert.")
             running.notices.append("Das Modell hat dazu nichts weiter geschrieben.")
+        question = running.view.question
+        is_expected = asks_to_remember(question) or asks_to_forget(question)
+        if (is_expected or claims_to_remember(running.view.text)) and not any(
+            s.state is StepState.OK and s.call.name in ("remember", "forget") for s in running.steps
+        ):
+            # Models sometimes claim to have done it without calling the tool.
+            running.notices.append("Am Gedächtnis wurde nichts geändert.")
         seen = "\n".join([m.content for m in context if m.role != "assistant"])
         seen += "\n".join([s.result for s in running.steps])
         if unknown := [link for link in LINK.findall(running.view.text) if link not in seen]:
@@ -308,6 +323,7 @@ class Orchestrator:
         call = step.call
         try:
             action = await asyncio.to_thread(self._toolbox.prepare, call)
+            action = replace(action, turn_id=running.ref.turn_id)
         except ToolError as e:
             return self._new_step(running, step, StepState.ERROR, str(e))
         step = replace(step, title=action.title, detail=action.detail)
@@ -376,7 +392,7 @@ class Orchestrator:
                 return StepState.ERROR, ToolOutput(message)
 
         job = asyncio.ensure_future(asyncio.to_thread(work))
-        if not action.writes:
+        if not (action.writes or action.remembers or action.forgets):
             return await self._wait_for_reading(running, step, job)
         cancelled = False
         while not job.done():
@@ -511,7 +527,7 @@ class Orchestrator:
         self._store.save_summary(session_id, summary)
 
         # Let Ollama read the shortened conversation now, not when the user asks again.
-        context = build_context(turns, summary, "", datetime.now(UTC), limit)
+        context = build_context(turns, summary, "", datetime.now(UTC), limit, self._memory.facts())
         warm_up = ChatRequest(
             self._system,
             context.messages,
@@ -552,6 +568,7 @@ def _exposure(steps: Sequence[Step], before: Exposure) -> Exposure:
         web=before.web or any(s.origin is Origin.WEB for s in steps),
         links=(*before.links, *(link for s in steps for link in s.links)),
         questions=before.questions,
+        memory=before.memory,
     )
 
 

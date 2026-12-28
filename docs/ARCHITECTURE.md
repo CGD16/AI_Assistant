@@ -711,6 +711,15 @@ A candidate passes the filter only if it is **durable** (likely still true next 
 
 "Remember that ..." bypasses extraction and writes directly. You can always list, edit and delete everything that is stored.
 
+**Implemented so far** (`cgd/tools/memory.py`, `cgd/policy/memory.py`, `facts` table): only explicit remembering and forgetting. It is simpler than the design above in these points:
+
+- A fact is one short sentence without entity, predicate or confidence. Its source is the turn it comes from, or "entered by hand". Changing a fact adds a new row that replaces the old one; deleting it deletes the replaced versions as well.
+- All facts are given to the model at the beginning of every conversation, as a message before the summary, not in the system prompt. They are limited to 9,000 bytes instead of being searched. A changed fact therefore costs one cold prompt in an open conversation.
+- `remember` runs without approval only if a pattern finds the request in the current message and the conversation contains neither files nor web content. In all other cases it asks. `forget` always asks. The text to be deleted appears only in that request and not in the `tool_calls` table.
+- A search query asks for approval if it contains a noun, name or number that occurs in the memory but in no question of the conversation. Paraphrases are not recognised.
+- The model sometimes claimed to have deleted something without calling the tool. The orchestrator therefore compares the request and the answer with the calls that were made, and adds a notice.
+- The original statement stays in its conversation, and in the summary of that conversation, until the conversation is deleted.
+
 ### 9.4 Read path
 
 1. **Filter first** by metadata: type, project, time range, status `active`.

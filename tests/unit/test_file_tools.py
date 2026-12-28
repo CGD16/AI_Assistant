@@ -9,9 +9,11 @@ from cgd.domain.errors import ToolError
 from cgd.domain.models import Action, Exposure, ToolCall
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope
+from cgd.storage.store import SqliteStore
 from cgd.tools import files
 from cgd.tools.desktop import DesktopTools
 from cgd.tools.files import MAX_READ_CHARS, FileTools
+from cgd.tools.memory import MemoryTools
 from cgd.tools.registry import ToolRegistry
 from cgd.tools.sandbox import Sandbox
 from cgd.tools.web import WebTools
@@ -30,6 +32,7 @@ class Bench:
             WebTools("http://127.0.0.1:1"),
             Sandbox(scope, root / "data" / "runs"),
             DesktopTools(scope),
+            MemoryTools(SqliteStore(root / "data")),
         )
         self.policy = AssistantPolicy(scope)
         self.undo_data = ""
