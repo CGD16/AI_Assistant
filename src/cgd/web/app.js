@@ -222,7 +222,7 @@ const FEATURES = [
   ["Im Internet suchen", "Aktuelles mit Quellen", "Suche im Internet nach …"],
   ["Webseite lesen", "Zusammenfassen oder befragen", "Fass mir diese Seite zusammen: …"],
   ["Ordner ansehen", "Was liegt wo?", "Welche Dateien liegen in meinen Downloads?"],
-  ["Datei lesen", "Inhalt erklären oder zusammenfassen", "Lies die Datei … und fass sie zusammen."],
+  ["Datei lesen", "PDF, Office, Fotos und Text", "Lies die Datei … und fass sie zusammen."],
   ["Dateien durchsuchen", "Nach Namen oder Inhalt", "Suche in meinen Dokumenten nach …"],
   ["Datei schreiben", "Mit Freigabe und Rückgängig", "Schreibe eine Datei notiz.md mit folgendem Inhalt: …"],
   ["Datei kopieren", "In den Arbeitsordner, mit Freigabe", "Kopiere die Datei … in den Arbeitsordner."],

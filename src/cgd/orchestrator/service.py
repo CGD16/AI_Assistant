@@ -36,6 +36,7 @@ from cgd.domain.models import (
 )
 from cgd.domain.ports import ChatModel, ConversationStore, Policy, Toolbox
 from cgd.orchestrator.context import (
+    IMAGE_TOKENS,
     build_context,
     cost,
     estimate_tokens,
@@ -357,10 +358,10 @@ class Orchestrator:
                 cancelled = True
                 stop.set()
         state, output = job.result()
-        result = _shorten(output.text, self._result_budget(running))
+        result, images = fitting(output, self._result_budget(running))
         # A failed change has either not begun or can still be reversed by hand.
         step = replace(step, state=state, result=result, undo=undo if state is StepState.OK else "")
-        step = replace(step, origin=output.origin, links=output.links)
+        step = replace(step, origin=output.origin, links=output.links, images=images)
         step = self._change_step(running, step)
         if cancelled:
             raise asyncio.CancelledError
@@ -379,16 +380,9 @@ class Orchestrator:
             state, output = job.result()
         else:
             state, output = StepState.ERROR, ToolOutput("Das hat zu lange gedauert.")
-        return self._change_step(
-            running,
-            replace(
-                step,
-                state=state,
-                result=_shorten(output.text, self._result_budget(running)),
-                origin=output.origin,
-                links=output.links,
-            ),
-        )
+        result, images = fitting(output, self._result_budget(running))
+        step = replace(step, state=state, result=result, images=images)
+        return self._change_step(running, replace(step, origin=output.origin, links=output.links))
 
     def _result_budget(self, running: _Running) -> int:
         free = running.free_tokens - cost(step_messages(running.steps))
@@ -549,6 +543,14 @@ def _step_view(step: Step) -> p.StepView:
         warning=step.warning if step.state is StepState.WAITING else "",
         grantable=step.grantable and step.state is StepState.WAITING,
     )
+
+
+def fitting(output: ToolOutput, tokens: int) -> tuple[str, tuple[bytes, ...]]:
+    images = output.images[: tokens // IMAGE_TOKENS]
+    text = _shorten(output.text, tokens - len(images) * IMAGE_TOKENS)
+    if missing := len(output.images) - len(images):
+        text += f"\n[Nicht gezeigt, weil der Platz nicht reicht: die letzten {missing} Bilder]"
+    return text, images
 
 
 def _shorten(text: str, tokens: int) -> str:

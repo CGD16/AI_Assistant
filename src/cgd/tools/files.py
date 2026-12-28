@@ -7,7 +7,9 @@ import os
 import shutil
 import tempfile
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from functools import partial
+from itertools import islice
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -15,12 +17,14 @@ from uuid import uuid4
 from pydantic import Field
 
 from cgd.domain.errors import ToolError
-from cgd.domain.models import Action, Risk, ToolCall
+from cgd.domain.models import Action, Origin, Risk, ToolCall, ToolOutput
 from cgd.policy.files import FileScope, display, resolve
 from cgd.tools.arguments import Arguments
+from cgd.tools.documents import SEARCHABLE, DocumentReader, is_document
 from cgd.tools.sandbox import tree_state
 
-MAX_TEXT_BYTES = 5_000_000
+MAX_TEXT_BYTES = 5_000_000  # larger files are read line by line, but not searched
+COUNT_SECONDS = 15
 MAX_COPY_BYTES = 500_000_000
 MAX_READ_CHARS = 8000
 MAX_ENTRIES = 200
@@ -39,10 +43,17 @@ class ListDirectory(Arguments):
 
 
 class ReadFile(Arguments):
-    """Read a text file. Long files are returned in parts; continue with start_line."""
+    """Read any file: text, PDF, Word, Excel, PowerPoint, e-book, e-mail, database, and images.
+
+    Images and scanned pages are shown to you directly. Long texts are returned in parts;
+    continue with start_line.
+    """
 
     path: PathText
     start_line: int = Field(default=1, ge=1)
+    page: Annotated[
+        int, Field(ge=0, description="Show PDF or Office pages from this one on as images")
+    ] = 0
 
 
 class SearchFiles(Arguments):
@@ -78,6 +89,7 @@ class FileTools:
     def __init__(self, scope: FileScope, backup_dir: Path):
         self._scope = scope
         self._backups = backup_dir
+        self._documents = DocumentReader()
 
     # Preparing: validate and describe, change nothing
 
@@ -146,15 +158,18 @@ class FileTools:
 
     # Executing
 
-    def execute(self, action: Action, arguments: Arguments, save_undo: SaveUndo) -> str:
-        for path in (*action.reads, *action.writes):
-            if resolve(path) != path:
-                raise ToolError(f"{display(path)} hat sich seit der Prüfung geändert.")
+    def execute(self, action: Action, arguments: Arguments, save_undo: SaveUndo) -> ToolOutput:
+        if isinstance(arguments, ReadFile):
+            _require_unmoved(action)
+            return self._read(action.reads[0], arguments)
+        text = self._execute(action, arguments, save_undo)
+        return ToolOutput(text, Origin.NONE if action.writes else Origin.PRIVATE)
+
+    def _execute(self, action: Action, arguments: Arguments, save_undo: SaveUndo) -> str:
+        _require_unmoved(action)
         match arguments:
             case ListDirectory():
                 return self._list(action.reads[0])
-            case ReadFile(start_line=start):
-                return _read_part(action.reads[0], start)
             case SearchFiles(query=query, search_in=where):
                 return self._search(action.reads[0], query, contents=where == "contents")
             case WriteFile(content=content):
@@ -165,6 +180,21 @@ class FileTools:
                 return self._move(action, save_undo)
             case _:
                 raise ToolError("Unbekanntes Werkzeug.")
+
+    def _read(self, path: Path, arguments: ReadFile) -> ToolOutput:
+        _require_file(path)
+        if arguments.page or is_document(path):
+            document = self._documents.read(path, arguments.page)
+            if document.images:
+                note = "(Nur für diese Antwort sichtbar. Für spätere Fragen dazu erneut lesen.)"
+                return ToolOutput(f"{document.text}\n{note}", Origin.PRIVATE, (), document.images)
+            text = document.text
+        else:
+            if path.stat().st_size > MAX_TEXT_BYTES:
+                text = _part_of_large(path, arguments.start_line)
+                return ToolOutput(text, Origin.PRIVATE)
+            text = _read_text(path)
+        return ToolOutput(_part_of(text, arguments.start_line), Origin.PRIVATE)
 
     def _list(self, path: Path) -> str:
         if not path.is_dir():
@@ -194,7 +224,7 @@ class FileTools:
         needle = query.casefold()
         hits: list[str] = []
         note = ""
-        for path in self._walk(root):
+        for path in self._search_order(root, contents=contents):
             if time.monotonic() > deadline:
                 note = "\n(Zeitlimit erreicht, die Suche ist unvollständig. Suche in Unterordnern.)"
                 break
@@ -206,8 +236,34 @@ class FileTools:
                 if needle in path.name.casefold():
                     hits.append(f"{name}/" if path.is_dir() else str(name))
             elif path.is_file():
-                hits.extend(f"{name}:{hit}" for hit in _matching_lines(path, needle))
+                hits.extend(f"{name}:{hit}" for hit in self._matching_lines(path, needle))
         return ("\n".join(hits[:MAX_HITS]) or "Keine Treffer.") + note
+
+    def _search_order(self, root: Path, *, contents: bool) -> Iterator[Path]:
+        """Documents last, because opening them takes much longer than reading text."""
+        documents: list[Path] = []
+        for path in self._walk(root):
+            if contents and path.suffix.lower() in SEARCHABLE:
+                documents.append(path)
+            else:
+                yield path
+        yield from documents
+
+    def _matching_lines(self, path: Path, needle: str) -> Iterator[str]:
+        try:
+            if path.suffix.lower() in SEARCHABLE and is_document(path):
+                text = self._documents.read(path).text
+            else:
+                text = _read_text(path)
+        except (ToolError, OSError):
+            return
+        found = 0
+        for number, line in enumerate(text.splitlines(), 1):
+            if needle in line.casefold():
+                yield f"{number}: {line.strip()[:200]}"
+                found += 1
+                if found == 5:
+                    return
 
     def _walk(self, root: Path) -> Iterator[Path]:
         """Everything below `root` that may be read. Symbolic links are not followed."""
@@ -399,56 +455,93 @@ def _require_content(path: Path, expected: str) -> None:
         raise ToolError(f"{display(path)} wurde inzwischen geändert und bleibt deshalb so.")
 
 
-def _read_text(path: Path) -> str:
+def _require_unmoved(action: Action) -> None:
+    for path in (*action.reads, *action.writes):
+        if resolve(path) != path:
+            raise ToolError(f"{display(path)} hat sich seit der Prüfung geändert.")
+
+
+def _require_file(path: Path) -> None:
     if not path.exists():
         raise ToolError(f"{display(path)} gibt es nicht.")
+    if path.is_dir():
+        raise ToolError(f"{display(path)} ist ein Ordner.")
     if not path.is_file():
         raise ToolError(f"{display(path)} ist keine normale Datei.")
+
+
+def _read_text(path: Path) -> str:
+    _require_file(path)
     if path.stat().st_size > MAX_TEXT_BYTES:
-        raise ToolError(f"{display(path)} ist zu groß zum Lesen ({_size(path.stat().st_size)}).")
+        raise ToolError(f"{display(path)} ist zu groß ({_size(path.stat().st_size)}).")
     data = path.read_bytes()
-    if b"\0" in data[:8192]:
-        raise ToolError(f"{display(path)} ist keine Textdatei. PDF und Office fehlen noch.")
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", errors="replace")
+    if b"\0" in data[:8192] or data.startswith(b"%PDF"):
+        raise ToolError(
+            f"{display(path)} ist keine Textdatei und lässt sich nicht als Text ändern."
+        )
     try:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError:
         return data.decode("cp1252", errors="replace")
 
 
-def _read_part(path: Path, start: int) -> str:
-    if path.is_dir():
-        raise ToolError(f"{display(path)} ist ein Ordner.")
-    lines = _read_text(path).splitlines()
+def _part_of(text: str, start: int) -> str:
+    lines = text.splitlines()
     if not lines:
-        return "(leere Datei)"
-    if start > len(lines):
-        raise ToolError(f"Die Datei hat nur {len(lines)} Zeilen.")
+        return "(kein Text)"
+    return _shown(_fitting(lines[start - 1 :]), start, len(lines))
+
+
+def _part_of_large(path: Path, start: int) -> str:
+    """Without loading the file into memory, which may have gigabytes."""
+    with path.open("rb") as file:
+        head = file.read(65536)
+    encoding = "utf-8-sig"
+    if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+        encoding = "utf-16"
+    else:
+        try:
+            head[: head.rfind(b"\n") + 1].decode(encoding)
+        except UnicodeDecodeError:
+            encoding = "cp1252"
+    deadline = time.monotonic() + COUNT_SECONDS
+    count = 0
+    with path.open(encoding=encoding, errors="replace") as file:
+
+        def counted() -> Iterator[str]:
+            nonlocal count
+            # The limit is for files that consist of a single, enormous line.
+            for line in iter(partial(file.readline, 1_000_000), ""):
+                count += 1
+                yield line.rstrip("\n")
+
+        lines = counted()
+        part = _fitting(islice(lines, start - 1, None))
+        for _ in lines:
+            if count % 10_000 == 0 and time.monotonic() > deadline:
+                return _shown(part, start, count, "mehr als ")
+    return _shown(part, start, count)
+
+
+def _fitting(lines: Iterable[str]) -> list[str]:
     part: list[str] = []
     used = 0
-    for line in lines[start - 1 :]:
+    for line in lines:
         used += len(line) + 1
         if used > MAX_READ_CHARS:
-            break
+            return part or [line[:MAX_READ_CHARS] + " … (Zeile gekürzt)"]
         part.append(line)
-    if not part:
-        part = [lines[start - 1][:MAX_READ_CHARS] + " … (Zeile gekürzt)"]
+    return part
+
+
+def _shown(part: list[str], start: int, total: int, at_least: str = "") -> str:
+    if start > total:
+        raise ToolError(f"Die Datei hat nur {total} Zeilen.")
     end = start + len(part) - 1
-    more = "" if end == len(lines) else f" Weiter mit start_line={end + 1}."
-    return f"[Zeilen {start} bis {end} von {len(lines)}.{more}]\n" + "\n".join(part)
-
-
-def _matching_lines(path: Path, needle: str) -> Iterator[str]:
-    try:
-        lines = _read_text(path).splitlines()
-    except (ToolError, OSError):
-        return
-    found = 0
-    for number, line in enumerate(lines, 1):
-        if needle in line.casefold():
-            yield f"{number}: {line.strip()[:200]}"
-            found += 1
-            if found == 5:
-                return
+    more = "" if end >= total else f" Weiter mit start_line={end + 1}."
+    return f"[Zeilen {start} bis {end} von {at_least}{total}.{more}]\n" + "\n".join(part)
 
 
 def _size(size: float) -> str:

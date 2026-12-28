@@ -9,6 +9,7 @@ from cgd.domain.errors import ToolError
 from cgd.domain.models import Action, Exposure, ToolCall
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope
+from cgd.tools import files
 from cgd.tools.desktop import DesktopTools
 from cgd.tools.files import MAX_READ_CHARS, FileTools
 from cgd.tools.registry import ToolRegistry
@@ -71,7 +72,11 @@ def test_list_hides_secrets_and_links_out_of_scope(bench: Bench):
     assert lines[2:] == ["(2 geschützte Einträge ausgeblendet)"]
 
 
-def test_long_files_are_read_completely_in_parts(bench: Bench):
+@pytest.mark.parametrize("limit", [5_000_000, 100])  # above it, files are read line by line
+def test_long_files_are_read_completely_in_parts(
+    bench: Bench, limit: int, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(files, "MAX_TEXT_BYTES", limit)
     lines = [f"Zeile {i} " + "x" * 80 for i in range(1, 301)]
     (bench.docs / "lang.txt").write_text("\n".join(lines))
     seen: list[str] = []
@@ -83,6 +88,8 @@ def test_long_files_are_read_completely_in_parts(bench: Bench):
         seen += part
         start = int(head.split("start_line=")[1].rstrip(".]")) if "start_line" in head else 0
     assert seen == lines
+    with pytest.raises(ToolError, match="nur 300 Zeilen"):
+        bench.run("read_file", path=bench.docs / "lang.txt", start_line=301)
 
 
 def test_unusual_files(bench: Bench):

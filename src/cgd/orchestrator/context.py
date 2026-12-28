@@ -12,6 +12,7 @@ from itertools import groupby
 from cgd.domain.errors import RequestError
 from cgd.domain.models import Message, Step, StepState, Summary, TaskState, Turn
 
+IMAGE_TOKENS = 2000  # images are reduced to a size that needs at most this much
 INCOMPLETE = " [Antwort hier abgebrochen]"
 WEEKDAYS = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
 LABELS = {
@@ -105,7 +106,7 @@ def step_messages(steps: Sequence[Step]) -> list[Message]:
             prefix = "" if step.state is StepState.OK else f"[{LABELS[step.state]}] "
             suffix = "\n[Der Nutzer hat das später rückgängig gemacht.]" if step.undone else ""
             content = prefix + step.result + suffix
-            messages.append(Message("tool", content, tool_name=step.call.name))
+            messages.append(Message("tool", content, tool_name=step.call.name, images=step.images))
     return messages
 
 
@@ -132,6 +133,7 @@ def _turn_cost(turn: Turn) -> int:
 def cost(messages: Sequence[Message]) -> int:
     return sum(
         estimate_tokens(m.content)
+        + len(m.images) * IMAGE_TOKENS
         + sum(estimate_tokens(c.name + repr(dict(c.arguments))) for c in m.tool_calls)
         for m in messages
     )

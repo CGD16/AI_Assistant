@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from PIL import Image
 
 from cgd import protocol as p
 from cgd.config import Settings
@@ -25,7 +26,8 @@ from cgd.domain.models import (
     ToolOutput,
 )
 from cgd.llm.fake import FakeModel
-from cgd.orchestrator.service import MAX_ROUNDS, Orchestrator
+from cgd.orchestrator.context import IMAGE_TOKENS
+from cgd.orchestrator.service import MAX_ROUNDS, Orchestrator, fitting
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope
 from cgd.storage.store import SqliteStore
@@ -611,3 +613,32 @@ def test_invented_links_are_pointed_out(store: SqliteStore, web: list[str]):
         assert notice == "Nicht geprüft, vielleicht erfunden: https://invented.example/c"
 
     run(store, model, scenario)
+
+
+def test_images_are_only_shown_for_the_current_question(store: SqliteStore, workspace: Path):
+    for name in ("a.png", "b.png"):
+        Image.new("RGB", (40, 40)).save(workspace / name)
+    model = FakeModel(
+        [read("a.png"), read("b.png"), END],
+        [TextDelta("Schwarz."), END],
+        [TextDelta("ok"), END],
+    )
+
+    async def scenario(o: Orchestrator) -> None:
+        client = start(o)
+        await client.finished()
+        client.done.clear()
+        o.submit(client, "und?", Profile.CHAT)
+        await client.finished()
+
+    run(store, model, scenario)
+    first, later = model.requests[1].messages, model.requests[2].messages
+    assert [len(m.images) for m in first if m.role == "tool"] == [1, 1]
+    assert [len(m.images) for m in later if m.role == "tool"] == [0, 0]
+    assert "erneut lesen" in later[2].content
+
+
+def test_images_that_do_not_fit_are_left_out_and_mentioned():
+    output = ToolOutput("Seiten", images=(b"1", b"2", b"3"))
+    text, images = fitting(output, IMAGE_TOKENS * 2 + 100)
+    assert images == (b"1", b"2") and "letzten 1 Bilder" in text

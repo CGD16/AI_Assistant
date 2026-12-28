@@ -125,6 +125,7 @@ class ToolOutput:
     text: str
     origin: Origin = Origin.NONE
     links: tuple[str, ...] = ()  # addresses found by the search engine
+    images: tuple[bytes, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +173,8 @@ class Step:
     # Not saved, these only matter while waiting for approval:
     warning: str = ""
     grantable: bool = False
+    # Not saved either: the model only sees images while it answers this question.
+    images: tuple[bytes, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

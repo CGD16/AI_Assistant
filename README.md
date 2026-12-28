@@ -6,7 +6,7 @@ CGD is a personal AI assistant designed to go beyond traditional chatbot capabil
 
 The long-term vision is to develop an AI system that acts as an intelligent interface between the user and their digital environment.
 
-**Status:** Phase 1 is almost complete, Phase 2 is in progress. CGD runs as a desktop app. It reads files, changes them with approval, searches the internet, runs small programs in a sandbox and starts applications, with a language model that runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
+**Status:** Phase 1 is almost complete, Phase 2 is in progress. CGD runs as a desktop app. It reads files of all common formats, including PDF, Office and photos, changes them with approval, searches the internet, runs small programs in a sandbox and starts applications, with a language model that runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
 
 ---
 
@@ -195,6 +195,7 @@ In use today:
 | Database | SQLite, SQLAlchemy Core, Alembic | Conversations, tool calls, migrations |
 | Web search | SearXNG in a Docker container | Searching without account or API key |
 | Web reading | httpx, trafilatura | Loading pages and extracting their text |
+| Document reading | pypdfium2, openpyxl, Pillow, LibreOffice for older formats | Text and page images from PDF, Office files and photos |
 | Interface | HTML, CSS and JavaScript without a build step | Chat in the app and in the browser |
 | App window | PySide6 with Qt WebEngine | Shows the interface in its own window |
 | Sandbox | bubblewrap, systemd | Runs programs without internet or access to personal files |
@@ -266,6 +267,7 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 - [x] Add function calling.
 - [x] Integrate web research.
 - [x] Implement file operations.
+- [x] Read PDF, Office files and images.
 - [x] Launch applications.
 - [x] Introduce permission management.
 - [x] Undo changes to files.
@@ -446,7 +448,7 @@ The development of CGD follows several important principles:
 
 ## Getting Started
 
-CGD cannot be downloaded as a finished app yet, so it is started from this folder. It requires Linux, [uv](https://docs.astral.sh/uv/) and a running [Ollama](https://ollama.com) server. The default model needs a GPU with 24 GB of memory. Searching the internet also needs Docker, see [Internet search](#internet-search), and running programs needs `bubblewrap` and systemd.
+CGD cannot be downloaded as a finished app yet, so it is started from this folder. It requires Linux, [uv](https://docs.astral.sh/uv/) and a running [Ollama](https://ollama.com) server. The default model needs a GPU with 24 GB of memory. Searching the internet also needs Docker, see [Internet search](#internet-search), running programs needs `bubblewrap` and systemd, and reading PDF, Office files and images needs `bubblewrap`.
 
 ```bash
 ollama pull qwen3.5:27b    # once
@@ -487,6 +489,21 @@ App, browser and terminal can be used at the same time and share their conversat
 | Never | credentials such as `.env`, SSH keys, password files, `.git`, browser data | – |
 
 Every change can be undone, as long as the file has not been changed since. The assistant has no tool to delete files.
+
+### Which files can be read
+
+| Format | What the assistant sees |
+|---|---|
+| Text, code, CSV, logs | The text, also from files of several gigabytes |
+| PDF | The text; scanned pages as images |
+| Word, PowerPoint, OpenDocument, RTF | The text and tables; single pages as images on request |
+| Excel, OpenDocument spreadsheets | The cells of all sheets |
+| Photos and other images | The image itself |
+| E-books, e-mails, Jupyter notebooks | The text; attachments are only listed |
+| SQLite databases | The structure and the first 20 rows of each table |
+| ZIP and TAR archives, NumPy files | A list of contents, or shape and type |
+
+Older Office formats such as `.doc` and `.xls`, and page images of Office files, need LibreOffice. These formats are read in a sandbox that sees only the one file and has no network. Searching inside files covers text files up to 5 MB and documents, but not images and scans. Images are only visible to the model while it answers the current question. Audio, video, HEIC photos and password-protected files cannot be read, and credentials stay blocked in every format.
 
 ### Running programs and starting applications
 
@@ -534,14 +551,15 @@ Conversations are stored unencrypted in `~/.local/share/cgd/cgd.db`. The archite
 |---|---|
 | Text chat in the app, the browser and the terminal | Works |
 | Saved conversations, automatic shortening of long ones | Works |
+| Reading PDF, Office files, photos and other formats | Works |
 | Reading, creating, copying, moving and changing files, with approval and undo | Works |
 | Internet search and reading web pages, with sources | Works |
 | Running programs in a sandbox, starting applications | Works |
 | App as a download | Open, for now started with `python cgd.py` |
-| Image input, structured logging | Open, Phase 1 |
+| Attaching images to messages, structured logging | Open, Phase 1 |
 | Voice, long-term memory, automation, perception | Planned, Phases 3 to 8 |
 
-Known limits: PDF and Office files cannot be read yet, and conversations cannot be deleted in the interface.
+Known limits: PDF files on the internet cannot be read yet, only downloaded ones, and conversations cannot be deleted in the interface.
 
 ---
 

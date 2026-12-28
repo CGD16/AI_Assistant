@@ -1098,6 +1098,8 @@ Web pages are loaded by `cgd/tools/web.py`: http and https on the standard ports
 
 Programs run through `cgd/tools/sandbox.py`: `systemd-run --user --scope` sets the limits, and `bwrap` creates new namespaces without network, home directory or D-Bus. The working directory is the lower layer of an overlay. A program can therefore use its files under their normal names, while every change lands in a separate directory that becomes a new result folder. Blocked credential files are hidden. Remaining gaps: the sandbox shares the kernel with the system, so a kernel vulnerability could break it, and `/usr` is readable. The output counts as private once the working directory contains files.
 
+Files that are not plain text are parsed by `cgd/tools/extract.py`, a separate program in a sandbox of its own: it sees the one file, the Python environment and `/usr`, has no network and is limited in time and memory. Parsers for such formats often have security holes, and the files often come from strangers. The text counts as private, like any file, so instructions hidden in a document can still influence an answer. Images and scanned pages go to the model as images; they are not saved, and later turns only contain a note.
+
 `cgd/tools/desktop.py` starts applications and opens files with `gio`, outside the sandbox and with the user's rights. Files that could execute code are not opened. Both always ask.
 
 The app window (`cgd/clients/window.py`) shows the local interface with Qt WebEngine. It cannot leave the address of the local service; links open in the normal browser.

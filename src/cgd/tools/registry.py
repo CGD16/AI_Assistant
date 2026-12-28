@@ -6,7 +6,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from cgd.domain.errors import ToolError
-from cgd.domain.models import Action, Origin, ToolCall, ToolOutput, ToolSchema
+from cgd.domain.models import Action, ToolCall, ToolOutput, ToolSchema
 from cgd.tools.arguments import Arguments
 from cgd.tools.desktop import DesktopTools, OpenApp, OpenFile
 from cgd.tools.files import (
@@ -83,8 +83,7 @@ class ToolRegistry:
                 case OpenApp() | OpenFile():
                     return ToolOutput(self._desktop.execute(action, arguments))
                 case _:
-                    text = self._files.execute(action, arguments, save_undo)
-        return ToolOutput(text, Origin.NONE if action.writes else Origin.PRIVATE)
+                    return self._files.execute(action, arguments, save_undo)
 
     def undo(self, data: str) -> str:
         with _os_errors():
