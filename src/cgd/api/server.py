@@ -13,6 +13,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.websockets import WebSocketDisconnect
 
 from cgd import protocol as p
+from cgd.api import preferences
 from cgd.api.auth import COOKIE, Auth
 from cgd.api.gpu import read_gpu
 from cgd.config import Settings
@@ -47,6 +48,8 @@ def create_app(
     voice: SpeechSynthesizer,
     memory: MemoryTools,
 ) -> FastAPI:
+    preferences_file = settings.data_dir / "preferences.json"
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         yield
@@ -156,7 +159,14 @@ def create_app(
             gpu=gpu,
             speak_answers=settings.speak_answers,
             listen_for_name=settings.listen_for_name,
+            preferences=preferences.load(preferences_file),
         )
+
+    @app.put("/api/preferences", dependencies=protected)
+    async def change_preferences(changed: p.Preferences) -> p.Preferences:
+        with _problems():
+            preferences.save(preferences_file, changed)
+        return changed
 
     @app.post("/api/files", dependencies=protected)
     async def add_file(request: Request, name: str) -> dict[str, str]:

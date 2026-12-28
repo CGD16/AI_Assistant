@@ -579,6 +579,12 @@ The container starts again together with Docker until it is stopped. It only acc
 
 Addresses in the local network are never loaded. The assistant sees the text of a page, without JavaScript, logins or PDF. Search queries reach the search engines, and the pages it opens see your IP address. It is told to name its sources; links that do not occur in any result are pointed out below the answer. Search engines sometimes block automated queries, in which case fewer results are returned.
 
+### Conversation mode
+
+*Gesprächsmodus* at the top right replaces the chat with a dark stage and a face that looks at you. The sidebar and the input field stay usable. Its glow gets stronger while CGD speaks, so it goes well with *Vorlesen* or *Auf „Hey CGD“ hören*; the mode itself does not switch the voice on.
+
+The newest question and answer appear as subtitles, including requests for approval. *Zurück zur Chat-Ansicht* or Escape leads back to the whole conversation; an answer that is being written or read aloud continues. *Einstellungen* in the sidebar switches between a male and a female face. The animation stops if the system is set to reduced motion.
+
 ### Memory
 
 "Merk dir, dass ich Vegetarier bin" makes CGD remember something in all future conversations. "Ich bin umgezogen, merk dir das" replaces an outdated entry, and "Vergiss, dass …" deletes one. *Gedächtnis* in the sidebar shows everything that is remembered, where it comes from, and lets you add, change and delete entries. In the terminal, use `/gedächtnis` and `/vergessen`.
@@ -622,6 +628,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Reading answers aloud | Works |
 | Calling CGD by its name | Works |
 | Interrupting by voice | Works |
+| Conversation mode with a face | Works |
 | Remembering and forgetting on request | Works |
 | Searching past conversations and documents | Open, Phase 4 |
 | Automation, perception | Planned, Phases 5 to 8 |

@@ -106,6 +106,21 @@ $("aloud").addEventListener("change", () => {
   }
 });
 
+// Conversation mode
+
+const stage = new Stage(() => speaker.level, (isOpen) => {
+  // The stage starts calm: only what is said from now on appears as subtitles.
+  for (const node of $("messages").children) node.classList.toggle("past", isOpen && !active);
+  $("stage-toggle").textContent = isOpen ? "Zurück zur Chat-Ansicht" : "Gesprächsmodus";
+  $("stage-toggle").title = isOpen ? "Auch mit Escape" : "";
+  fitInput();
+  scrollToEnd();
+});
+$("stage-toggle").addEventListener("click", () => {
+  stage.toggle();
+  $("input").focus();
+});
+
 // Calling the assistant by its name
 
 let isCalled = false; // the name was said, the question is not finished
@@ -643,6 +658,39 @@ $("fact-form").addEventListener("submit", async (event) => {
   if (await changeMemory("POST", "", $("fact-new").value)) $("fact-new").value = "";
 });
 
+// Settings
+
+let savingPreferences = false; // meanwhile, the status may still contain the old ones
+function showPreferences({ avatar }) {
+  if (savingPreferences) return;
+  stage.showFace(avatar);
+  $("avatars").querySelector(`[value="${avatar}"]`).checked = true;
+}
+
+$("settings-open").addEventListener("click", () => {
+  $("settings-error").textContent = "";
+  openMenu(false);
+  $("settings").showModal();
+});
+$("settings-close").addEventListener("click", () => $("settings").close());
+$("avatars").addEventListener("change", async (event) => {
+  const avatar = event.target.value;
+  savingPreferences = true;
+  let problem = "Keine Verbindung zum Dienst.";
+  try {
+    const response = await fetch("/api/preferences", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ avatar }),
+    });
+    problem = response.ok ? "" : (await response.json()).detail;
+  } catch { /* the message above fits */ }
+  savingPreferences = false;
+  $("settings-error").textContent = problem;
+  if (problem) refreshStatus(); // shows again what is really saved
+  else showPreferences({ avatar });
+});
+
 let isFirstStatus = true;
 async function refreshStatus() {
   if (document.hidden) return;
@@ -653,6 +701,7 @@ async function refreshStatus() {
   if (isFirstStatus) $("aloud").checked = status.speak_answers;
   if (isFirstStatus && status.listen_for_name && !listener.isActive) listener.start();
   isFirstStatus = false;
+  showPreferences(status.preferences);
   showListening();
   const share = status.model_gpu_share;
   const onGpu = share === null || share > 0.999;
@@ -824,6 +873,7 @@ document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || isDialogOpen()) return;
   if (recording) return void stopRecording(false);
   if ($("sidebar").classList.contains("open")) openMenu(false);
+  else if (stage.isOpen) stage.toggle(false); // what is being written or said continues
   else if (isCalled) {
     listener.forget();
     isCalled = false;

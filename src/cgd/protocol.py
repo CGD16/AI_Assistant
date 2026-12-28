@@ -184,6 +184,12 @@ class GpuView(Wire):
     utilisation: int
 
 
+class Preferences(Wire):
+    """Chosen in the interface, unlike the settings in the configuration file."""
+
+    avatar: Literal["male", "female"] = "male"  # the face in the conversation mode
+
+
 class Status(Wire):
     assistant_name: str
     model: str
@@ -192,3 +198,4 @@ class Status(Wire):
     gpu: GpuView | None
     speak_answers: bool
     listen_for_name: bool
+    preferences: Preferences

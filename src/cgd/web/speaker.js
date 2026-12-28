@@ -13,7 +13,7 @@ const SENTENCE_END = /(?<=[\p{L}\p{N}%)\]"“*`]{3}[.!?…]["“)*]*)\s+(?=["„
 const NO_END = /(?:\d|\b(?:bzw|usw|etc|ca|vgl|ggf|evtl|inkl|exkl|zzgl|sog|Prof|Abs|Art|Std|Min|Sek|Mio|Mrd|Tel|Str|Nr))\.$/;
 
 class Speaker {
-  #run = null; // { context, controller, rest, inCode, parts, sources, end, complete, wake }
+  #run = null; // { context, volume, meter, controller, rest, inCode, parts, sources, end, complete, wake }
   #recent = []; // the last parts that were said
   #changed;
   #failed;
@@ -26,14 +26,25 @@ class Speaker {
 
   get isActive() { return this.#run !== null; }
 
+  /** How loud the voice is right now, from 0 to 1. */
+  get level() {
+    if (!this.#run?.sources.size) return 0;
+    const samples = new Float32Array(this.#run.meter.fftSize);
+    this.#run.meter.getFloatTimeDomainData(samples);
+    const power = samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length;
+    return Math.min(1, Math.sqrt(power) * 6);
+  }
+
   start() {
     this.stop();
     const context = new AudioContext();
     const volume = context.createGain();
-    volume.connect(context.destination);
+    const meter = context.createAnalyser();
+    meter.fftSize = 1024;
+    volume.connect(meter).connect(context.destination);
     this.#recent = [];
     this.#run = {
-      context, volume, controller: new AbortController(), rest: "", inCode: false,
+      context, volume, meter, controller: new AbortController(), rest: "", inCode: false,
       parts: [], sources: new Set(), end: 0, complete: false, wake: () => {},
     };
     this.#play(this.#run);

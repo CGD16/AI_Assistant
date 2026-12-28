@@ -283,3 +283,24 @@ def test_memory_can_be_viewed_changed_and_deleted(client: TestClient):
     assert client.delete("/api/memory/1").status_code == 409
     assert client.delete(f"/api/memory/{changed['id']}").json() == {"deleted": True}
     assert client.get("/api/memory").json() == []
+
+
+def test_the_chosen_face_is_kept(client: TestClient):
+    Settings().data_dir.mkdir()
+    assert client.put("/api/preferences", json={"avatar": "female"}).status_code == 401
+    client.headers.update(BEARER)
+
+    def avatar() -> str:
+        return client.get("/api/status").json()["preferences"]["avatar"]
+
+    assert avatar() == "male"
+    assert client.put("/api/preferences", json={"avatar": "female"}).status_code == 200
+    assert avatar() == "female"
+    assert client.put("/api/preferences", json={"avatar": "../token"}).status_code == 422
+    assert avatar() == "female"
+    # A damaged file must not keep the page from working.
+    (Settings().data_dir / "preferences.json").write_text("{")
+    assert avatar() == "male"
+    for face in ("male", "female"):
+        picture = client.get(f"/static/avatars/{face}.jpeg")
+        assert picture.headers["content-type"] == "image/jpeg"

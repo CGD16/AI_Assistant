@@ -885,6 +885,8 @@ Kokoro does not list German, and Voxtral-TTS is limited to non-commercial use **
 - Numbers, dates, units and abbreviations are rewritten before they are spoken. The rules come from a round trip in which Whisper listens to Piper: "28. Dezember" was split at the full stop, and 1234 was understood in only 10 of 20 attempts as digits, but in 20 of 20 as words **[M]**.
 - Only the window that sent the question speaks. A recording with *Sprechen* silences the voice.
 
+**Conversation mode** (`web/stage.js`): only another presentation of the same page, switched by a class on `body`. The messages stay in place and `style.css` shows the newest ones as subtitles, so approvals and streaming need no second implementation. The glow follows the loudness that an `AnalyserNode` measures in `speaker.js`. The chosen face is stored by the service in `preferences.json`, because the app window keeps nothing between starts.
+
 ## 11. Multimodal perception
 
 **Principle: perceive on demand.** Continuous screen or camera analysis would occupy the GPU and record private data without need.
