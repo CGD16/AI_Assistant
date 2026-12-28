@@ -1,0 +1,59 @@
+[project]
+name = "cgd"
+version = "0.1.0"
+description = "A local, personal AI assistant"
+readme = "README.md"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "alembic>=1.16",
+    "httpx>=0.28",
+    "pydantic>=2.14",
+    "pydantic-settings>=2.16",
+    "sqlalchemy>=2.1",
+]
+
+[project.scripts]
+cgd = "cgd.app:main"
+
+[dependency-groups]
+dev = ["import-linter", "pyright", "pytest", "ruff"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cgd"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-m 'not gpu'"
+markers = ["gpu: needs a running Ollama server with the configured model"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC", "SIM"]
+
+[tool.pyright]
+include = ["src", "tests"]
+typeCheckingMode = "strict"
+venvPath = "."
+venv = ".venv"
+
+[tool.importlinter]
+root_package = "cgd"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Dependencies point towards the domain"
+type = "layers"
+layers = ["cgd.app", "cgd.chat", "cgd.llm | cgd.storage", "cgd.config", "cgd.domain"]
+
+[[tool.importlinter.contracts]]
+name = "Only storage talks to the database"
+type = "forbidden"
+source_modules = ["cgd.app", "cgd.chat", "cgd.llm", "cgd.config", "cgd.domain"]
+forbidden_modules = ["sqlalchemy", "alembic", "sqlite3"]
+allow_indirect_imports = true

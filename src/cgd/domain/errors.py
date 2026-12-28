@@ -1,0 +1,18 @@
+class StorageError(Exception):
+    """Saved data could not be read or written. The message is safe to show to the user."""
+
+
+class ModelError(Exception):
+    """The model could not answer. The message is safe to show to the user."""
+
+
+class ModelUnavailable(ModelError):
+    """The model server cannot be reached."""
+
+
+class ModelNotFound(ModelError):
+    """The configured model is not installed."""
+
+
+class ModelTimeout(ModelError):
+    """The model server stopped responding."""

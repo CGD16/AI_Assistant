@@ -1,0 +1,96 @@
+import sqlite3
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from alembic.autogenerate import compare_metadata
+from alembic.migration import MigrationContext
+from sqlalchemy import create_engine
+
+from cgd.domain.errors import StorageError
+from cgd.domain.models import Profile, TaskState
+from cgd.storage.schema import metadata
+from cgd.storage.store import SqliteStore
+
+WRITER = """
+import sys
+from pathlib import Path
+from cgd.domain.models import Profile, TaskState
+from cgd.storage.store import SqliteStore
+store = SqliteStore(Path(sys.argv[1]))
+session = None
+for i in range(1_000_000):
+    ref = store.begin_turn(session, f"F{i}", Profile.CHAT)
+    session = ref.session_id
+    store.finish_turn(ref, f"A{i}" * 500, TaskState.COMPLETED)
+    print(i, flush=True)
+"""
+
+
+@pytest.mark.parametrize("delay", [0.0, 0.03, 0.11])
+def test_killed_process_loses_no_finished_turn(tmp_path: Path, delay: float):
+    args = [sys.executable, "-c", WRITER, str(tmp_path)]
+    with subprocess.Popen(args, stdout=subprocess.PIPE, text=True) as writer:
+        assert writer.stdout
+        writer.stdout.readline()
+        time.sleep(delay)
+        writer.kill()
+        confirmed = 1 + len(writer.stdout.read().splitlines())
+
+    store = SqliteStore(tmp_path)
+    turns = store.turns(1)
+    store.close()
+    done = [t for t in turns if t.state is TaskState.COMPLETED]
+    assert len(done) >= confirmed
+    assert [(t.question, t.answer) for t in done] == [
+        (f"F{i}", f"A{i}" * 500) for i in range(len(done))
+    ]
+    # At most the turn that was being written is incomplete, and it is no longer "running".
+    assert [(t.answer, t.state) for t in turns[len(done) :]] in ([], [("", TaskState.FAILED)])
+    with sqlite3.connect(tmp_path / "cgd.db") as db:
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+
+
+def test_sessions_are_ordered_by_last_use(tmp_path: Path):
+    store = SqliteStore(tmp_path)
+    first = store.begin_turn(None, "erste", Profile.CHAT)
+    store.finish_turn(first, "a", TaskState.COMPLETED)
+    store.finish_turn(store.begin_turn(None, "zweite", Profile.CHAT), "b", TaskState.COMPLETED)
+    store.begin_turn(first.session_id, "nochmal", Profile.CHAT)
+    assert [(s.title, s.turns) for s in store.sessions(10)] == [("erste", 2), ("zweite", 1)]
+    assert len(store.sessions(1)) == 1
+    store.close()
+
+
+def test_only_one_process_and_private_directory(tmp_path: Path):
+    data = tmp_path / "data"
+    store = SqliteStore(data)
+    assert stat.S_IMODE(data.stat().st_mode) == 0o700
+    with pytest.raises(StorageError, match="läuft bereits"):
+        SqliteStore(data)
+    store.close()
+    SqliteStore(data).close()
+
+
+def test_migrations_produce_the_declared_schema(tmp_path: Path):
+    SqliteStore(tmp_path).close()
+    engine = create_engine(f"sqlite:///{tmp_path / 'cgd.db'}")
+    with engine.connect() as db:
+        assert compare_metadata(MigrationContext.configure(db), metadata) == []
+    engine.dispose()
+
+
+def test_unusable_databases_are_reported(tmp_path: Path):
+    (tmp_path / "cgd.db").write_text("das ist keine Datenbank" * 100)
+    with pytest.raises(StorageError, match="Datenbankfehler"):
+        SqliteStore(tmp_path)
+
+    newer = tmp_path / "newer"
+    SqliteStore(newer).close()
+    with sqlite3.connect(newer / "cgd.db") as db:
+        db.execute("UPDATE alembic_version SET version_num = '9999'")
+    with pytest.raises(StorageError, match="neueren Version"):
+        SqliteStore(newer)

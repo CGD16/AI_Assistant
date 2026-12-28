@@ -1,0 +1,70 @@
+import os
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic_settings import (
+    BaseSettings,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+    TomlConfigSettingsSource,
+)
+
+from cgd.domain.models import Profile
+
+USER_CONFIG = Path.home() / ".config" / "cgd" / "config.toml"
+
+
+def _default_data_dir() -> Path:
+    base = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
+    return Path(base) / "cgd"
+
+
+class ProfileSettings(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    temperature: float = 0.7
+    max_output_tokens: int = Field(default=2000, gt=0)
+    max_thinking_tokens: int = Field(default=0, ge=0, description="0 turns thinking off")
+
+
+def _default_profiles() -> dict[Profile, ProfileSettings]:
+    return {
+        Profile.CHAT: ProfileSettings(),
+        Profile.REASON: ProfileSettings(
+            temperature=0.6, max_output_tokens=6000, max_thinking_tokens=3000
+        ),
+        Profile.TOOLS: ProfileSettings(temperature=0.2, max_output_tokens=1500),
+    }
+
+
+class Settings(BaseSettings):
+    """Precedence: CGD_* environment variables, user TOML file, these defaults."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="CGD_", env_nested_delimiter="__", frozen=True, extra="forbid"
+    )
+
+    assistant_name: str = "JARVIS"
+    data_dir: Path = Field(default_factory=_default_data_dir)
+    ollama_url: str = "http://127.0.0.1:11434"
+    model: str = "qwen3.5:27b"
+    # Ollama reloads the model when this changes, so every request uses the same value.
+    context_tokens: int = Field(default=32768, gt=0)
+    connect_timeout_s: float = 5
+    first_token_timeout_s: float = 60
+    token_gap_timeout_s: float = 30
+    profiles: dict[Profile, ProfileSettings] = Field(default_factory=_default_profiles)
+
+    def profile(self, profile: Profile) -> ProfileSettings:
+        return self.profiles.get(profile) or _default_profiles()[profile]
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        return init_settings, env_settings, TomlConfigSettingsSource(settings_cls, USER_CONFIG)

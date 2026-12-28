@@ -1,0 +1,172 @@
+import fcntl
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import IO, Any
+
+from alembic import command
+from alembic.config import Config
+from alembic.util import CommandError
+from sqlalchemy import Connection, Engine, create_engine, event, func, insert, select, update
+from sqlalchemy.exc import SQLAlchemyError
+
+from cgd.domain.errors import StorageError
+from cgd.domain.models import Profile, SessionInfo, TaskState, Turn, TurnRef
+from cgd.storage.schema import messages, sessions, tasks
+
+
+class SqliteStore:
+    """`ConversationStore` in one SQLite file, used by one process at a time."""
+
+    def __init__(self, data_dir: Path):
+        self._path = data_dir / "cgd.db"
+        try:
+            data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            self._lock = _lock(data_dir / "cgd.lock")
+        except OSError as e:
+            raise StorageError(f"Kein Zugriff auf {data_dir}: {e.strerror}") from e
+        self._engine = _engine(self._path)
+        try:
+            with self._transaction() as db:
+                _migrate(db)
+                # Nothing can be running yet, so these were cut off by a crash.
+                db.execute(
+                    update(tasks)
+                    .where(tasks.c.state == TaskState.RUNNING)
+                    .values(state=TaskState.FAILED, finished_at=_now())
+                )
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        self._engine.dispose()
+        self._lock.close()
+
+    def begin_turn(self, session_id: int | None, question: str, profile: Profile) -> TurnRef:
+        now = _now()
+        with self._transaction() as db:
+            if session_id is None:
+                session_id = _insert(db, sessions, created_at=now)
+            task_id = _insert(
+                db,
+                tasks,
+                session_id=session_id,
+                profile=profile,
+                state=TaskState.RUNNING,
+                created_at=now,
+            )
+            _insert(db, messages, task_id=task_id, role="user", content=question, created_at=now)
+        return TurnRef(session_id, task_id)
+
+    def finish_turn(self, turn: TurnRef, answer: str, state: TaskState) -> None:
+        now = _now()
+        with self._transaction() as db:
+            if answer:
+                _insert(
+                    db,
+                    messages,
+                    task_id=turn.task_id,
+                    role="assistant",
+                    content=answer,
+                    created_at=now,
+                )
+            db.execute(
+                update(tasks).where(tasks.c.id == turn.task_id).values(state=state, finished_at=now)
+            )
+
+    def turns(self, session_id: int) -> Sequence[Turn]:
+        question, answer = messages.alias(), messages.alias()
+        query = (
+            select(question.c.content, func.coalesce(answer.c.content, ""), tasks.c.state)
+            .select_from(tasks)
+            .join(question, (question.c.task_id == tasks.c.id) & (question.c.role == "user"))
+            .outerjoin(answer, (answer.c.task_id == tasks.c.id) & (answer.c.role == "assistant"))
+            .where(tasks.c.session_id == session_id)
+            .order_by(tasks.c.id)
+        )
+        with self._transaction() as db:
+            return [Turn(q, a, TaskState(s)) for q, a, s in db.execute(query)]
+
+    def sessions(self, limit: int) -> Sequence[SessionInfo]:
+        first = tasks.alias()
+        title = (
+            select(messages.c.content)
+            .join(first, first.c.id == messages.c.task_id)
+            .where(first.c.session_id == tasks.c.session_id, messages.c.role == "user")
+            .order_by(messages.c.id)
+            .limit(1)
+            .scalar_subquery()
+        )
+        query = (
+            select(tasks.c.session_id, title, func.max(tasks.c.created_at), func.count())
+            .group_by(tasks.c.session_id)
+            .order_by(func.max(tasks.c.id).desc())
+            .limit(limit)
+        )
+        with self._transaction() as db:
+            return [
+                SessionInfo(i, t, datetime.fromisoformat(at), n)
+                for i, t, at, n in db.execute(query)
+            ]
+
+    @contextmanager
+    def _transaction(self) -> Generator[Connection]:
+        try:
+            with self._engine.begin() as db:
+                yield db
+        except CommandError as e:
+            raise StorageError(
+                f"{self._path} passt nicht zu dieser Programmversion. "
+                f"Wurde sie mit einer neueren Version angelegt? ({e})"
+            ) from e
+        except SQLAlchemyError as e:
+            reason = getattr(e, "orig", None) or e
+            raise StorageError(f"Datenbankfehler in {self._path}: {reason}") from e
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="microseconds")
+
+
+def _insert(db: Connection, table: Any, **values: Any) -> int:
+    key = db.execute(insert(table).values(**values)).inserted_primary_key
+    assert key is not None
+    return key[0]
+
+
+def _lock(path: Path) -> IO[bytes]:
+    """The operating system releases this lock even if the process is killed."""
+    file = path.open("ab")
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as e:
+        file.close()
+        raise StorageError("CGD läuft bereits in einem anderen Terminal.") from e
+    return file
+
+
+def _engine(path: Path) -> Engine:
+    engine = create_engine(f"sqlite:///{path}")
+
+    # Python's driver would not open transactions around schema changes. Switching off its
+    # handling and sending BEGIN ourselves makes migrations atomic as well.
+    def on_connect(connection: Any, _record: Any) -> None:
+        connection.isolation_level = None
+        for pragma in ("journal_mode=WAL", "synchronous=FULL", "foreign_keys=ON"):
+            connection.execute(f"PRAGMA {pragma}")
+
+    def on_begin(connection: Connection) -> None:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+
+    event.listen(engine, "connect", on_connect)
+    event.listen(engine, "begin", on_begin)
+    return engine
+
+
+def _migrate(db: Connection) -> None:
+    config = Config()
+    config.set_main_option("script_location", "cgd.storage:migrations")
+    config.attributes["connection"] = db
+    command.upgrade(config, "head")

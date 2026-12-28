@@ -464,13 +464,29 @@ The development of CGD follows several important principles:
 
 ---
 
+## Getting Started
+
+Requires [uv](https://docs.astral.sh/uv/) and a running [Ollama](https://ollama.com) server.
+
+```bash
+ollama pull qwen3.5:27b
+uv sync
+uv run cgd                 # chat in the terminal, /hilfe lists the commands
+uv run pytest              # unit tests
+uv run pytest -m gpu       # tests against the real model
+```
+
+Settings can be changed in `~/.config/cgd/config.toml` or with `CGD_*` environment variables, for example `CGD_MODEL`. Conversations are stored unencrypted in `~/.local/share/cgd/cgd.db`. The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+---
+
 ## Project Status
 
-<badge color="info">Architecture and planning</badge>
+<badge color="info">Phase 1 in progress</badge>
 
-The project is currently in the architectural design and planning stage.
+The architecture is defined. A first text chat with a local model works; conversations are saved and can be resumed.
 
-The initial focus is on defining the system architecture, selecting the technology stack, and establishing a functional conversational foundation.
+Next in Phase 1: the orchestrator and the background daemon.
 
 Future development will follow the incremental roadmap described above.
 
