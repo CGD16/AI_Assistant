@@ -6,6 +6,8 @@ CGD is a personal AI assistant designed to go beyond traditional chatbot capabil
 
 The long-term vision is to develop an AI system that acts as an intelligent interface between the user and their digital environment.
 
+**Status:** Phase 1 is almost complete, Phase 2 is in progress. CGD chats in the browser and in the terminal, reads files, changes them with approval, and searches the internet, with a language model that runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
+
 ---
 
 ## Vision
@@ -88,7 +90,7 @@ The architecture is designed around the following capabilities:
 
 CGD follows a modular architecture that separates interaction, intelligence, memory, perception, and execution.
 
-The central orchestrator coordinates the individual components and determines how incoming requests should be processed.
+The central orchestrator coordinates the individual components and determines how incoming requests should be processed. The diagram shows the target; [Project Status](#project-status) lists what exists today.
 
 ```mermaid
 flowchart TD
@@ -174,38 +176,46 @@ flowchart TD
 - **Security:** Sensitive operations require explicit authorization.
 - **Incremental development:** Start with essential functionality and introduce complexity only when needed.
 
-The initial implementation will use a modular monolithic architecture rather than prematurely introducing microservices.
+The implementation is a modular monolith rather than a set of microservices. The full design is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ---
 
 ## Technology Stack
 
-The following technologies are candidates for the initial architecture.
+In use today:
 
 | Component | Technology | Responsibility |
 |---|---|---|
-| Language | Python | Primary development language |
-| Backend | FastAPI | API and backend infrastructure |
-| Validation | Pydantic | Data models and validation |
-| LLM Runtime | Ollama / llama.cpp | Local LLM inference |
-| Model Routing | LiteLLM | Unified model interface |
-| Agent Orchestration | LangGraph | Stateful agent workflows |
-| Speech-to-Text | faster-whisper | Audio transcription |
-| Text-to-Speech | Piper / Kokoro | Speech generation |
-| Voice Activity Detection | Silero VAD | Speech detection |
-| Wake Word | openWakeWord | Wake-word detection |
-| Embeddings | Sentence Transformers | Semantic representations |
-| Vector Database | Qdrant | Semantic memory retrieval |
-| Database | PostgreSQL / SQLite | Persistent structured data |
-| Automation | MCP / Python Tools | External tool integration |
-| Computer Vision | Hugging Face / PyTorch | Visual perception |
-| Containerization | Docker | Reproducible deployment |
+| Language | Python 3.13, uv or conda | Development language and environments |
+| LLM runtime | Ollama | Local inference on the GPU |
+| Model | `qwen3.5:27b` | Conversation, reasoning, tool selection |
+| Backend | FastAPI, WebSocket | Local service for all clients |
+| Validation | Pydantic | Data models, settings, tool inputs |
+| Agent loop | Own implementation | Tool calls, approvals, cancellation |
+| Database | SQLite, SQLAlchemy Core, Alembic | Conversations, tool calls, migrations |
+| Web search | SearXNG in a Docker container | Searching without account or API key |
+| Web reading | httpx, trafilatura | Loading pages and extracting their text |
+| Web interface | HTML, CSS and JavaScript without a build step | Chat in the browser |
 
-The final technology stack will be selected based on compatibility, performance, resource consumption, and maintainability.
+Planned:
+
+| Component | Technology | Phase |
+|---|---|---|
+| Sandbox | bubblewrap | 2 |
+| Speech-to-Text | faster-whisper | 3 |
+| Text-to-Speech | Qwen3-TTS, with Piper as fallback | 3 |
+| Voice activity detection | Silero VAD | 3 |
+| Wake word | LiveKit WakeWord | 3 |
+| Semantic search | sqlite-vec, Qwen3-Embedding | 4 |
+| Document processing | Docling | 4 |
+| External tools | MCP, Playwright | 5 |
+| Smart home | Home Assistant | 8 |
+
+The reasons for these choices, and the alternatives considered, are in [section 12 of the architecture](docs/ARCHITECTURE.md#12-technology-stack).
 
 ## Hardware
 
-The initial development environment includes:
+The development environment:
 
 | Component | Specification |
 |---|---|
@@ -217,32 +227,53 @@ The initial development environment includes:
 
 The GPU will primarily be used for local LLM inference, speech processing, embeddings, and multimodal AI workloads.
 
-Model selection and quantization strategies will be optimized for the available GPU memory.
+The language model occupies about 19 GB of the 24 GB with a context of 32,768 tokens and generates about 50 tokens per second.
 
 ---
 
 ## Development Roadmap
 
-CGD will be developed incrementally through several implementation phases.
+CGD is developed incrementally. Tools and permissions come before voice, because approvals and cancellation define what the voice interface has to represent.
 
 <details>
-<summary><strong>Phase 1 – Core Foundation</strong></summary>
+<summary><strong>Phase 1 – Core Foundation</strong> (almost complete)</summary>
 
 **Objective:** Establish the basic backend and conversational intelligence.
 
-- Set up the Python project structure.
-- Implement the FastAPI backend.
-- Integrate a local LLM.
-- Build a basic text interface.
-- Implement conversation management.
-- Introduce configuration management and logging.
+- [x] Set up the Python project structure.
+- [x] Implement the FastAPI backend.
+- [x] Integrate a local LLM.
+- [x] Build a basic text interface.
+- [x] Implement conversation management.
+- [x] Introduce configuration management.
+- [x] Add a web interface.
+- [ ] Add structured logging and traces.
+- [ ] Attach images to messages.
 
 **Expected result:** A functional text-based AI assistant.
 
 </details>
 
 <details>
-<summary><strong>Phase 2 – Voice Interaction</strong></summary>
+<summary><strong>Phase 2 – Tools and Permissions</strong> (in progress)</summary>
+
+**Objective:** Allow CGD to interact with external systems.
+
+- [x] Implement a tool registry.
+- [x] Add function calling.
+- [x] Integrate web research.
+- [x] Implement file operations.
+- [ ] Launch applications.
+- [x] Introduce permission management.
+- [x] Undo changes to files.
+- [ ] Run programs in a sandbox.
+
+**Expected result:** CGD can execute practical tasks instead of only generating responses.
+
+</details>
+
+<details>
+<summary><strong>Phase 3 – Voice Interaction</strong></summary>
 
 **Objective:** Enable natural voice conversations.
 
@@ -255,22 +286,6 @@ CGD will be developed incrementally through several implementation phases.
 - Add interruption handling.
 
 **Expected result:** A voice-enabled personal AI assistant.
-
-</details>
-
-<details>
-<summary><strong>Phase 3 – Tool Integration</strong></summary>
-
-**Objective:** Allow CGD to interact with external systems.
-
-- Implement a tool registry.
-- Add function calling.
-- Integrate web research.
-- Implement file operations.
-- Add application integrations.
-- Introduce permission management.
-
-**Expected result:** CGD can execute practical tasks instead of only generating responses.
 
 </details>
 
@@ -307,23 +322,7 @@ CGD will be developed incrementally through several implementation phases.
 </details>
 
 <details>
-<summary><strong>Phase 6 – Multimodal Intelligence</strong></summary>
-
-**Objective:** Enable CGD to understand visual information.
-
-- Image understanding.
-- OCR.
-- Screen capture and analysis.
-- Camera integration.
-- Document understanding.
-- Video analysis.
-
-**Expected result:** CGD can process information beyond text and audio.
-
-</details>
-
-<details>
-<summary><strong>Phase 7 – Proactive Assistance</strong></summary>
+<summary><strong>Phase 6 – Proactive Assistance</strong></summary>
 
 **Objective:** Allow CGD to assist without requiring every action to be explicitly requested.
 
@@ -335,6 +334,22 @@ CGD will be developed incrementally through several implementation phases.
 - Monitoring of selected information sources.
 
 **Expected result:** CGD can proactively identify relevant events and opportunities to assist.
+
+</details>
+
+<details>
+<summary><strong>Phase 7 – Multimodal Intelligence</strong></summary>
+
+**Objective:** Enable CGD to understand visual information.
+
+- Image understanding.
+- OCR.
+- Screen capture and analysis.
+- Camera integration.
+- Document understanding.
+- Video analysis.
+
+**Expected result:** CGD can process information beyond text and audio.
 
 </details>
 
@@ -356,72 +371,33 @@ CGD will be developed incrementally through several implementation phases.
 
 ---
 
-## Initial Project Structure
-
-The project will follow a modular Python architecture.
+## Project Structure
 
 ```text
-cgd/
-│
-├── src/
-│   ├── api/
-│   │   ├── routes/
-│   │   └── dependencies.py
-│   │
-│   ├── core/
-│   │   ├── orchestrator.py
-│   │   ├── config.py
-│   │   └── context.py
-│   │
-│   ├── llm/
-│   │   ├── client.py
-│   │   ├── router.py
-│   │   └── prompts/
-│   │
-│   ├── agents/
-│   │   ├── base.py
-│   │   └── runtime.py
-│   │
-│   ├── audio/
-│   │   ├── stt.py
-│   │   ├── tts.py
-│   │   ├── vad.py
-│   │   └── wakeword.py
-│   │
-│   ├── memory/
-│   │   ├── working_memory.py
-│   │   ├── long_term_memory.py
-│   │   ├── embeddings.py
-│   │   └── retrieval.py
-│   │
-│   ├── tools/
-│   │   ├── registry.py
-│   │   ├── executor.py
-│   │   └── integrations/
-│   │
-│   ├── perception/
-│   │   ├── vision.py
-│   │   ├── ocr.py
-│   │   └── screen.py
-│   │
-│   ├── workflows/
-│   ├── events/
-│   └── infrastructure/
-│
-├── tests/
-├── scripts/
-├── data/
-├── configs/
-├── docs/
-│
-├── .env.example
-├── .gitignore
+AI_Assistant/
+├── src/cgd/
+│   ├── app.py            # command line, connects all parts
+│   ├── config.py         # settings
+│   ├── protocol.py       # messages between service and clients
+│   ├── domain/           # data models and interfaces
+│   ├── orchestrator/     # conversation flow, tool calls, approvals
+│   ├── llm/              # Ollama, GPU access
+│   ├── policy/           # what is allowed, for files and the web
+│   ├── tools/            # file and web tools
+│   ├── storage/          # SQLite and migrations
+│   ├── api/              # HTTP and WebSocket server, sign-in
+│   ├── clients/          # terminal client
+│   ├── web/              # page shown in the browser
+│   └── prompts/          # instructions for the model
+├── deploy/searxng/       # container for the search engine
+├── docs/ARCHITECTURE.md
+├── tests/                # unit, and contract tests against real services
+├── environment.yml       # conda
 ├── pyproject.toml
-├── README.md
-└── main.py
+└── uv.lock
 ```
 
-This structure is an initial architectural proposal and will evolve as the system develops.
+Import rules between these packages are checked automatically with `uv run lint-imports`. Directories for voice, memory and perception are added in their phases.
 
 ---
 
@@ -429,7 +405,7 @@ This structure is an initial architectural proposal and will evolve as the syste
 
 Security is a fundamental requirement.
 
-CGD should follow a permission-based execution model.
+CGD follows a permission-based execution model. What applies today is listed under [Getting Started](#what-the-assistant-may-do-with-files); isolation in a sandbox is still missing.
 
 Important principles:
 
@@ -443,7 +419,7 @@ Important principles:
 - Protection against prompt injection and malicious external content.
 - Clear separation between model-generated instructions and trusted system permissions.
 
-The LLM may propose actions, but the execution layer is responsible for validating and authorizing them.
+The LLM may propose actions, but fixed rules in code validate and authorize them.
 
 ---
 
@@ -466,7 +442,7 @@ The development of CGD follows several important principles:
 
 ## Getting Started
 
-Requires [uv](https://docs.astral.sh/uv/) and a running [Ollama](https://ollama.com) server.
+Requires Linux, [uv](https://docs.astral.sh/uv/) and a running [Ollama](https://ollama.com) server. The default model needs a GPU with 24 GB of memory. Searching the internet also needs Docker, see [Internet search](#internet-search).
 
 ```bash
 ollama pull qwen3.5:27b
@@ -478,7 +454,7 @@ uv run pytest -m gpu       # tests against the real model
 uv run pytest -m network   # tests against real websites
 ```
 
-Settings can be changed in `~/.config/cgd/config.toml` or with `CGD_*` environment variables, for example `CGD_MODEL`. With conda instead of uv:
+Settings can be changed in `~/.config/cgd/config.toml` or with `CGD_*` environment variables, for example `CGD_MODEL`. All settings are listed in [config.py](src/cgd/config.py). With conda instead of uv:
 
 ```bash
 conda env create -f environment.yml      # once
@@ -519,19 +495,25 @@ The container starts again together with Docker until it is stopped. It only acc
 
 Addresses in the local network are never loaded. The assistant sees the text of a page, without JavaScript, logins or PDF. Search queries reach the search engines, and the pages it opens see your IP address. It is told to name its sources; links that do not occur in any result are pointed out below the answer. Search engines sometimes block automated queries, in which case fewer results are returned.
 
+### Stored data
+
 Conversations are stored unencrypted in `~/.local/share/cgd/cgd.db`. The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ---
 
 ## Project Status
 
-<badge color="info">Phase 1 in progress</badge>
+| Area | State |
+|---|---|
+| Text chat in browser and terminal | Works |
+| Saved conversations, automatic shortening of long ones | Works |
+| Reading, creating, copying, moving and changing files, with approval and undo | Works |
+| Internet search and reading web pages, with sources | Works |
+| Image input, structured logging | Open, Phase 1 |
+| Launching applications, sandbox | Open, Phase 2 |
+| Voice, long-term memory, automation, perception | Planned, Phases 3 to 8 |
 
-The architecture is defined. Text chat with a local model works in the browser and in the terminal; conversations are saved, and long ones are shortened automatically.
-
-It can read files, change files in one directory with approval, search the internet and read web pages.
-
-Future development will follow the incremental roadmap described above.
+Known limits: PDF and Office files cannot be read yet, and conversations cannot be deleted in the interface.
 
 ---
 
