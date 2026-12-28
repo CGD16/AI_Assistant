@@ -39,13 +39,9 @@ def _default_profiles() -> dict[Profile, ProfileSettings]:
     }
 
 
-def _default_read_dirs() -> list[Path]:
+def _default_dirs() -> list[Path]:
     home = Path.home()
     return [home / "Documents", home / "Downloads", home / "Desktop" / "Projekte"]
-
-
-def _default_write_dirs() -> list[Path]:
-    return [Path.home() / "Documents", Path.home() / "Downloads"]
 
 
 class Settings(BaseSettings):
@@ -57,9 +53,9 @@ class Settings(BaseSettings):
 
     assistant_name: str = "CGD"
     data_dir: Path = Field(default_factory=_default_data_dir)
-    read_dirs: list[Path] = Field(default_factory=_default_read_dirs)
+    read_dirs: list[Path] = Field(default_factory=_default_dirs)
     # Where files may be created and changed, as far as they are inside `read_dirs`.
-    write_dirs: list[Path] = Field(default_factory=_default_write_dirs)
+    write_dirs: list[Path] = Field(default_factory=_default_dirs)
     # The working directory, which may always be read and changed.
     write_dir: Path = Field(default_factory=lambda: Path.home() / "cgd-workspace")
     approval_timeout_s: float = Field(default=1800, gt=0)

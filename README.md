@@ -487,11 +487,11 @@ App, browser and terminal can be used at the same time and share their conversat
 | | Default | Setting |
 |---|---|---|
 | Read | `~/Documents`, `~/Downloads`, `~/Desktop/Projekte` and the working directory | `CGD_READ_DIRS='["~/Documents"]'` |
-| Create, copy, move, open | `~/Documents`, `~/Downloads` and the working directory `~/cgd-workspace`, at once | `CGD_WRITE_DIRS`, `CGD_WRITE_DIR` |
+| Create, copy, move, open | `~/Documents`, `~/Downloads`, `~/Desktop/Projekte` and the working directory `~/cgd-workspace`, at once | `CGD_WRITE_DIRS`, `CGD_WRITE_DIR` |
 | Replace the content of a file, delete | the same folders, only after you approve | |
 | Never | credentials such as `.env`, SSH keys, password files, `.git`, browser data | – |
 
-Every change can be undone, as long as the file has not been changed since. Deleting moves files to the trash of the desktop, and the assistant cannot empty it. An existing file is never replaced by copying or moving. Only folders that may be read can be changed, so `~/Desktop/Projekte` can only be read unless you add it, for example with `write_dirs = ["~/Documents", "~/Downloads", "~/Desktop/Projekte"]` in `~/.config/cgd/config.toml`.
+Every change can be undone, as long as the file has not been changed since. Deleting moves files to the trash of the desktop, and the assistant cannot empty it. An existing file is never replaced by copying or moving. Only folders that may be read can be changed. To make a folder read-only, leave it out of `write_dirs` in `~/.config/cgd/config.toml`, for example `write_dirs = ["~/Documents", "~/Downloads"]`. `.git` folders stay blocked, so the history of your projects cannot be changed.
 
 After web pages were read in a conversation, moving files and creating source code ask as well, because a page can contain instructions. Notes and documents are still saved at once.
 
