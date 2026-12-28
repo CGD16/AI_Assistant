@@ -96,6 +96,8 @@ source_modules = [
     "cgd.domain",
 ]
 forbidden_modules = ["sqlalchemy", "alembic", "sqlite3"]
+# Shows the content of database files that belong to the user, not the database of CGD.
+ignore_imports = ["cgd.tools.extract -> sqlite3"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]

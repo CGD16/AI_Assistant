@@ -34,14 +34,18 @@
   <div id="offline" role="status" hidden>Keine Verbindung zum Dienst. Neuer Versuch läuft …</div>
   <div id="scroll"><div id="messages"></div></div>
   <form id="form">
+    <ul id="attached" aria-label="Angehängte Dateien" hidden></ul>
     <textarea id="input" rows="1" placeholder="Nachricht schreiben" aria-label="Nachricht" autofocus></textarea>
     <div class="actions">
+      <button id="attach" type="button">Datei anhängen</button>
+      <input id="files" type="file" multiple hidden>
       <label title="Deutlich langsamer, aber gründlicher"><input id="reason" type="checkbox"> Gründlich nachdenken</label>
       <span id="error" role="alert"></span>
       <button id="stop" type="button" hidden>Abbrechen</button>
       <button id="send" type="submit">Senden</button>
     </div>
   </form>
+  <div id="drop" hidden>Dateien hier ablegen</div>
 </main>
 </body>
 </html>

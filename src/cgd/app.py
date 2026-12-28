@@ -28,6 +28,7 @@ from cgd.orchestrator.service import Orchestrator
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope, display
 from cgd.storage.store import SqliteStore
+from cgd.tools.attachments import Attachments
 from cgd.tools.desktop import DesktopTools
 from cgd.tools.files import FileTools
 from cgd.tools.registry import ToolRegistry
@@ -79,7 +80,7 @@ def serve(
             AssistantPolicy(scope),
         )
         auth = Auth(load_or_create_token(settings.data_dir / "token"), settings.port)
-        app = create_app(settings, orchestrator, auth, model.gpu_share)
+        app = create_app(settings, orchestrator, auth, model.gpu_share, Attachments(scope).save)
         server = uvicorn.Server(
             uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=3)
         )

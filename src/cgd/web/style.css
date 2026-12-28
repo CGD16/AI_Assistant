@@ -34,7 +34,7 @@ button:disabled { opacity: .5; cursor: default; }
 #status dd.bad { color: var(--bad); }
 meter { width: 100%; height: .6rem; }
 
-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 header { display: flex; align-items: center; gap: .75rem; padding: .7rem 1.25rem; border-bottom: 1px solid var(--line); }
 h1 { font-size: 1rem; font-weight: 600; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #menu { display: none; padding: .2rem .6rem; }
@@ -66,6 +66,13 @@ form { width: 100%; max-width: 48rem; margin: 0 auto; padding: .5rem 1.25rem 1re
 textarea { width: 100%; resize: none; max-height: 40vh; padding: .7rem .9rem; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); display: block; }
 .actions { display: flex; align-items: center; gap: .75rem; margin-top: .5rem; font-size: .9rem; }
 .actions label { color: var(--muted); display: flex; gap: .4rem; align-items: center; }
+#attached { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 0 .5rem; padding: 0; list-style: none; }
+.file { display: inline-flex; align-items: center; gap: .5rem; max-width: 100%; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); padding: .2rem .6rem; font-size: .88rem; }
+.file > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file small { color: var(--muted); white-space: nowrap; }
+.file button { border: 0; padding: 0 .3rem; }
+.question .files { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .5rem; }
+#drop { position: absolute; inset: .75rem; display: grid; place-items: center; border: 2px dashed var(--accent); border-radius: 12px; background: var(--bg); opacity: .94; font-weight: 600; pointer-events: none; }
 #error { flex: 1; color: var(--bad); }
 #send { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 

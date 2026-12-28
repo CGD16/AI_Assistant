@@ -252,7 +252,7 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 - [x] Add a desktop app.
 - [ ] Offer the app as a download.
 - [ ] Add structured logging and traces.
-- [ ] Attach images to messages.
+- [x] Attach files and images to messages.
 
 **Expected result:** A functional text-based AI assistant.
 
@@ -490,6 +490,10 @@ App, browser and terminal can be used at the same time and share their conversat
 
 Every change can be undone, as long as the file has not been changed since. The assistant has no tool to delete files.
 
+### Adding files to a message
+
+Files can be dragged into the window, pasted, or chosen with *Datei anhängen*, up to 10 per message and 500 MB each. When the message is sent, they are copied to `~/cgd-workspace/anhaenge`; the originals are not touched. CGD does not remove these copies. Credentials are refused here as well. Folders cannot be added, but the assistant can open those listed above by their path.
+
 ### Which files can be read
 
 | Format | What the assistant sees |
@@ -556,7 +560,8 @@ Conversations are stored unencrypted in `~/.local/share/cgd/cgd.db`. The archite
 | Internet search and reading web pages, with sources | Works |
 | Running programs in a sandbox, starting applications | Works |
 | App as a download | Open, for now started with `python cgd.py` |
-| Attaching images to messages, structured logging | Open, Phase 1 |
+| Adding files to a message by dragging, pasting or choosing | Works |
+| Structured logging | Open, Phase 1 |
 | Voice, long-term memory, automation, perception | Planned, Phases 3 to 8 |
 
 Known limits: PDF files on the internet cannot be read yet, only downloaded ones, and conversations cannot be deleted in the interface.

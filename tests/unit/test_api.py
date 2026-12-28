@@ -15,6 +15,8 @@ from cgd.orchestrator.service import Orchestrator
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope
 from cgd.storage.store import SqliteStore
+from cgd.tools import attachments
+from cgd.tools.attachments import Attachments
 from cgd.tools.desktop import DesktopTools
 from cgd.tools.files import FileTools
 from cgd.tools.registry import ToolRegistry
@@ -45,7 +47,7 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         DesktopTools(scope),
     )
     orchestrator = Orchestrator(model, store, settings, "s", "s", tools, AssistantPolicy(scope))
-    app = create_app(settings, orchestrator, Auth(TOKEN, 8765), share)
+    app = create_app(settings, orchestrator, Auth(TOKEN, 8765), share, Attachments(scope).save)
     with TestClient(app, base_url=ORIGIN) as client:
         yield client
     store.close()
@@ -119,3 +121,37 @@ def test_token_file_is_private_and_reused(tmp_path: Path):
     token = load_or_create_token(path)
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert load_or_create_token(path) == token
+
+
+def test_added_files_are_stored_as_copies(client: TestClient):
+    def add(name: str, content: bytes = b"x") -> str:
+        response = client.post("/api/files", params={"name": name}, content=content, headers=BEARER)
+        return response.json().get("path") or response.json()["detail"]
+
+    work = Settings().write_dir
+    assert add("Foto [1].jpg", b"eins") == "anhaenge/Foto _1_.jpg"
+    assert add("Foto [1].jpg", b"zwei") == "anhaenge/Foto _1_-2.jpg"
+    assert (work / "anhaenge/Foto _1_.jpg").read_bytes() == b"eins"
+    assert add("../../a\nb") == "anhaenge/.._.._a_b"
+    assert add("..") == "anhaenge/datei"
+    assert len(add("ä" * 300 + ".pdf").encode()) < 200
+    before = sorted((work / "anhaenge").iterdir())
+    for name in (".env", "id_rsa", "Passwörter.txt"):
+        assert "geschützt" in add(name)
+    assert sorted((work / "anhaenge").iterdir()) == before
+
+
+def test_files_that_are_too_large_leave_nothing_behind(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(attachments, "MAX_BYTES", 10)
+    response = client.post("/api/files?name=a.txt", content=b"x" * 11, headers=BEARER)
+    assert response.status_code == 400 and "zu groß" in response.json()["detail"]
+    assert not list((Settings().write_dir / "anhaenge").iterdir())
+
+
+def test_websites_cannot_add_files(client: TestClient):
+    evil = {**BEARER, "Origin": "https://evil.example"}
+    for headers in ({}, evil):
+        assert client.post("/api/files?name=a", content=b"x", headers=headers).status_code == 401
+    assert not (Settings().write_dir / "anhaenge").exists()

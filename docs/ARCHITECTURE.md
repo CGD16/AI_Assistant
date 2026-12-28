@@ -1100,6 +1100,8 @@ Programs run through `cgd/tools/sandbox.py`: `systemd-run --user --scope` sets t
 
 Files that are not plain text are parsed by `cgd/tools/extract.py`, a separate program in a sandbox of its own: it sees the one file, the Python environment and `/usr`, has no network and is limited in time and memory. Parsers for such formats often have security holes, and the files often come from strangers. The text counts as private, like any file, so instructions hidden in a document can still influence an answer. Images and scanned pages go to the model as images; they are not saved, and later turns only contain a note.
 
+Files added to a message are uploaded to `POST /api/files`, which needs the same sign-in and `Origin` check as everything else, and stored as copies in the working directory (`cgd/tools/attachments.py`). The message only names them, and the model reads them with `read_file`. They are therefore subject to the same rules as every other file.
+
 `cgd/tools/desktop.py` starts applications and opens files with `gio`, outside the sandbox and with the user's rights. Files that could execute code are not opened. Both always ask.
 
 The app window (`cgd/clients/window.py`) shows the local interface with Qt WebEngine. It cannot leave the address of the local service; links open in the normal browser.
@@ -1719,7 +1721,7 @@ client_event_adapter: TypeAdapter[ClientEvent] = TypeAdapter(ClientEvent)
 
 ## 21. First implementation plan
 
-Goal: Phase 1, in steps that each leave a working, tested program. Status: steps 1–9 are implemented; step 10, image attachment and structured logging are open. Of Phase 2, the policy, the file tools, web research, approvals, taint, undo, application launch and the sandbox are implemented. With 35 German requests, 16 of them run twice, `qwen3.5:27b` chose the right tool, or none, in 51 of 51 cases **[M]**. It needs an explicit rule for this: before that, it answered questions about recent events from outdated memory, and once invented sources. The service therefore points out links that occur in no tool result.
+Goal: Phase 1, in steps that each leave a working, tested program. Status: steps 1–9 are implemented; image attachment is implemented as well; step 10 and structured logging are open. Of Phase 2, the policy, the file tools, web research, approvals, taint, undo, application launch and the sandbox are implemented. With 35 German requests, 16 of them run twice, `qwen3.5:27b` chose the right tool, or none, in 51 of 51 cases **[M]**. It needs an explicit rule for this: before that, it answered questions about recent events from outdated memory, and once invented sources. The service therefore points out links that occur in no tool result.
 
 | Step | Build | Verify |
 |---|---|---|

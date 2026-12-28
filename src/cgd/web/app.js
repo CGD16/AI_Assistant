@@ -12,7 +12,9 @@ let socket = null;
 let retryDelay = 500;
 let sessionId = null; // the session shown by the last snapshot
 let active = null; // { id, text, box, answer, note }
-let unsent = null; // sent, but not yet confirmed by the service
+let unsent = null; // { text, typed, files }: sent, but not yet confirmed by the service
+let attached = []; // { file, path }: files added to the next message; path once uploaded
+let uploading = false;
 
 // Model output may contain text from anywhere, so it is reduced to harmless formatting.
 // Images are excluded because loading one would send its address to another server.
@@ -36,7 +38,25 @@ function showMarkdown(node, text) {
 
 function addQuestion(text) {
   document.querySelector(".empty")?.remove();
-  $("messages").append(el("div", "question", text));
+  const question = el("div", "question", withoutFiles(text));
+  const names = [...(text.match(ATTACHED)?.[0] ?? "").matchAll(/\[Anhang: (?:[^\]]*\/)?([^\]]+)\]/g)];
+  if (names.length) {
+    const files = el("div", "files");
+    for (const [, name] of names) files.append(fileChip(name));
+    question.append(files);
+  }
+  $("messages").append(question);
+}
+
+// Attached files are named at the end of a message, where the model reads them as well.
+const ATTACHED = /(?:\s*\[Anhang: [^\]\n]+\])+$/;
+const withoutFiles = (text) => text.replace(ATTACHED, "");
+
+function fileChip(name) {
+  const chip = el("span", "file");
+  chip.append(el("span", "", name));
+  chip.title = name;
+  return chip;
 }
 
 function addAnswer(steps) {
@@ -153,9 +173,11 @@ function startTask(task) {
   if (task.steps?.at(-1)?.state !== "waiting") active.note.textContent = "wartet auf das Modell …";
   if (task.thinking !== "no") showThinking(task.thinking);
   if (task.text) renderActive();
-  if (unsent === task.question) {
+  if (unsent?.text === task.question) {
+    if ($("input").value.trim() === unsent.typed) setInput("");
+    attached = attached.filter((entry) => !unsent.files.includes(entry));
     unsent = null;
-    if ($("input").value.trim() === task.question) setInput("");
+    showAttached();
   }
   updateControls();
   scrollToEnd(true);
@@ -222,7 +244,7 @@ const FEATURES = [
   ["Im Internet suchen", "Aktuelles mit Quellen", "Suche im Internet nach …"],
   ["Webseite lesen", "Zusammenfassen oder befragen", "Fass mir diese Seite zusammen: …"],
   ["Ordner ansehen", "Was liegt wo?", "Welche Dateien liegen in meinen Downloads?"],
-  ["Datei lesen", "PDF, Office, Fotos und Text", "Lies die Datei … und fass sie zusammen."],
+  ["Datei lesen", "Oder ins Fenster ziehen", "Lies die Datei … und fass sie zusammen."],
   ["Dateien durchsuchen", "Nach Namen oder Inhalt", "Suche in meinen Dokumenten nach …"],
   ["Datei schreiben", "Mit Freigabe und Rückgängig", "Schreibe eine Datei notiz.md mit folgendem Inhalt: …"],
   ["Datei kopieren", "In den Arbeitsordner, mit Freigabe", "Kopiere die Datei … in den Arbeitsordner."],
@@ -326,6 +348,7 @@ async function refreshSessions() {
   if (!list) return;
   sessions = list;
   $("sessions").replaceChildren(...list.map((s) => {
+    s.title = s.title.replace(/\s*\[Anhang:.*$/s, "");
     const link = el("a", "", s.title);
     link.href = `#${s.id}`;
     link.title = s.title;
@@ -366,7 +389,7 @@ setInterval(refreshStatus, 3000);
 // Input
 
 function updateControls() {
-  $("send").disabled = !isOpen() || active !== null || unsent !== null;
+  $("send").disabled = !isOpen() || active !== null || unsent !== null || uploading;
   $("stop").hidden = active === null;
 }
 
@@ -387,13 +410,124 @@ function openMenu(open) {
 
 $("form").addEventListener("submit", (event) => {
   event.preventDefault();
-  const text = $("input").value.trim();
-  if (!text || $("send").disabled) return;
+  submit();
+});
+
+async function submit() {
+  const typed = $("input").value.trim();
+  if ((!typed && !attached.length) || $("send").disabled) return;
   $("error").textContent = "";
-  unsent = text;
+  const files = [...attached];
+  const session = sessionId;
+  if (files.length) {
+    uploading = true;
+    updateControls();
+    const problem = await upload(files);
+    uploading = false;
+    updateControls();
+    if (problem) return void ($("error").textContent = problem);
+    // Meanwhile, the user may have opened another conversation or lost the connection.
+    if (session !== sessionId || $("send").disabled) return;
+  }
+  const marks = files.map((entry) => `[Anhang: ${entry.path}]`).join("\n");
+  const text = [typed || "Sieh dir das an.", marks].filter(Boolean).join("\n\n");
+  unsent = { text, typed, files };
   send({ type: "input.text", text, profile: $("reason").checked ? "reason" : "chat" });
   updateControls();
+}
+
+// Attaching files
+
+const MAX_FILES = 10;
+
+async function upload(files) {
+  for (const entry of files) {
+    if (entry.path) continue;
+    try {
+      const response = await fetch(`/api/files?name=${encodeURIComponent(entry.file.name)}`,
+        { method: "POST", body: entry.file });
+      const answer = await response.json();
+      if (!response.ok) return answer.detail;
+      entry.path = answer.path;
+    } catch {
+      return `${entry.file.name} ließ sich nicht hochladen.`;
+    }
+  }
+  return "";
+}
+
+function attach(files) {
+  $("error").textContent = "";
+  for (const file of files) {
+    if (attached.length >= MAX_FILES) {
+      $("error").textContent = `Höchstens ${MAX_FILES} Dateien pro Nachricht.`;
+      break;
+    }
+    attached.push({ file, path: "" });
+  }
+  showAttached();
+  $("input").focus();
+}
+
+function showAttached() {
+  $("attached").hidden = !attached.length;
+  $("attached").replaceChildren(...attached.map((entry) => {
+    const { name, size } = entry.file;
+    const chip = fileChip(name);
+    const remove = el("button", "", "×");
+    remove.type = "button";
+    remove.setAttribute("aria-label", `${name} entfernen`);
+    remove.addEventListener("click", () => {
+      attached = attached.filter((other) => other !== entry);
+      showAttached();
+    });
+    chip.append(el("small", "", size < 1e6 ? `${number(Math.ceil(size / 1e3))} KB`
+      : `${number(size / 1e6, 1)} MB`), remove);
+    const item = el("li");
+    item.append(chip);
+    return item;
+  }));
+}
+
+$("attach").addEventListener("click", () => $("files").click());
+$("files").addEventListener("change", () => {
+  attach($("files").files);
+  $("files").value = "";
 });
+
+const hasFiles = (event) => event.dataTransfer?.types.includes("Files");
+let dragDepth = 0; // entering a child element is reported before leaving its parent
+function showDrop(depth) {
+  dragDepth = Math.max(0, depth);
+  $("drop").hidden = dragDepth === 0;
+}
+document.addEventListener("dragenter", (event) => { if (hasFiles(event)) showDrop(dragDepth + 1); });
+document.addEventListener("dragleave", (event) => { if (hasFiles(event)) showDrop(dragDepth - 1); });
+document.addEventListener("dragover", (event) => {
+  if (!hasFiles(event)) return;
+  event.preventDefault(); // otherwise the browser would open the file
+  event.dataTransfer.dropEffect = "copy";
+});
+document.addEventListener("drop", (event) => {
+  if (!hasFiles(event)) return;
+  event.preventDefault();
+  showDrop(0);
+  const items = [...event.dataTransfer.items].filter((item) => item.kind === "file");
+  const files = items.filter((item) => !item.webkitGetAsEntry?.()?.isDirectory)
+    .map((item) => item.getAsFile()).filter(Boolean);
+  attach(files);
+  if (files.length < items.length) {
+    $("error").textContent = "Ordner gehen nicht. Nenne stattdessen den Pfad in deiner Frage.";
+  }
+});
+$("input").addEventListener("paste", (event) => {
+  // Office programs copy text together with a picture of it; then the text is meant.
+  const { files, types } = event.clipboardData;
+  if (!files.length || types.includes("text/plain")) return;
+  event.preventDefault();
+  attach(files);
+});
+
 $("input").addEventListener("input", fitInput);
 $("input").addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
