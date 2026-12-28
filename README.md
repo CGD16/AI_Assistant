@@ -198,6 +198,8 @@ In use today:
 | Document reading | pypdfium2, openpyxl, Pillow, LibreOffice for older formats | Text and page images from PDF, Office files and photos |
 | Interface | HTML, CSS and JavaScript without a build step | Chat in the app and in the browser |
 | Speech recognition | faster-whisper with Whisper large-v3-turbo | Turns speech into text on the GPU |
+| Calling by name | Silero VAD and Whisper | Notices "Hey CGD" without a separate model |
+| Speech synthesis | Piper with the German voice Thorsten | Reads answers aloud on the processor |
 | App window | PySide6 with Qt WebEngine | Shows the interface in its own window |
 | Sandbox | bubblewrap, systemd | Runs programs without internet or access to personal files |
 
@@ -205,9 +207,7 @@ Planned:
 
 | Component | Technology | Phase |
 |---|---|---|
-| Text-to-Speech | Qwen3-TTS, with Piper as fallback | 3 |
 | Voice activity detection | Silero VAD | 3 |
-| Wake word | LiveKit WakeWord | 3 |
 | Semantic search | sqlite-vec, Qwen3-Embedding | 4 |
 | Document processing | Docling | 4 |
 | External tools | MCP, Playwright | 5 |
@@ -283,10 +283,10 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 **Objective:** Enable natural voice conversations.
 
 - [x] Integrate Speech-to-Text.
-- [ ] Integrate Text-to-Speech.
+- [x] Integrate Text-to-Speech.
 - [x] Implement microphone input.
 - [ ] Add Voice Activity Detection.
-- [ ] Implement wake-word detection.
+- [x] Implement wake-word detection.
 - [ ] Support streaming responses.
 - [ ] Add interruption handling.
 
@@ -390,7 +390,7 @@ AI_Assistant/
 │   ├── llm/              # Ollama, GPU access
 │   ├── policy/           # what is allowed, for files and the web
 │   ├── tools/            # files, web, sandbox, applications
-│   ├── speech/           # speech recognition
+│   ├── speech/           # speech recognition, reading aloud, calling by name
 │   ├── storage/          # SQLite and migrations
 │   ├── api/              # HTTP and WebSocket server, sign-in
 │   ├── clients/          # app window, terminal
@@ -493,7 +493,7 @@ Every change can be undone, as long as the file has not been changed since. The 
 
 ### Speaking instead of typing
 
-Install the speech model once (1.6 GB, about 1.3 GB of GPU memory while in use):
+Install the speech models once (1.6 GB for listening, 114 MB for reading aloud; listening needs about 1.3 GB of GPU memory while in use):
 
 ```bash
 python cgd.py get-speech
@@ -502,6 +502,27 @@ python cgd.py get-speech
 Then click *Sprechen* or press F9, speak, and click or press again. F9 can also be held down while speaking, and Escape discards the recording. The text appears in the input field and is only sent when you send it. This works in the app and in the browser, for up to 5 minutes at a time.
 
 Recognition runs on this computer without internet access, and recordings are never stored. If the GPU cannot be used, the processor takes over, which is slower. German is expected by default; `CGD_SPEECH_LANGUAGE` selects another language, and an empty value detects it.
+
+### Having answers read aloud
+
+Tick *Vorlesen* below the input field, and CGD reads its answers aloud while it is still writing them. It also says when it needs your approval. Below every finished answer, a *Vorlesen* button reads that answer again. *Stimme aus*, Escape, a new question or the start of a recording end the reading.
+
+The voice runs on the processor, without internet access and without GPU memory. Code, sources and web addresses are left out or shortened, because they are only useful on the screen. The voice speaks German; English sentences sound odd. To have the box ticked from the start, set `speak_answers = true` in `~/.config/cgd/config.toml`.
+
+`python cgd.py get-speech` installs the voice. If you ran it before reading aloud existed, run it again; only the voice is downloaded then.
+
+### Calling CGD by its name
+
+Tick *Auf „Hey CGD“ hören* at the top right. Then say, for example, "Hey CGD, wie wird das Wetter morgen?". Many greetings work, such as Hey, Hi, Hallo, Okay, Na, Moin, Servus or Guten Morgen, and so does "CGD" without a greeting. You can also say only the name, wait for the tone and ask within 8 seconds.
+
+A question ends after 2 seconds of silence, so short pauses for thought are fine. `question_pause_s` in the configuration file changes this. Escape discards a question that is not finished.
+
+- Unlike with *Sprechen*, the question is **sent immediately**, and the answer is always read aloud. Changes still need your click.
+- The microphone stays open while the box is ticked, as long as the window or the browser tab is open. The sound only goes to the local service, is evaluated there after every pause in speech, and is never stored.
+- CGD does not listen while it works, answers or reads aloud, so it cannot be interrupted by voice yet.
+- Similar words can occasionally trigger it, and a call can be missed.
+
+To start listening together with the app, set `listen_for_name = true` in `~/.config/cgd/config.toml`.
 
 ### Adding files to a message
 
@@ -581,7 +602,9 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Deleting conversations | Works |
 | Structured logging | Open, Phase 1 |
 | Speaking instead of typing | Works |
-| Spoken answers, wake word | Planned, Phase 3 |
+| Reading answers aloud | Works |
+| Calling CGD by its name | Works |
+| Interrupting by voice | Planned, Phase 3 |
 | Long-term memory, automation, perception | Planned, Phases 4 to 8 |
 
 Known limits: PDF files on the internet cannot be read yet, only downloaded ones.

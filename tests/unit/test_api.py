@@ -9,12 +9,15 @@ from starlette.websockets import WebSocketDisconnect
 from cgd.api.auth import Auth, load_or_create_token
 from cgd.api.server import create_app
 from cgd.config import Settings
+from cgd.domain.errors import SpeechError
 from cgd.domain.models import Finished, TextDelta
 from cgd.llm.fake import FakeModel
 from cgd.orchestrator.service import Orchestrator
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope
+from cgd.speech.listening import Heard, NameListener
 from cgd.speech.recognition import SpeechRecognizer
+from cgd.speech.synthesis import SpeechSynthesizer
 from cgd.storage.store import SqliteStore
 from cgd.tools import attachments
 from cgd.tools.attachments import Attachments
@@ -35,8 +38,13 @@ class FakeSpeech(SpeechRecognizer):
     def __init__(self) -> None:
         super().__init__(Path("/gibt/es/nicht"), "de")
 
-    def transcribe(self, recording: bytes) -> str:
+    def transcribe(self, recording: bytes, hint: str = "") -> str:
         return f"{len(recording)} Bytes"
+
+
+class FakeVoice(SpeechSynthesizer):
+    def speak(self, markdown: str) -> bytes:
+        return super().speak(markdown) if markdown == "Hallo" else markdown.strip("-").encode()
 
 
 @pytest.fixture
@@ -57,7 +65,13 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
     )
     orchestrator = Orchestrator(model, store, settings, "s", "s", tools, AssistantPolicy(scope))
     app = create_app(
-        settings, orchestrator, Auth(TOKEN, 8765), share, Attachments(scope), FakeSpeech()
+        settings,
+        orchestrator,
+        Auth(TOKEN, 8765),
+        share,
+        Attachments(scope),
+        FakeSpeech(),
+        FakeVoice(Path("/gibt/es/nicht")),
     )
     with TestClient(app, base_url=ORIGIN) as client:
         yield client
@@ -202,3 +216,43 @@ def test_recordings_are_recognised_for_signed_in_clients_only(client: TestClient
     assert client.post("/api/speech", content=too_long, headers=BEARER).status_code == 413
     missing = client.post("/api/speech/prepare", headers=BEARER)
     assert missing.status_code == 409 and "get-speech" in missing.json()["detail"]
+
+
+def test_answers_are_read_aloud(client: TestClient):
+    assert client.post("/api/speak", content="Text").status_code == 401
+    sound = client.post("/api/speak", content="Text", headers=BEARER)
+    assert (sound.content, sound.headers["content-type"]) == (b"Text", "audio/wav")
+    assert client.post("/api/speak", content="---", headers=BEARER).status_code == 204
+    assert client.post("/api/speak", content="ä" * 2001, headers=BEARER).status_code == 413
+    missing = client.post("/api/speak", content="Hallo", headers=BEARER)
+    assert missing.status_code == 409 and "get-speech" in missing.json()["detail"]
+
+
+def test_listening_for_the_name(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    def hear(_: NameListener, piece: bytes) -> Heard | None:
+        if piece == b"kaputt":
+            raise SpeechError("Whisper")
+        return Heard(called=True, command="Hilfe") if piece == b"Ruf" else None
+
+    monkeypatch.setattr(NameListener, "hear", hear)
+    evil = {**HOST, **BEARER, "Origin": "https://evil.example"}
+    for headers in (HOST, evil):
+        with (
+            pytest.raises(WebSocketDisconnect),
+            client.websocket_connect("/api/listen", headers=headers),
+        ):
+            pass
+    for last, code in ((b"kaputt", 1011), (bytes(64_001), 1009)):
+        with client.websocket_connect("/api/listen", headers={**HOST, **BEARER}) as socket:
+            socket.send_bytes(b"nichts")
+            socket.send_text("reset")
+            socket.send_bytes(b"Ruf")
+            assert socket.receive_json() == {
+                "called": True,
+                "command": "Hilfe",
+                "is_name_alone": False,
+            }
+            socket.send_bytes(last)
+            with pytest.raises(WebSocketDisconnect) as closed:
+                socket.receive_json()
+            assert closed.value.code == code

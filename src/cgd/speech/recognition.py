@@ -20,6 +20,7 @@ SAMPLE_RATE = 16_000
 MAX_SECONDS = 300
 PHRASE_SECONDS = 8
 SHORT_SECONDS = 2
+SPEECH_PAD = 0.2  # seconds kept before and after everything spoken
 MODEL = "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
 # A fixed version, so that the files cannot be exchanged unnoticed.
 REVISION = "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf"
@@ -62,8 +63,11 @@ class SpeechRecognizer:
         with self._lock:
             self._load()
 
-    def transcribe(self, recording: bytes) -> str:
-        """`recording` is mono, 16 kHz, with 16 bits per sample."""
+    def transcribe(self, recording: bytes, hint: str = "") -> str:
+        """`recording` is mono, 16 kHz, with 16 bits per sample.
+
+        `hint` is how the recording probably begins, which helps with unusual names.
+        """
         if len(recording) % 2 or len(recording) > MAX_SECONDS * SAMPLE_RATE * 2:
             raise SpeechError("Die Aufnahme ist beschädigt oder zu lang.")
         audio = np.frombuffer(recording, "<i2").astype(np.float32) / 32768
@@ -71,19 +75,20 @@ class SpeechRecognizer:
             while True:
                 self._load()
                 try:
-                    return self._text(audio)
+                    return self._text(audio, hint)
                 except RuntimeError as e:
                     # For example because another program needs the GPU memory in the meantime.
                     self._give_up_device(e)
 
-    def _text(self, audio: np.ndarray) -> str:
+    def _text(self, audio: np.ndarray, hint: str) -> str:
         texts: list[str] = []
-        for start, end in _phrases(audio):
+        for number, (start, end) in enumerate(_phrases(audio)):
             segments, _ = self._model.transcribe(
                 audio[start:end],
                 language=self._language or None,
                 beam_size=5,
                 condition_on_previous_text=False,
+                initial_prompt=hint if hint and number == 0 else None,
             )
             texts += [text for s in segments if (text := s.text.strip())]
         return " ".join(texts)
@@ -129,19 +134,28 @@ def _load_gpu_libraries() -> None:
                 ctypes.CDLL(str(path), mode=ctypes.RTLD_GLOBAL)
 
 
+def speech_parts(
+    audio: np.ndarray, pause: float, longest: float = float("inf")
+) -> list[tuple[int, int]]:
+    """First and last sample of everything spoken, divided at pauses. Runs on the CPU."""
+    vad: Any = import_module("faster_whisper.vad")
+    options = vad.VadOptions(
+        max_speech_duration_s=longest,
+        min_silence_duration_ms=int(pause * 1000),
+        speech_pad_ms=int(SPEECH_PAD * 1000),
+    )
+    found = vad.get_speech_timestamps(audio, options)
+    return [(int(part["start"]), int(part["end"])) for part in found]
+
+
 def _phrases(audio: np.ndarray) -> list[tuple[int, int]]:
     """Where somebody speaks, divided at pauses.
 
     Silence has to go, because Whisper invents sentences for it. And when it gets a recording
     of several minutes at once, it silently leaves out up to a third of the sentences.
     """
-    vad: Any = import_module("faster_whisper.vad")
-    options = vad.VadOptions(
-        max_speech_duration_s=15, min_silence_duration_ms=300, speech_pad_ms=200
-    )
     phrases: list[tuple[int, int]] = []
-    for part in vad.get_speech_timestamps(audio, options):
-        start, end = int(part["start"]), int(part["end"])
+    for start, end in speech_parts(audio, 0.3, 15):
         # Single words are recognised better together with their neighbours. Whole sentences
         # stay separate, because one of them can get lost.
         if phrases:

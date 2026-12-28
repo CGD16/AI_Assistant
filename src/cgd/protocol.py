@@ -176,3 +176,5 @@ class Status(Wire):
     context_tokens: int
     model_gpu_share: float | None  # None: not loaded, or Ollama is not reachable
     gpu: GpuView | None
+    speak_answers: bool
+    listen_for_name: bool

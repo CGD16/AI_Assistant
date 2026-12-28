@@ -1,0 +1,158 @@
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from cgd.speech.listening import HINTS, Heard, NameListener, command_after_name
+from cgd.speech.recognition import SAMPLE_RATE, SpeechRecognizer
+
+
+@pytest.mark.parametrize(
+    ("text", "command"),
+    [
+        ("Hallo CGD, wie spät ist es?", "wie spät ist es?"),
+        ("Okay, C.G.D. Öffne Firefox.", "Öffne Firefox."),
+        ("hey cgd", ""),
+        ("Hi CGD!", ""),
+        ("Moin moin, CGD. Was gibt es?", "Was gibt es?"),
+        ("Guten Morgen, CGD, was gibt es?", "was gibt es?"),
+        # Without a greeting, the name has to be clear.
+        ("CGD, wie spät ist es?", "wie spät ist es?"),
+        ("ZGD, wie spät ist es?", "wie spät ist es?"),
+        ("PCGD, wie spät ist es?", "wie spät ist es?"),
+        ("CD einlegen, bitte.", None),
+        ("Sagte er das?", None),
+        ("Zeig dir das doch an.", None),
+        ("Die CDU hat gewonnen.", None),
+        ("CDU und SPD verhandeln.", None),
+        ("Hallo Zegede, wie spät ist es?", "wie spät ist es?"),
+        ("Hallo, zeige dir.", ""),
+        # Similar, but not meant.
+        ("Hallo Siggi, wie geht es dir?", None),
+        ("Hallo zusammen, die Sitzung beginnt.", None),
+        ("Hallo Siegfried, da bist du ja.", None),
+        ("Hallo, sie geht da vorne.", None),
+        ("Die CGD ist ein Assistent.", None),
+        ("Er sagte: Hallo CGD.", None),
+        ("Hallo.", None),
+        ("", None),
+    ],
+)
+def test_the_name_has_to_come_first(text: str, command: str | None):
+    assert command_after_name(text, "CGD") == command
+
+
+def test_other_names_are_possible():
+    assert command_after_name("Hallo Klara, was gibt es?", "Clara") == "was gibt es?"
+    assert command_after_name("Hallo Karl, was gibt es?", "Clara") is None
+
+
+class Speech(SpeechRecognizer):
+    def __init__(self, *texts: str):
+        super().__init__(Path("/gibt/es/nicht"), "de")
+        self.texts = list(texts)
+        self.heard: list[tuple[int, str]] = []
+
+    def transcribe(self, recording: bytes, hint: str = "") -> str:
+        self.heard.append((len(recording) // 2, hint))
+        return self.texts.pop(0)
+
+
+def loud_parts(audio: np.ndarray, pause: float) -> list[tuple[int, int]]:
+    """Every sample that is not zero counts as speech."""
+    loud = np.flatnonzero(audio)
+    if not len(loud):
+        return []
+    gaps = np.flatnonzero(np.diff(loud) > pause * SAMPLE_RATE)
+    starts, ends = [0, *(gaps + 1)], [*gaps, len(loud) - 1]
+    return [(int(loud[s]), int(loud[e]) + 1) for s, e in zip(starts, ends, strict=True)]
+
+
+SPEECH = b"\1\1" * SAMPLE_RATE
+SILENCE = bytes(2 * SAMPLE_RATE)
+
+
+def hear(listener: NameListener, *seconds: bytes) -> list[Heard]:
+    return [heard for second in seconds if (heard := listener.hear(second))]
+
+
+CALLED = Heard(called=True)
+NAME = Heard(called=True, is_name_alone=True)
+OVER = Heard(called=False)
+
+
+def question(text: str) -> Heard:
+    return Heard(called=True, command=text)
+
+
+def test_a_question_ends_after_two_seconds_of_silence():
+    speech = Speech("Hey CGD, wie spät ist es?")
+    listener = NameListener(speech, "CGD", find=loud_parts)
+    assert hear(listener, SILENCE, SPEECH, SPEECH) == []
+    assert hear(listener, SILENCE) == [CALLED]
+    assert hear(listener, SILENCE) == [question("Wie spät ist es?")]
+    assert hear(listener, SILENCE, SILENCE) == []
+    assert len(speech.heard) == 1 and speech.heard[0][0] == 2 * SAMPLE_RATE
+
+
+def test_a_short_pause_does_not_end_the_question():
+    speech = Speech("Hey CGD, wie wird das Wetter", "in Berlin?")
+    listener = NameListener(speech, "CGD", find=loud_parts)
+    assert hear(listener, SPEECH, SILENCE, SPEECH, SILENCE) == [CALLED, CALLED]
+    assert hear(listener, SILENCE) == [question("Wie wird das Wetter in Berlin?")]
+
+
+def test_the_length_of_the_pause_can_be_set():
+    listener = NameListener(Speech("Hey CGD, hilf mir."), "CGD", 4, loud_parts)
+    assert hear(listener, SPEECH, SILENCE, SILENCE, SILENCE) == [CALLED]
+    assert hear(listener, SILENCE) == [question("Hilf mir.")]
+
+
+def test_hints_are_given_if_the_name_was_not_recognised():
+    speech = Speech("Hieß geht es, hilf mir.", "Hilf mir.", "Hey CGD, hilf mir.")
+    listener = NameListener(speech, "CGD", find=loud_parts)
+    assert hear(listener, SPEECH, SILENCE, SILENCE) == [CALLED, question("Hilf mir.")]
+    assert [hint for _, hint in speech.heard] == ["", *(h.format("CGD") for h in HINTS)]
+
+
+def test_hints_do_not_change_what_was_clearly_said():
+    speech = Speech("CDU und SPD verhandeln.")
+    assert hear(NameListener(speech, "CGD", find=loud_parts), SPEECH, SILENCE) == []
+
+    speech = Speech("Heute spielt der FC gegen Köln.", *["Hi CGD, hey CGD, hallo CGD."] * 2)
+    assert hear(NameListener(speech, "CGD", find=loud_parts), SPEECH, SILENCE) == []
+    for unclear in ("Zeig die.", "Hallo CGB.", "HCGT"):
+        speech = Speech(unclear, "Hey CGD, hallo CGD.")
+        assert hear(NameListener(speech, "CGD", find=loud_parts), SPEECH, SILENCE) == [NAME]
+
+
+def test_question_after_the_name_alone_and_only_for_a_while():
+    speech = Speech("Hey CGD.", "Wie spät ist es?", *["Schönes Wetter."] * 3)
+    listener = NameListener(speech, "CGD", find=loud_parts)
+    assert hear(listener, SPEECH, SILENCE, SILENCE, SILENCE) == [NAME]
+    assert hear(listener, SPEECH, SILENCE, SILENCE) == [CALLED, question("Wie spät ist es?")]
+    assert hear(listener, SPEECH, SILENCE) == []
+
+    speech.texts = ["Hey CGD.", *["Schönes Wetter."] * 3]
+    assert hear(listener, SPEECH, SILENCE) == [NAME]
+    assert hear(listener, *[SILENCE] * 9) == [OVER]
+    assert hear(listener, SPEECH, SILENCE) == []
+
+
+def test_reset_forgets_what_was_heard():
+    speech = Speech("Hey CGD, wie spät")
+    listener = NameListener(speech, "CGD", find=loud_parts)
+    hear(listener, SPEECH, SILENCE, SPEECH)
+    listener.reset()
+    assert hear(listener, SILENCE, SILENCE, SILENCE) == [] and len(speech.heard) == 1
+
+
+def test_endless_speech_is_not_kept():
+    speech = Speech(*["Und nun das Wetter."] * 6)
+    listener = NameListener(speech, "CGD", find=loud_parts)
+    assert hear(listener, *[SPEECH] * 70) == []
+    assert {length // SAMPLE_RATE for length, _ in speech.heard} == {30}
+
+    speech.texts = ["Hey CGD, und", "nun", "das Wetter"]
+    listener.reset()
+    assert hear(listener, *[SPEECH] * 95)[-1] == question("Und nun das Wetter")

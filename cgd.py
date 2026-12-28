@@ -10,7 +10,7 @@ from importlib.util import find_spec
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-NEEDED = ("fastapi", "trafilatura", "faster_whisper", "PySide6.QtWebEngineWidgets")
+NEEDED = ("fastapi", "trafilatura", "faster_whisper", "piper_tts", "PySide6.QtWebEngineWidgets")
 
 
 def load_package():

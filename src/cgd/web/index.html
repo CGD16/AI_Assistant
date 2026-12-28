@@ -9,6 +9,8 @@
 <link rel="stylesheet" href="/static/style.css">
 <script src="/static/vendor/marked.js" defer></script>
 <script src="/static/vendor/purify.js" defer></script>
+<script src="/static/speaker.js" defer></script>
+<script src="/static/listener.js" defer></script>
 <script src="/static/app.js" defer></script>
 </head>
 <body>
@@ -30,6 +32,8 @@
   <header>
     <button id="menu" type="button" aria-label="Gespräche anzeigen" aria-expanded="false">☰</button>
     <h1 id="title">Neues Gespräch</h1>
+    <label id="listening" title="Das Mikrofon bleibt offen. Auch Hallo, Hi, Okay, Moin, Servus, Guten Morgen oder nur der Name gehen. Der Ton wird nur auf diesem Computer ausgewertet und nicht gespeichert."><input id="listen" type="checkbox"> <span id="listen-text">Auf „Hey CGD“ hören</span></label>
+    <button id="quiet" type="button" title="Vorlesen beenden (Escape)" hidden>Stimme aus</button>
   </header>
   <div id="offline" role="status" hidden>Keine Verbindung zum Dienst. Neuer Versuch läuft …</div>
   <div id="scroll"><div id="messages"></div></div>
@@ -41,6 +45,7 @@
       <button id="speak" type="button" title="Sprechen statt tippen (F9)">Sprechen</button>
       <input id="files" type="file" multiple hidden>
       <label title="Deutlich langsamer, aber gründlicher"><input id="reason" type="checkbox"> Gründlich nachdenken</label>
+      <label title="Antworten sofort laut vorlesen"><input id="aloud" type="checkbox"> Vorlesen</label>
       <span id="error" role="alert"></span>
       <button id="stop" type="button" hidden>Abbrechen</button>
       <button id="send" type="submit">Senden</button>

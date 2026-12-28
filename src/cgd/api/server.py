@@ -1,6 +1,8 @@
 import asyncio
+import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from importlib.resources import files
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket
@@ -16,8 +18,12 @@ from cgd.api.gpu import read_gpu
 from cgd.config import Settings
 from cgd.domain.errors import RequestError, SpeechError, StorageError, ToolError
 from cgd.orchestrator.service import Orchestrator
+from cgd.speech.listening import NameListener
 from cgd.speech.recognition import MAX_SECONDS, SAMPLE_RATE, SpeechRecognizer
+from cgd.speech.synthesis import MAX_CHARACTERS, SpeechSynthesizer
 from cgd.tools.attachments import Attachments
+
+log = logging.getLogger(__name__)
 
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -26,6 +32,7 @@ CSP = (
 LOGIN_HINT = """<!doctype html><html lang="de"><meta charset="utf-8"><title>CGD</title>
 <h1>Nicht angemeldet</h1><p>Öffne die Seite bitte mit dem Befehl <code>uv run cgd web</code>.</p>"""
 MAX_WAITING_EVENTS = 2000
+MAX_PIECE_SECONDS = 2
 
 
 def create_app(
@@ -35,6 +42,7 @@ def create_app(
     gpu_share: Callable[[], Awaitable[float | None]],
     attachments: Attachments,
     speech: SpeechRecognizer,
+    voice: SpeechSynthesizer,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
@@ -123,6 +131,8 @@ def create_app(
             context_tokens=settings.context_tokens,
             model_gpu_share=share,
             gpu=gpu,
+            speak_answers=settings.speak_answers,
+            listen_for_name=settings.listen_for_name,
         )
 
     @app.post("/api/files", dependencies=protected)
@@ -153,6 +163,47 @@ def create_app(
             return {"text": await asyncio.to_thread(speech.transcribe, bytes(recording))}
         except SpeechError as e:
             raise HTTPException(409, str(e)) from e
+
+    @app.websocket("/api/listen")
+    async def listen(socket: WebSocket) -> None:
+        """Receives the microphone in pieces and reports when the assistant is called."""
+        if not auth.allows(socket):
+            await socket.close(1008)
+            return
+        await socket.accept()
+        listener = NameListener(speech, settings.assistant_name, settings.question_pause_s)
+        try:
+            while (message := await socket.receive())["type"] == "websocket.receive":
+                piece = message.get("bytes")
+                if piece is None:
+                    listener.reset()
+                elif len(piece) > SAMPLE_RATE * 2 * MAX_PIECE_SECONDS:
+                    await socket.close(1009)
+                    return
+                elif heard := await asyncio.to_thread(listener.hear, piece):
+                    await socket.send_json(asdict(heard))
+        except SpeechError as e:
+            log.warning("Listening ended: %s", e)
+            await socket.close(1011, "Das Zuhören wurde beendet: Die Spracherkennung ging nicht.")
+        except WebSocketDisconnect:
+            pass
+
+    @app.post("/api/speak", dependencies=protected)
+    async def speak(request: Request) -> Response:
+        """A part of an answer as a WAV file, or 204 if it contains nothing to read aloud."""
+        content = bytearray()
+        async for chunk in request.stream():
+            content += chunk
+            if len(content) > MAX_CHARACTERS * 4:
+                raise HTTPException(413, "Der Text ist zu lang.")
+        text = content.decode("utf-8", "replace")
+        if len(text) > MAX_CHARACTERS:
+            raise HTTPException(413, "Der Text ist zu lang.")
+        try:
+            sound = await asyncio.to_thread(voice.speak, text)
+        except SpeechError as e:
+            raise HTTPException(409, str(e)) from e
+        return Response(sound, media_type="audio/wav") if sound else Response(status_code=204)
 
     @app.websocket("/ws")
     async def websocket(socket: WebSocket) -> None:

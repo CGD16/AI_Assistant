@@ -68,6 +68,105 @@ function addAnswer(steps) {
   return { box, answer, note };
 }
 
+// Reading aloud
+
+let readButton = null; // of the answer that is read aloud on request
+const speaker = new Speaker(() => {
+  $("quiet").hidden = !speaker.isActive;
+  showListening();
+  if (speaker.isActive || !readButton) return;
+  readButton.textContent = "Vorlesen";
+  readButton = null;
+}, (message) => { $("error").textContent = message; });
+
+function offerReading(answer, text) {
+  if (!text.trim()) return;
+  const button = el("button", "read", "Vorlesen");
+  button.type = "button";
+  button.addEventListener("click", () => {
+    const isStop = readButton === button;
+    speaker.stop();
+    if (isStop || recording) return; // the microphone would hear the voice
+    $("error").textContent = "";
+    readButton = button;
+    button.textContent = "Stopp";
+    speaker.start();
+    speaker.add(text);
+    speaker.finish();
+  });
+  answer.after(button);
+}
+
+$("quiet").addEventListener("click", () => speaker.stop());
+$("aloud").addEventListener("change", () => {
+  if (!$("aloud").checked) speaker.stop();
+  else if (active && !speaker.isActive && !recording) {
+    speaker.start();
+    speaker.add(active.text);
+  }
+});
+
+// Calling the assistant by its name
+
+let isCalled = false; // the name was said, the question is not finished
+const listener = new NameListener(({ called, command, is_name_alone }) => {
+  isCalled = called && !command;
+  if (is_name_alone) signal();
+  if (command && !$("delete").open) ask(command);
+  showListening();
+}, (message) => {
+  isCalled = false;
+  showListening();
+  $("error").textContent = message;
+});
+
+function showListening() {
+  // The assistant must not hear its own voice, nor a recording that is meant for the input field.
+  const isBusy = active !== null || unsent !== null || speaker.isActive || recording !== null
+    || speechBusy;
+  if (isBusy) isCalled = false;
+  listener.pause(isBusy);
+  const isOn = listener.isActive;
+  $("listen").checked = isOn;
+  $("listening").classList.toggle("on", isOn && !isBusy);
+  $("listening").classList.toggle("called", isCalled);
+  $("listen-text").textContent = isCalled ? "Ich höre …" : !isOn ? `Auf „Hey ${assistantName}“ hören`
+    : isBusy ? "Hört gerade nicht zu" : `Hört auf „Hey ${assistantName}“`;
+}
+
+/** A short sound, because the user may not be looking at the screen. */
+function signal() {
+  const context = new AudioContext();
+  const tone = context.createOscillator();
+  const volume = context.createGain();
+  tone.frequency.setValueAtTime(660, 0);
+  tone.frequency.setValueAtTime(880, context.currentTime + 0.1);
+  volume.gain.setValueAtTime(0.12, context.currentTime);
+  volume.gain.linearRampToValueAtTime(0, context.currentTime + 0.22);
+  tone.connect(volume).connect(context.destination);
+  tone.onended = () => context.close();
+  tone.start();
+  tone.stop(context.currentTime + 0.23);
+}
+
+/** Sends a spoken question at once. What is in the input field stays there. */
+function ask(text) {
+  if ($("send").disabled) return false;
+  $("error").textContent = "";
+  unsent = { text, typed: null, files: [], spoken: true };
+  send({ type: "input.text", text, profile: $("reason").checked ? "reason" : "chat" });
+  updateControls();
+  return true;
+}
+
+$("listen").addEventListener("change", () => {
+  $("error").textContent = "";
+  isCalled = false;
+  if ($("listen").checked) listener.start();
+  else listener.stop();
+  showListening();
+});
+
 const STATES = {
   waiting: "Freigabe nötig", running: "läuft …", ok: "erledigt", error: "fehlgeschlagen",
   denied: "nicht ausgeführt", unknown: "unterbrochen",
@@ -146,10 +245,13 @@ function stepChanged(event) {
   if (active && event.task_id === active.id) {
     showStep(active.box, event.step);
     if (!known) {
+      if (!readButton) speaker.flush();
       active.text = "";
       active.answer.replaceChildren();
     }
-    active.note.textContent = event.step.state === "waiting" ? "" : "arbeitet …";
+    const waits = event.step.state === "waiting";
+    active.note.textContent = waits ? "" : "arbeitet …";
+    if (waits && !readButton) speaker.add("Dafür brauche ich deine Freigabe.\n");
   } else if (known) showStep(null, event.step);
   if (follow) scrollToEnd();
 }
@@ -174,6 +276,10 @@ function startTask(task) {
   if (task.thinking !== "no") showThinking(task.thinking);
   if (task.text) renderActive();
   if (unsent?.text === task.question) {
+    // Only here: a second window with the same conversation should not speak as well.
+    speaker.stop();
+    // Whoever asks by voice may not be looking at the screen.
+    if (($("aloud").checked || unsent.spoken) && !recording && !speechBusy) speaker.start();
     if ($("input").value.trim() === unsent.typed) setInput("");
     attached = attached.filter((entry) => !unsent.files.includes(entry));
     unsent = null;
@@ -206,6 +312,11 @@ function finishTask(event) {
   const follow = isAtEnd();
   showMarkdown(active.answer, active.text);
   setNote(active.note, event.state, event.notice);
+  offerReading(active.answer, active.text);
+  if (!readButton) {
+    if (event.state === "cancelled") speaker.stop();
+    else speaker.finish();
+  }
   active = null;
   if (event.stats) {
     const { first_text_s, tokens_per_second, context_tokens } = event.stats;
@@ -219,6 +330,7 @@ function finishTask(event) {
 }
 
 function showSnapshot(event) {
+  speaker.stop();
   sessionId = event.session_id;
   active = null;
   $("messages").replaceChildren();
@@ -227,6 +339,7 @@ function showSnapshot(event) {
     addQuestion(turn.question);
     const { answer, note } = addAnswer(turn.steps);
     showMarkdown(answer, turn.answer);
+    offerReading(answer, turn.answer);
     setNote(note, turn.state, null);
   }
   const wanted = sessionId === null ? "#neu" : `#${sessionId}`;
@@ -310,7 +423,11 @@ function receive(event) {
     case "session.snapshot": showSnapshot(event); break;
     case "task.started": startTask(event.task); break;
     case "task.thinking": if (mine) showThinking(event.thinking); break;
-    case "text.delta": if (mine) { active.text += event.text; renderActive(); } break;
+    case "text.delta": if (mine) {
+      active.text += event.text;
+      renderActive();
+      if (!readButton) speaker.add(event.text);
+    } break;
     case "task.step": stepChanged(event); break;
     case "task.finished": if (mine) finishTask(event); break;
     case "sessions.changed": refreshSessions(); break;
@@ -407,12 +524,17 @@ $("delete-yes").addEventListener("click", async () => {
 });
 $("delete-no").addEventListener("click", () => $("delete").close());
 
+let isFirstStatus = true;
 async function refreshStatus() {
   if (document.hidden) return;
   const status = await api("/api/status");
   if (!status) return;
   $("name").textContent = assistantName = status.assistant_name;
   showWaiting();
+  if (isFirstStatus) $("aloud").checked = status.speak_answers;
+  if (isFirstStatus && status.listen_for_name && !listener.isActive) listener.start();
+  isFirstStatus = false;
+  showListening();
   const share = status.model_gpu_share;
   const onGpu = share === null || share > 0.999;
   $("s-model").textContent = status.model +
@@ -431,6 +553,8 @@ setInterval(refreshStatus, 3000);
 function updateControls() {
   $("send").disabled = !isOpen() || active !== null || unsent !== null || uploading;
   $("stop").hidden = active === null;
+  $("send").hidden = active !== null;
+  showListening();
 }
 
 function setInput(text) {
@@ -576,11 +700,16 @@ $("input").addEventListener("keydown", (event) => {
   }
 });
 const stop = () => { if (active && isOpen()) send({ type: "task.cancel", task_id: active.id }); };
-$("stop").addEventListener("click", stop);
+$("stop").addEventListener("click", () => { speaker.stop(); stop(); });
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || $("delete").open) return;
   if (recording) return void stopRecording(false);
   if ($("sidebar").classList.contains("open")) openMenu(false);
+  else if (isCalled) {
+    listener.forget();
+    isCalled = false;
+    showListening();
+  } else if (speaker.isActive) speaker.stop();
   else stop();
 });
 $("new").addEventListener("click", () => { location.hash = "#neu"; openMenu(false); $("input").focus(); });
@@ -604,6 +733,7 @@ function showSpeak(label, title = "Sprechen statt tippen (F9)") {
   $("speak").title = title;
   $("speak").disabled = speechBusy;
   $("speak").classList.toggle("recording", recording !== null);
+  showListening();
 }
 
 async function speech(path, body) {
@@ -621,6 +751,7 @@ async function speech(path, body) {
 async function startRecording() {
   if (recording || speechBusy) return;
   $("error").textContent = "";
+  speaker.stop(); // the microphone would hear it
   speechBusy = true;
   showSpeak("Moment …");
   let stream = null;
@@ -632,8 +763,7 @@ async function startRecording() {
       stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
     } catch (error) {
       await ready; // a missing model is the more helpful message
-      throw new Error(error.name === "NotAllowedError"
-        ? "Der Zugriff auf das Mikrofon wurde nicht erlaubt." : "Kein Mikrofon gefunden.");
+      throw new Error(microphoneProblem(error));
     }
     const context = new AudioContext();
     await context.audioWorklet.addModule("/static/recorder.js");

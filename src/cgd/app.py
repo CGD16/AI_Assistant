@@ -28,6 +28,7 @@ from cgd.orchestrator.service import Orchestrator
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope, display
 from cgd.speech.recognition import SpeechRecognizer
+from cgd.speech.synthesis import SpeechSynthesizer
 from cgd.storage.store import SqliteStore
 from cgd.tools.attachments import Attachments
 from cgd.tools.desktop import DesktopTools
@@ -58,12 +59,20 @@ def speech_recognizer(settings: Settings) -> SpeechRecognizer:
     return SpeechRecognizer(folder, settings.speech_language)
 
 
+def speech_synthesizer(settings: Settings) -> SpeechSynthesizer:
+    return SpeechSynthesizer(settings.data_dir / "models" / "piper-voices")
+
+
 def install_speech(settings: Settings) -> None:
     speech = speech_recognizer(settings)
     if not speech.is_installed:
-        print("Das Sprachmodell wird geladen (1,6 GB) …", flush=True)
+        print("Das Modell für die Spracheingabe wird geladen (1,6 GB) …", flush=True)
         speech.install()
-    print("Das Sprachmodell ist installiert. Die Spracheingabe funktioniert ohne Internet.")
+    voice = speech_synthesizer(settings)
+    if not voice.is_installed:
+        print("Die Stimme zum Vorlesen wird geladen (114 MB) …", flush=True)
+        voice.install()
+    print("Spracheingabe und Vorlesen sind installiert und funktionieren ohne Internet.")
 
 
 def serve(
@@ -101,6 +110,7 @@ def serve(
             model.gpu_share,
             Attachments(scope),
             speech_recognizer(settings),
+            speech_synthesizer(settings),
         )
         server = uvicorn.Server(
             uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=3)
@@ -183,7 +193,7 @@ def main() -> None:
     commands.add_parser("app", help="App in einem eigenen Fenster")
     commands.add_parser("chat", help="Chat im Terminal (Standard)")
     commands.add_parser("web", help="Weboberfläche starten und im Browser öffnen")
-    commands.add_parser("get-speech", help="Sprachmodell für die Spracheingabe laden")
+    commands.add_parser("get-speech", help="Modelle für Spracheingabe und Vorlesen laden")
     background = commands.add_parser("serve", help="nur den Dienst starten")
     background.add_argument("--stop-with-parent", action="store_true", help=argparse.SUPPRESS)
     arguments = parser.parse_args()

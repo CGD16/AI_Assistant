@@ -771,10 +771,18 @@ flowchart LR
 | Echo cancellation | PipeWire `module-echo-cancel` (WebRTC) | **Essential for barge-in on loudspeakers**; otherwise the assistant interrupts itself. A headset avoids the problem |
 | Noise reduction | None beyond WebRTC at first | Aggressive denoising can reduce STT accuracy |
 | VAD | Silero VAD 6.3 | Small, runs on the CPU |
-| Wake word | Push-to-talk first, then LiveKit WakeWord 2.x | openWakeWord's last release dates from February 2024 **[S]** |
+| Wake word | Silero VAD and Whisper; LiveKit WakeWord 2.x remains an option | No ready-made model exists for "CGD"; see below |
 | STT | `faster-whisper`, `large-v3-turbo`, `int8_float16`, GPU | See 10.2 |
 | TTS | `Qwen3-TTS-0.6B-CustomVoice` on the GPU; Piper `de_DE-thorsten-high` on the CPU as fallback | First sound after 0.09–0.15 s, streaming, about 3.0 GB VRAM **[M]**. Piper needs 0.22–0.50 s per complete sentence on the CPU **[M]** |
 | Speaker identification | Future | A convenience filter; **never** an authentication factor, since voices can be cloned |
+
+**Implemented so far** (`cgd/speech/listening.py`, `web/listener.js`): the page keeps the microphone open and sends 0.3 s pieces over `/api/listen`. Silero VAD finds phrases on the CPU, and Whisper recognises each phrase after a pause of 0.8 s. A phrase counts as a call if it begins with the name, or with a greeting and words that sound like the name. The question ends after 2 s of silence (`question_pause_s`); what is said before that is appended.
+
+- **Why not a wake word model:** there is none for "CGD", and training one needs the external service described below. Whisper is already loaded, so this costs no additional VRAM. The price is that every phrase in the room is transcribed, up to three times, at about 0.1 s of GPU time each **[M]**, and forgotten.
+- **Accuracy [M], five artificial voices:** 105 of 120 calls with eight different greetings worked, from 15 of 15 for Hi, Na and Guten Morgen to 8 of 15 for Moin; Hey reached 14. The name without a greeting worked in 12 of 15, and with a pause of 2.5 s after the name in 11 of 15. Results vary by two or three between runs, because the voices do. Of 120 similar sentences, three triggered it, such as "Hallo Siggi, was gibt es?". Real voices, background noise and hours of television are untested.
+- **Three attempts:** Whisper first listens without a hint, which keeps "CDU" or "KGB" from becoming "CGD". If it does not find the name and no other abbreviation comes first, it gets the hint "Hi CGD, hey CGD, hallo CGD.", and then a second one. A hint with only "Hallo CGD." made it leave out the name after "Hey" and "Hi" in most cases.
+- **Safety:** anybody in the room, or a video, can call the assistant. A call has the same rights as typed text and no more: approvals need a click.
+- Listening pauses while the assistant works or speaks, because it would otherwise hear itself.
 
 **Wake word caveat.** The LiveKit trainer generates its speech samples through LiveKit's hosted inference service **[S]**. Only the phrase is involved, not your recordings, but it is an external account. Detection then runs locally. The published accuracy (89 % against 46 % for openWakeWord at 0.5 false alarms per hour) is the vendor's own benchmark for one English phrase **[S]**.
 
@@ -860,6 +868,12 @@ On detected speech during playback, lower the volume at once. Stop only after ab
 
 Kokoro does not list German, and Voxtral-TTS is limited to non-commercial use **[S]**.
 
+**Implemented so far** (`cgd/speech/synthesis.py`, `cgd/speech/reading.py`, `web/speaker.js`): Piper with `thorsten-high` on the CPU, although Qwen3-TTS sounds more natural. Beside the LLM and Whisper, Qwen3-TTS would leave only about 880 MiB of VRAM, and Piper is fast enough: 0.2–0.5 s per sentence, and first sound 0.8 s after the first text of an answer **[M]**, most of which is the time in which the first sentence is written. `SpeechSynthesizer` is the only place that knows the engine, so Qwen3-TTS can be added later.
+
+- The page divides the streamed Markdown into sentences and plays them in order through Web Audio, with at most three parts prepared ahead. This works in the app and the browser without a separate voice client.
+- Numbers, dates, units and abbreviations are rewritten before they are spoken. The rules come from a round trip in which Whisper listens to Piper: "28. Dezember" was split at the full stop, and 1234 was understood in only 10 of 20 attempts as digits, but in 20 of 20 as words **[M]**.
+- Only the window that sent the question speaks. A recording silences the voice, since there is no echo cancellation yet; interrupting by voice needs it.
+
 ## 11. Multimodal perception
 
 **Principle: perceive on demand.** Continuous screen or camera analysis would occupy the GPU and record private data without need.
@@ -913,7 +927,7 @@ Versions are the current PyPI releases on 2026-12-28 **[S]**. Commit the `uv.loc
 | STT | faster-whisper turbo | Transcription | 60–80 ms **[M]** | Quiet upstream project | Parakeet via `onnx-asr` | 1.3 GB VRAM | Medium | Phase 3 |
 | TTS | Qwen3-TTS 0.6B via `faster-qwen3-tts`; Piper 1.9 as fallback | Speech | First sound in 0.09–0.15 s **[M]**, German, Apache 2.0 | Community package, strict version pin | Piper alone | 3.0 GB VRAM | Medium | Phase 3 |
 | VAD | Silero | Speech detection | Small | – | WebRTC VAD | CPU | Low | Phase 3 |
-| Wake word | LiveKit WakeWord 2 | Activation | Maintained, Apache 2.0 | Hosted training step | openWakeWord | CPU | Medium | Phase 3 |
+| Wake word | Silero VAD and Whisper | Activation | No training, no additional VRAM | Transcribes every phrase in the room | LiveKit WakeWord 2 | GPU, briefly | Medium | Phase 3 |
 | Vectors | sqlite-vec 0.1.9 | Semantic search | Same file and transaction | Exact search only | Qdrant | CPU | Low | Phase 4 |
 | Embeddings | Qwen3-Embedding-0.6B, sentence-transformers | Vectors | Multilingual, open, 187 chunks/s **[M]** | Shares the GPU with TTS | BGE-M3 | 1.8 GB VRAM for bulk work, CPU for queries | Low | Phase 4 |
 | Documents | Docling | PDF, tables | Local, structured | Heavy dependencies; run in a separate environment | pypdf | CPU or GPU | Medium | Phase 4 |
@@ -921,7 +935,7 @@ Versions are the current PyPI releases on 2026-12-28 **[S]**. Commit the `uv.loc
 | Browser | Playwright | Interactive sites | Robust, own profile | Fragile per site | browser-use | 1 GB RAM | High | Phase 5 |
 | Smart home | Home Assistant | Devices | One integration instead of dozens | A separate system | MQTT directly | Any small host | Medium | Phase 8 |
 
-Piper's GPL-3.0 licence is irrelevant for private use. If you intend to distribute CGD under another licence, clarify this first, or keep the TTS engine as a separately installed process.
+Piper's GPL-3.0 licence is irrelevant for private use, and Piper is now a dependency of CGD. The recordings behind the voice `thorsten-high` are CC0, but the model was fine-tuned from the English voice `lessac` **[S]**, whose terms have not been checked. If you intend to distribute CGD under another licence, clarify this first, or keep the TTS engine as a separately installed process.
 
 ### 12.2 Considered and not selected
 
