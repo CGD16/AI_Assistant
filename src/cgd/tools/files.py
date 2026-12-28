@@ -374,6 +374,11 @@ class FileTools:
             case _:
                 raise ToolError("Diese Änderung lässt sich nicht rückgängig machen.")
 
+    def forget(self, data: str) -> None:
+        backup = json.loads(data).get("backup")
+        if backup and Path(backup).parent == self._backups:
+            Path(backup).unlink(missing_ok=True)
+
     def _changeable(self, text: str) -> Path:
         path = Path(text)
         if resolve(path) != path or self._scope.refusal(path, write=True):

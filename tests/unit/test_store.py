@@ -15,7 +15,7 @@ from alembic.migration import MigrationContext
 from sqlalchemy import create_engine
 
 from cgd.domain.errors import StorageError
-from cgd.domain.models import Origin, Profile, Summary, TaskState
+from cgd.domain.models import Origin, Profile, Step, Summary, TaskState, ToolCall
 from cgd.storage.schema import metadata
 from cgd.storage.store import SqliteStore
 
@@ -139,4 +139,22 @@ def test_files_read_before_the_upgrade_count_as_private(tmp_path: Path):
     changed = replace(turn.steps[2], origin=Origin.WEB, links=("https://a.example/ä",))
     store.save_step(changed)
     assert store.turns(1)[0].steps[2] == changed
+    store.close()
+
+
+def test_deleted_session_leaves_no_traces(tmp_path: Path):
+    store = SqliteStore(tmp_path)
+    for name in ("GEHEIMNIS", "BLEIBT"):
+        ref = store.begin_turn(None, f"{name} Frage", Profile.CHAT, datetime.now(UTC))
+        call = ToolCall("read_file", {"path": name})
+        store.add_step(ref, Step(0, 0, name, call, title=name, result=name * 3000))
+        store.finish_turn(ref, f"{name} Antwort", TaskState.COMPLETED)
+        store.save_summary(ref.session_id, Summary(ref.turn_id, f"{name} kurz"))
+    store.delete_session(1)
+    # While the service is still running, not only after it has been closed.
+    files = b"".join(p.read_bytes() for p in tmp_path.glob("cgd.db*"))
+    assert b"GEHEIMNIS" not in files and b"BLEIBT" in files
+    assert not store.turns(1) and store.summary(1) is None
+    assert [s.id for s in store.sessions(10)] == [2] and store.turns(2)[0].steps
+    assert store.begin_turn(None, "neu", Profile.CHAT, datetime.now(UTC)).session_id == 3
     store.close()

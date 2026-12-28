@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterable, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from importlib.resources import files
 
@@ -16,6 +16,7 @@ from cgd.api.gpu import read_gpu
 from cgd.config import Settings
 from cgd.domain.errors import RequestError, StorageError, ToolError
 from cgd.orchestrator.service import Orchestrator
+from cgd.tools.attachments import Attachments
 
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -25,15 +26,13 @@ LOGIN_HINT = """<!doctype html><html lang="de"><meta charset="utf-8"><title>CGD<
 <h1>Nicht angemeldet</h1><p>Öffne die Seite bitte mit dem Befehl <code>uv run cgd web</code>.</p>"""
 MAX_WAITING_EVENTS = 2000
 
-SaveFile = Callable[[str, AsyncIterable[bytes]], Awaitable[str]]
-
 
 def create_app(
     settings: Settings,
     orchestrator: Orchestrator,
     auth: Auth,
     gpu_share: Callable[[], Awaitable[float | None]],
-    save_file: SaveFile,
+    attachments: Attachments,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
@@ -94,6 +93,25 @@ def create_app(
             for s in orchestrator.sessions()
         ]
 
+    @app.get("/api/sessions/{session_id}/files", dependencies=protected)
+    async def session_files(session_id: int) -> list[str]:
+        try:
+            return attachments.named_in(orchestrator.questions(session_id))
+        except (RequestError, StorageError) as e:
+            raise HTTPException(409, str(e)) from e
+
+    @app.delete("/api/sessions/{session_id}", dependencies=protected)
+    async def delete_session(session_id: int, files: bool = False) -> dict[str, bool]:
+        """Only for the user: the assistant has no tool that leads here."""
+        try:
+            added = attachments.named_in(orchestrator.questions(session_id)) if files else []
+            orchestrator.delete(session_id)
+            for name in added:
+                attachments.delete(name)
+        except (RequestError, StorageError, ToolError) as e:
+            raise HTTPException(409, str(e)) from e
+        return {"deleted": True}
+
     @app.get("/api/status", dependencies=protected)
     async def status() -> p.Status:
         share, gpu = await asyncio.gather(gpu_share(), read_gpu())
@@ -108,7 +126,7 @@ def create_app(
     @app.post("/api/files", dependencies=protected)
     async def add_file(request: Request, name: str) -> dict[str, str]:
         try:
-            return {"path": await save_file(name, request.stream())}
+            return {"path": await attachments.save(name, request.stream())}
         except ToolError as e:
             raise HTTPException(400, str(e)) from e
 

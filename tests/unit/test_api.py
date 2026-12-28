@@ -47,7 +47,7 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         DesktopTools(scope),
     )
     orchestrator = Orchestrator(model, store, settings, "s", "s", tools, AssistantPolicy(scope))
-    app = create_app(settings, orchestrator, Auth(TOKEN, 8765), share, Attachments(scope).save)
+    app = create_app(settings, orchestrator, Auth(TOKEN, 8765), share, Attachments(scope))
     with TestClient(app, base_url=ORIGIN) as client:
         yield client
     store.close()
@@ -155,3 +155,27 @@ def test_websites_cannot_add_files(client: TestClient):
     for headers in ({}, evil):
         assert client.post("/api/files?name=a", content=b"x", headers=headers).status_code == 401
     assert not (Settings().write_dir / "anhaenge").exists()
+
+
+def test_deleting_a_session_keeps_or_removes_added_files(client: TestClient):
+    folder = Settings().write_dir / "anhaenge"
+
+    def ask(text: str) -> None:
+        with client.websocket_connect("/ws", headers={**HOST, **BEARER}) as socket:
+            socket.send_json({"type": "session.attach", "session_id": None})
+            socket.send_json({"type": "input.text", "text": text})
+            while socket.receive_json()["type"] != "task.finished":
+                pass
+
+    for name in ("a.txt", "b.txt", "fremd.txt"):
+        client.post("/api/files", params={"name": name}, content=b"x", headers=BEARER)
+    ask("Lies\n\n[Anhang: anhaenge/a.txt]\n[Anhang: anhaenge/weg.txt]\n[Anhang: anhaenge/../b.txt]")
+    ask("Lies\n\n[Anhang: anhaenge/b.txt]")
+    assert client.delete("/api/sessions/1").status_code == 401
+    assert client.get("/api/sessions/1/files", headers=BEARER).json() == ["anhaenge/a.txt"]
+    assert client.delete("/api/sessions/1?files=true", headers=BEARER).status_code == 200
+    assert {p.name for p in folder.iterdir()} == {"b.txt", "fremd.txt"}
+    assert client.delete("/api/sessions/2", headers=BEARER).status_code == 200
+    assert {p.name for p in folder.iterdir()} == {"b.txt", "fremd.txt"}
+    assert client.get("/api/sessions", headers=BEARER).json() == []
+    assert client.delete("/api/sessions/2", headers=BEARER).status_code == 409

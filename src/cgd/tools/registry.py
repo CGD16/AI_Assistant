@@ -89,6 +89,10 @@ class ToolRegistry:
         with _os_errors():
             return self._files.undo(data)
 
+    def forget(self, data: str) -> None:
+        with _os_errors():
+            self._files.forget(data)
+
     def _arguments(self, call: ToolCall) -> Arguments:
         kind = TOOLS.get(call.name)
         if kind is None:

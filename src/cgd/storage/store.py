@@ -1,5 +1,6 @@
 import fcntl
 import json
+import sqlite3
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
@@ -10,7 +11,17 @@ from typing import IO, Any
 from alembic import command
 from alembic.config import Config
 from alembic.util import CommandError
-from sqlalchemy import Connection, Engine, create_engine, event, func, insert, select, update
+from sqlalchemy import (
+    Connection,
+    Engine,
+    create_engine,
+    delete,
+    event,
+    func,
+    insert,
+    select,
+    update,
+)
 from sqlalchemy.exc import SQLAlchemyError
 
 from cgd.domain.errors import StorageError
@@ -224,6 +235,19 @@ class SqliteStore:
                 for i, t, at, n in db.execute(query)
             ]
 
+    def delete_session(self, session_id: int) -> None:
+        with self._transaction() as db:
+            db.execute(delete(sessions).where(sessions.c.id == session_id))
+        # The log still contains the text until it has been written back and emptied.
+        try:
+            connection = self._engine.raw_connection()
+            try:
+                connection.cursor().execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            finally:
+                connection.close()
+        except (SQLAlchemyError, sqlite3.Error) as e:
+            raise StorageError(f"Gelöscht, aber Reste bleiben bis zum nächsten Start: {e}") from e
+
     @contextmanager
     def _transaction(self) -> Generator[Connection]:
         try:
@@ -288,7 +312,12 @@ def _engine(path: Path) -> Engine:
     # handling and sending BEGIN ourselves makes migrations atomic as well.
     def on_connect(connection: Any, _record: Any) -> None:
         connection.isolation_level = None
-        for pragma in ("journal_mode=WAL", "synchronous=FULL", "foreign_keys=ON"):
+        for pragma in (
+            "journal_mode=WAL",
+            "synchronous=FULL",
+            "foreign_keys=ON",
+            "secure_delete=ON",  # overwrites deleted text instead of only marking it as free
+        ):
             connection.execute(f"PRAGMA {pragma}")
 
     def on_begin(connection: Connection) -> None:

@@ -14,6 +14,7 @@ HELP = """\
 /neu             neues Gespräch beginnen
 /gespräche       letzte Gespräche anzeigen
 /öffnen <Nr>     ein früheres Gespräch fortsetzen
+/löschen <Nr>    ein Gespräch endgültig löschen
 /rückgängig      letzte Änderung an Dateien zurücknehmen
 /web             diese Gespräche im Browser öffnen
 /hilfe           diese Hilfe
@@ -61,6 +62,8 @@ class Terminal:
                         self._list()
                     case "/öffnen":
                         self._open(rest)
+                    case "/löschen":
+                        self._delete(rest)
                     case "/rückgängig":
                         self._undo()
                     case "/web":
@@ -87,6 +90,24 @@ class Terminal:
                 self._resume(session)
                 return
         print("Dieses Gespräch gibt es nicht. /gespräche zeigt die Nummern.")
+
+    def _delete(self, number: str) -> None:
+        session = next((s for s in self._service.sessions() if str(s.id) == number), None)
+        if session is None:
+            print("Welches Gespräch? /gespräche zeigt die Nummern.")
+            return
+        print(f"„{shorten(session.title)}“ wird endgültig gelöscht.")
+        print("Dateiänderungen daraus lassen sich danach nicht mehr rückgängig machen.")
+        if not _yes("Löschen?"):
+            print("Nicht gelöscht.")
+            return
+        files = self._service.session_files(session.id)
+        if files:
+            print(f"Angehängte Kopien: {_printable(', '.join(files))}")
+        self._service.delete_session(session.id, files=bool(files) and _yes("Auch löschen?"))
+        if session.id == self._session_id:
+            self._session_id = None
+        print("Gelöscht.")
 
     def _resume(self, session: p.SessionView) -> None:
         self._session_id = session.id
@@ -172,6 +193,14 @@ class Terminal:
                         return
                     case _:
                         pass
+
+
+def _yes(question: str) -> bool:
+    try:
+        return input(f"{question} [j]a, [n]ein: ").strip().lower() in ("j", "ja")
+    except (KeyboardInterrupt, EOFError):
+        print()
+        return False
 
 
 def _ask_approval(step: p.StepView) -> p.DecideApproval | None:

@@ -354,18 +354,58 @@ async function refreshSessions() {
     link.title = s.title;
     link.append(el("time", "", new Date(s.last_active).toLocaleString("de-DE",
       { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })));
-    return link;
+    const remove = el("button", "", "×");
+    remove.type = "button";
+    remove.title = "Löschen";
+    remove.setAttribute("aria-label", `Gespräch löschen: ${s.title}`);
+    remove.addEventListener("click", (event) => {
+      event.stopPropagation();
+      askToDelete(s);
+    });
+    const row = el("div");
+    row.append(link, remove);
+    return row;
   }));
   markCurrent();
 }
 
 function markCurrent() {
-  for (const link of $("sessions").children) {
+  for (const link of $("sessions").querySelectorAll("a")) {
     if (link.hash === `#${sessionId}`) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
   $("title").textContent = sessions.find((s) => s.id === sessionId)?.title ?? "Neues Gespräch";
 }
+
+let deleting = null;
+async function askToDelete(session) {
+  deleting = session.id;
+  $("delete-title").textContent = session.title.slice(0, 200);
+  $("delete-error").textContent = "";
+  $("delete-files").hidden = true;
+  $("delete-files-too").checked = false;
+  $("delete-yes").disabled = false;
+  $("delete").showModal();
+  const files = await api(`/api/sessions/${session.id}/files`);
+  if (deleting !== session.id || !files?.length) return;
+  const names = files.map((path) => path.split("/").at(-1)).join(", ");
+  $("delete-files").querySelector("span").textContent =
+    `Auch die angehängten Kopien aus dem Arbeitsordner löschen: ${names}`;
+  $("delete-files").hidden = false;
+}
+$("delete-yes").addEventListener("click", async () => {
+  $("delete-yes").disabled = true;
+  let problem = "Keine Verbindung zum Dienst.";
+  try {
+    const response = await fetch(`/api/sessions/${deleting}?files=${$("delete-files-too").checked}`,
+      { method: "DELETE" });
+    problem = response.ok ? "" : (await response.json()).detail;
+  } catch { /* the message above fits */ }
+  $("delete-yes").disabled = false;
+  if (problem) $("delete-error").textContent = problem;
+  else $("delete").close();
+});
+$("delete-no").addEventListener("click", () => $("delete").close());
 
 async function refreshStatus() {
   if (document.hidden) return;
@@ -538,7 +578,7 @@ $("input").addEventListener("keydown", (event) => {
 const stop = () => { if (active && isOpen()) send({ type: "task.cancel", task_id: active.id }); };
 $("stop").addEventListener("click", stop);
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape") return;
+  if (event.key !== "Escape" || $("delete").open) return;
   if ($("sidebar").classList.contains("open")) openMenu(false);
   else stop();
 });

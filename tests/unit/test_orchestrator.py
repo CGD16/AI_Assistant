@@ -642,3 +642,39 @@ def test_images_that_do_not_fit_are_left_out_and_mentioned():
     output = ToolOutput("Seiten", images=(b"1", b"2", b"3"))
     text, images = fitting(output, IMAGE_TOKENS * 2 + 100)
     assert images == (b"1", b"2") and "letzten 1 Bilder" in text
+
+
+def test_deleting_removes_backups_and_shows_a_new_session(store: SqliteStore, workspace: Path):
+    (workspace / "a.txt").write_text("alt")
+    model = FakeModel([write("a.txt"), END], [TextDelta("Fertig."), END])
+    backups = Settings().data_dir / "undo"
+
+    async def scenario(o: Orchestrator) -> None:
+        client, other = start(o), Client()
+        step_id = await waiting_step(client)
+        with pytest.raises(RequestError, match="laufende Antwort"):
+            o.delete(1)
+        o.decide(client, step_id, "once")
+        await client.finished()
+        assert len(list(backups.iterdir())) == 1
+        o.attach(other, None)
+        o.delete(1)
+        assert client.last(p.Snapshot).session_id is None
+        assert isinstance(other.events[-1], p.SessionsChanged)
+        with pytest.raises(RequestError, match="gibt es nicht"):
+            o.delete(1)
+
+    run(store, model, scenario)
+    assert not list(backups.iterdir()) and (workspace / "a.txt").read_text() == "neu"
+
+
+def test_question_for_a_deleted_session_does_not_start_a_new_one(store: SqliteStore):
+    async def scenario(o: Orchestrator) -> None:
+        client = Client()
+        with pytest.raises(RequestError):
+            o.attach(client, 7)
+        with pytest.raises(RequestError, match="kein Gespräch"):
+            o.submit(client, "x", Profile.CHAT)
+
+    run(store, FakeModel(), scenario)
+    assert not store.sessions(10)

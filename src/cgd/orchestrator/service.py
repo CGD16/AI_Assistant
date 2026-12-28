@@ -152,7 +152,10 @@ class Orchestrator:
         """Start an answer in the session the client is attached to, or in a new one."""
         if self._closing:
             raise RequestError("Der Dienst wird gerade beendet.")
-        session_id = self._clients.get(client)
+        if client not in self._clients:
+            # Its session was not found. Starting a new one instead would surprise the user.
+            raise RequestError("Es ist kein Gespräch geöffnet.")
+        session_id = self._clients[client]
         if session_id in self._running:
             raise RequestError("In diesem Gespräch läuft bereits eine Antwort.")
         turns: Sequence[Turn] = ()
@@ -212,6 +215,32 @@ class Orchestrator:
         step = replace(step, undone=True)
         self._store.save_step(step)
         self._publish(session_id, p.StepChanged(task_id=ref.turn_id, step=_step_view(step)))
+
+    def questions(self, session_id: int) -> list[str]:
+        return [turn.question for turn in self._turns_of(session_id)]
+
+    def delete(self, session_id: int) -> None:
+        """Remove a session for good. Files that were created or changed stay as they are."""
+        turns = self._turns_of(session_id)
+        if session_id in self._running:
+            raise RequestError("Bitte brich zuerst die laufende Antwort ab.")
+        if job := self._summarising.pop(session_id, None):
+            job.cancel()
+        self._store.delete_session(session_id)
+        for client, attached in list(self._clients.items()):
+            if attached == session_id:
+                self.attach(client, None)
+        self._sessions_changed()
+        for step in (s for turn in turns for s in turn.steps if s.undo):
+            try:
+                self._toolbox.forget(step.undo)
+            except ToolError as e:
+                log.warning("A backup was not removed: %s", e)
+
+    def _turns_of(self, session_id: int) -> Sequence[Turn]:
+        if not (turns := self._store.turns(session_id)):
+            raise RequestError("Dieses Gespräch gibt es nicht.")
+        return turns
 
     # Answering
 

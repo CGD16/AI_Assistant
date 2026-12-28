@@ -47,5 +47,16 @@
   </form>
   <div id="drop" hidden>Dateien hier ablegen</div>
 </main>
+<dialog id="delete" aria-labelledby="delete-heading">
+  <h2 id="delete-heading">Gespräch löschen?</h2>
+  <p id="delete-title"></p>
+  <p>Das ist endgültig. Dateien, die CGD angelegt oder geändert hat, bleiben, lassen sich aber nicht mehr rückgängig machen.</p>
+  <label id="delete-files" hidden><input id="delete-files-too" type="checkbox"> <span></span></label>
+  <p id="delete-error" role="alert"></p>
+  <div class="step-actions">
+    <button id="delete-yes" type="button" class="danger">Löschen</button>
+    <button id="delete-no" type="button" autofocus>Behalten</button>
+  </div>
+</dialog>
 </body>
 </html>

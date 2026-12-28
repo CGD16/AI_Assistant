@@ -37,6 +37,12 @@ class Service:
         data = self._request("GET", "/api/sessions").json()
         return [p.SessionView.model_validate(s) for s in data]
 
+    def session_files(self, session_id: int) -> list[str]:
+        return self._request("GET", f"/api/sessions/{session_id}/files").json()
+
+    def delete_session(self, session_id: int, *, files: bool) -> None:
+        self._request("DELETE", f"/api/sessions/{session_id}?files={str(files).lower()}")
+
     def status(self) -> p.Status:
         return p.Status.model_validate(self._request("GET", "/api/status").json())
 
@@ -57,6 +63,8 @@ class Service:
     def _request(self, method: str, path: str) -> httpx.Response:
         try:
             response = self._http.request(method, path, headers=self._headers())
+            if response.status_code == 409:
+                raise ServiceError(response.json()["detail"])
             return response.raise_for_status()
         except httpx.HTTPError as e:
             raise ServiceError(f"Der CGD-Dienst antwortet nicht: {e}") from e

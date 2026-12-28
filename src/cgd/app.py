@@ -80,7 +80,7 @@ def serve(
             AssistantPolicy(scope),
         )
         auth = Auth(load_or_create_token(settings.data_dir / "token"), settings.port)
-        app = create_app(settings, orchestrator, auth, model.gpu_share, Attachments(scope).save)
+        app = create_app(settings, orchestrator, auth, model.gpu_share, Attachments(scope))
         server = uvicorn.Server(
             uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=3)
         )

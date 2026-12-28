@@ -1,7 +1,7 @@
 """Stores files that the user adds to a message, as copies in the working directory."""
 
 import re
-from collections.abc import AsyncIterable
+from collections.abc import AsyncIterable, Iterable
 from io import BufferedWriter
 from pathlib import Path
 
@@ -11,6 +11,7 @@ from cgd.policy.files import FileScope, resolve
 FOLDER = "anhaenge"
 MAX_BYTES = 500_000_000
 MAX_NAME_BYTES = 180
+MARK = re.compile(rf"\[Anhang: ({FOLDER}/[^\]/\n]+)\]")
 
 
 class Attachments:
@@ -44,6 +45,21 @@ class Attachments:
         except OSError as e:
             raise ToolError(f"{name} ließ sich nicht speichern: {e.strerror or e}") from e
         return f"{FOLDER}/{path.name}"
+
+    def named_in(self, messages: Iterable[str]) -> list[str]:
+        """The files that were added to these messages and still exist."""
+        names = dict.fromkeys(name for text in messages for name in MARK.findall(text))
+        return [name for name in names if self._path(name).is_file()]
+
+    def delete(self, name: str) -> None:
+        try:
+            self._path(name).unlink(missing_ok=True)
+        except OSError as e:
+            raise ToolError(f"{name} ließ sich nicht löschen: {e.strerror or e}") from e
+
+    def _path(self, name: str) -> Path:
+        # `MARK` permits no further slash, so this cannot lead out of the folder.
+        return self._scope.write_dir / FOLDER / Path(name).name
 
 
 def _clean(name: str) -> str:

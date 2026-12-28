@@ -57,6 +57,10 @@ class Toolbox(Protocol):
 
     def undo(self, data: str) -> str: ...
 
+    def forget(self, data: str) -> None:
+        """Remove what was kept for undoing a change. The change itself stays."""
+        ...
+
 
 class ConversationStore(Protocol):
     """Synchronous on purpose: writes are short, and must also succeed during cancellation."""
@@ -88,6 +92,10 @@ class ConversationStore(Protocol):
         ...
 
     def save_summary(self, session_id: int, summary: Summary) -> None: ...
+
+    def delete_session(self, session_id: int) -> None:
+        """Remove a session with everything that belongs to it, without leaving traces."""
+        ...
 
     def sessions(self, limit: int) -> Sequence[SessionInfo]:
         """The most recently used sessions first."""

@@ -492,7 +492,7 @@ Every change can be undone, as long as the file has not been changed since. The 
 
 ### Adding files to a message
 
-Files can be dragged into the window, pasted, or chosen with *Datei anhängen*, up to 10 per message and 500 MB each. When the message is sent, they are copied to `~/cgd-workspace/anhaenge`; the originals are not touched. CGD does not remove these copies. Credentials are refused here as well. Folders cannot be added, but the assistant can open those listed above by their path.
+Files can be dragged into the window, pasted, or chosen with *Datei anhängen*, up to 10 per message and 500 MB each. When the message is sent, they are copied to `~/cgd-workspace/anhaenge`; the originals are not touched. These copies stay until you delete them, for example together with the conversation. Credentials are refused here as well. Folders cannot be added, but the assistant can open those listed above by their path.
 
 ### Which files can be read
 
@@ -545,7 +545,11 @@ Addresses in the local network are never loaded. The assistant sees the text of 
 
 ### Stored data
 
-Conversations are stored unencrypted in `~/.local/share/cgd/cgd.db`. The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Conversations are stored unencrypted in `~/.local/share/cgd/cgd.db`.
+
+They are deleted with the × next to a conversation in the sidebar, or with `/löschen` in the terminal. This removes the text from the database file as well, together with the backups for undoing changes. Files the assistant created or changed stay as they are, and copies of added files are only deleted if you choose so. Only you can delete conversations; the assistant has no tool for it. Backups of the computer and snapshots of the file system are not covered.
+
+The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ---
 
@@ -561,10 +565,11 @@ Conversations are stored unencrypted in `~/.local/share/cgd/cgd.db`. The archite
 | Running programs in a sandbox, starting applications | Works |
 | App as a download | Open, for now started with `python cgd.py` |
 | Adding files to a message by dragging, pasting or choosing | Works |
+| Deleting conversations | Works |
 | Structured logging | Open, Phase 1 |
 | Voice, long-term memory, automation, perception | Planned, Phases 3 to 8 |
 
-Known limits: PDF files on the internet cannot be read yet, only downloaded ones, and conversations cannot be deleted in the interface.
+Known limits: PDF files on the internet cannot be read yet, only downloaded ones.
 
 ---
 
