@@ -38,7 +38,8 @@ class OllamaModel:
 
     async def stream(self, request: ChatRequest) -> AsyncGenerator[ModelEvent]:
         http_request = self._http.build_request("POST", "/api/chat", json=self._payload(request))
-        limit = self._settings.first_token_timeout_s
+        at_least = self._settings.tool_call_timeout_s if request.tools else 0
+        limit = max(self._settings.first_token_timeout_s, at_least)
         response: httpx.Response | None = None
         try:
             async with asyncio.timeout(limit):
@@ -52,7 +53,7 @@ class OllamaModel:
                     line = await anext(lines, None)
                 if line is None:
                     raise ModelError("Ollama hat die Antwort vorzeitig beendet.")
-                limit = self._settings.token_gap_timeout_s
+                limit = max(self._settings.token_gap_timeout_s, at_least)
                 if not line:
                     continue
                 chunk: dict[str, Any] = json.loads(line)

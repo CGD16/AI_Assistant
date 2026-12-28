@@ -16,29 +16,64 @@ from cgd.tools.arguments import Arguments
 
 GIO = "/usr/bin/gio"
 START_SECONDS = 10
-# Opening these could run them instead of showing them.
-PROGRAMS = frozenset(
+# Opened in an editor, because the default application might run them.
+SOURCE = frozenset(
     {
-        ".desktop", ".sh", ".bash", ".py", ".pl", ".rb", ".js", ".jar", ".exe", ".msi", ".bat",
-        ".run", ".bin", ".appimage", ".rpm", ".deb", ".flatpakref", ".flatpakrepo", ".flatpak",
-        ".html", ".htm", ".xhtml", ".svg", ".url", ".webloc",
+        ".py", ".sh", ".bash", ".pl", ".rb", ".js", ".mjs", ".ts", ".jsx", ".tsx", ".css", ".c",
+        ".h", ".cpp", ".hpp", ".cs", ".java", ".kt", ".go", ".rs", ".php", ".lua", ".r", ".sql",
+        ".swift", ".json", ".yaml", ".yml", ".toml", ".xml", ".ini", ".bat", ".ps1", ".ipynb",
     }
 )  # fmt: skip
+PAGES = frozenset({".html", ".htm", ".xhtml", ".svg"})  # may contain scripts
+# Neither can be shown in an editor, nor may they be started.
+PROGRAMS = frozenset(
+    {
+        ".desktop", ".jar", ".exe", ".msi", ".run", ".bin", ".appimage", ".rpm", ".deb",
+        ".flatpakref", ".flatpakrepo", ".flatpak", ".url", ".webloc",
+    }
+)  # fmt: skip
+# The first one that is installed is used for source code.
+EDITORS = (
+    "code", "codium", "com.vscodium.codium", "org.kde.kate", "org.gnome.TextEditor",
+    "org.gnome.gedit", "org.kde.kwrite", "org.xfce.mousepad",
+)  # fmt: skip
+# What people say instead of the name of an application, and its category.
+KINDS = {
+    "browser": "WebBrowser", "webbrowser": "WebBrowser", "internetbrowser": "WebBrowser",
+    "internet": "WebBrowser", "editor": "TextEditor", "code-editor": "TextEditor",
+    "dateimanager": "FileManager", "datei-explorer": "FileManager", "explorer": "FileManager",
+    "dateiexplorer": "FileManager", "file manager": "FileManager", "terminal": "TerminalEmulator",
+    "konsole": "TerminalEmulator",
+}  # fmt: skip
 
 
 class OpenApp(Arguments):
     """Start an installed desktop application by its name, for example Firefox.
 
-    This includes system applications such as settings, calculator, calendar or terminal.
+    This includes system applications such as settings, calculator, calendar or terminal. Also
+    accepts "Browser", "Editor" and "Dateimanager" for the usual application of that kind.
     """
 
     name: Annotated[str, Field(min_length=1, max_length=100)]
 
 
 class OpenFile(Arguments):
-    """Open a file or folder on the user's screen, in the default application or file manager."""
+    """Show a file or folder on the user's screen, in a suitable application.
+
+    Source code opens in the code editor, web pages in the browser, everything else in its
+    default application.
+    """
 
     path: Annotated[str, Field(min_length=1, max_length=4096)]
+    app: Annotated[
+        str, Field(max_length=100, description="Only if the user wants a certain application")
+    ] = ""
+
+
+class OpenUrl(Arguments):
+    """Show a web page to the user in their browser. To read a page yourself, use fetch_url."""
+
+    url: Annotated[str, Field(min_length=1, max_length=2000)]
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,36 +81,87 @@ class _App:
     file: Path
     name: str
     names: frozenset[str]
+    kinds: frozenset[str]
 
 
 class DesktopTools:
     def __init__(self, scope: FileScope):
         self._scope = scope
 
-    def prepare(self, call: ToolCall, arguments: OpenApp | OpenFile) -> Action:
+    def prepare(self, call: ToolCall, arguments: OpenApp | OpenFile | OpenUrl) -> Action:
+        if isinstance(arguments, OpenUrl):
+            url = arguments.url if "://" in arguments.url else f"https://{arguments.url}"
+            return Action(
+                call, Risk.REVERSIBLE, f"Im Browser öffnen: {url}", url=url, app=Path("open")
+            )
         if isinstance(arguments, OpenApp):
             app = _find(arguments.name)
             return Action(call, Risk.REVERSIBLE, f"Programm starten: {app.name}", app=app.file)
-        path = resolve(self._scope.write_dir / Path(arguments.path).expanduser())
-        # Says nothing about files that will be refused anyway.
-        if self._scope.refusal(path) is None:
-            if not path.exists():
-                raise ToolError(f"{display(path)} gibt es nicht.")
-            is_program = path.is_file() and os.access(path, os.X_OK)
-            if path.suffix.lower() in PROGRAMS or is_program:
-                raise ToolError(f"{display(path)} kann Code ausführen und wird nicht geöffnet.")
+        path = self._scope.locate(arguments.path)
         title = f"Öffnen: {display(path)}"
-        return Action(call, Risk.REVERSIBLE, title, reads=(path,), app=Path("open"))
+        # Says nothing about files that will be refused anyway.
+        if self._scope.refusal(path):
+            return Action(call, Risk.REVERSIBLE, title, reads=(path,), app=Path("open"))
+        if not path.exists():
+            raise ToolError(f"{display(path)} gibt es nicht.")
+        app = _application(path, arguments.app)
+        title += f" mit {app.name}" if app else ""
+        return Action(
+            call, Risk.REVERSIBLE, title, reads=(path,), app=app.file if app else Path("open"),
+            is_active=path.suffix.lower() in PAGES and not (app and "TextEditor" in app.kinds),
+        )  # fmt: skip
 
-    def execute(self, action: Action, arguments: OpenApp | OpenFile) -> str:
+    def execute(self, action: Action, arguments: OpenApp | OpenFile | OpenUrl) -> str:
+        if isinstance(arguments, OpenUrl):
+            _gio("open", action.url)
+            return f"{action.url} wurde im Browser geöffnet."
         if isinstance(arguments, OpenApp):
             _gio("launch", str(action.app))
             return f"{action.title.partition(': ')[2]} wurde gestartet."
         path = action.reads[0]
         if resolve(path) != path:
             raise ToolError(f"{display(path)} hat sich seit der Prüfung geändert.")
-        _gio("open", str(path))
-        return f"{display(path)} wurde im Standardprogramm geöffnet."
+        if action.app == Path("open"):
+            _gio("open", str(path))
+            return f"{display(path)} wurde im Standardprogramm geöffnet."
+        _gio("launch", str(action.app), str(path))
+        return f"{display(path)} wurde mit {action.title.rpartition(' mit ')[2]} geöffnet."
+
+
+def _application(path: Path, wanted: str) -> _App | None:
+    """The application to open a file with; None for the default one of the desktop."""
+    suffix = path.suffix.lower()
+    is_program = path.is_file() and os.access(path, os.X_OK) and suffix not in SOURCE | PAGES
+    if suffix in PROGRAMS or is_program:
+        raise ToolError(f"{display(path)} kann Code ausführen und wird nicht geöffnet.")
+    app = _find(wanted) if wanted else None
+    if path.is_dir() or suffix not in SOURCE | PAGES:
+        return app
+    allowed = {"TextEditor", "WebBrowser"} if suffix in PAGES else {"TextEditor"}
+    if app and not app.kinds & allowed:
+        raise ToolError(f"{app.name} könnte {display(path)} ausführen statt anzeigen.")
+    return app or _usual("WebBrowser" if suffix in PAGES else "TextEditor")
+
+
+def _usual(kind: str) -> _App:
+    if kind == "WebBrowser":
+        default = _default_browser()
+        # The user's own choice counts, even if it does not appear in the menu.
+        if app := next((a for a in _installed(default) if a.file.stem == default), None):
+            return app
+    apps = [a for a in _installed() if kind in a.kinds]
+    if not apps:
+        raise ToolError("Dafür ist kein passendes Programm installiert.")
+    return next((a for name in EDITORS for a in apps if a.file.stem == name), apps[0])
+
+
+def _default_browser() -> str:
+    command = ["xdg-settings", "get", "default-web-browser"]
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return done.stdout.strip().removesuffix(".desktop")
 
 
 def _gio(*arguments: str) -> None:
@@ -101,6 +187,8 @@ def _gio(*arguments: str) -> None:
 def _find(wanted: str) -> _App:
     apps = list(_installed())
     text = wanted.strip().casefold()
+    if text in KINDS and any(KINDS[text] in a.kinds for a in apps):
+        return _usual(KINDS[text])
     hits = [a for a in apps if text in a.names] or [
         a for a in apps if any(text in name for name in a.names)
     ]
@@ -112,7 +200,8 @@ def _find(wanted: str) -> _App:
     raise ToolError(f"„{wanted}“ ist nicht installiert. Installiert sind: {names}")
 
 
-def _installed() -> Iterator[_App]:
+def _installed(hidden: str = "") -> Iterator[_App]:
+    """Everything in the menu, and also the application with the file name `hidden`."""
     home = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share"
     system = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
     seen: set[str] = set()
@@ -126,13 +215,15 @@ def _installed() -> Iterator[_App]:
             entry = _entry(file)
             if entry.get("Type") != "Application" or "Exec" not in entry:
                 continue
-            if "true" in (entry.get("NoDisplay"), entry.get("Hidden"), entry.get("Terminal")):
+            is_hidden = entry.get("NoDisplay") == "true" and file.stem != hidden
+            if is_hidden or "true" in (entry.get("Hidden"), entry.get("Terminal")):
                 continue
             keys = ("Name[de]", "Name", "GenericName[de]", "GenericName")
             names = [entry[k] for k in keys if entry.get(k)]
             if names:
                 own = {n.casefold() for n in names} | {file.stem.rpartition(".")[2].casefold()}
-                yield _App(file, names[0], frozenset(own))
+                kinds = frozenset(entry.get("Categories", "").split(";"))
+                yield _App(file, names[0], frozenset(own), kinds)
 
 
 def _entry(file: Path) -> dict[str, str]:

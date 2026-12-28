@@ -26,6 +26,7 @@ from cgd.tools.files import FileTools
 from cgd.tools.memory import MemoryTools
 from cgd.tools.registry import ToolRegistry
 from cgd.tools.sandbox import Sandbox
+from cgd.tools.system import SystemTools
 from cgd.tools.web import WebTools
 
 TOKEN = "geheim"
@@ -64,6 +65,7 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         Sandbox(scope, settings.data_dir / "runs"),
         DesktopTools(scope),
         memory := MemoryTools(store),
+        SystemTools(scope),
     )
     orchestrator = Orchestrator(
         model, store, settings, "s", "s", tools, AssistantPolicy(scope), store

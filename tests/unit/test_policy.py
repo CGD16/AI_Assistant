@@ -9,7 +9,8 @@ from cgd.policy.web import canonical, refusal, urls_in
 
 CALL = ToolCall("x", {})
 DOCS, WORK, DATA = Path("/h/Documents"), Path("/h/work"), Path("/h/Documents/cgd-data")
-POLICY = AssistantPolicy(FileScope([DOCS], WORK, DATA))
+NOTES = DOCS / "notizen"
+POLICY = AssistantPolicy(FileScope([DOCS], WORK, DATA, [NOTES, Path("/h/fremd")]))
 
 
 def outcome(risk: Risk, reads: tuple[Path, ...] = (), writes: tuple[Path, ...] = ()) -> str:
@@ -21,7 +22,10 @@ def outcome(risk: Risk, reads: tuple[Path, ...] = (), writes: tuple[Path, ...] =
     [
         (DOCS / "a.txt", "allow", "deny"),
         (DOCS, "allow", "deny"),
-        (WORK / "a.txt", "allow", "ask"),
+        (WORK / "a.txt", "allow", "allow"),
+        (NOTES / "a.txt", "allow", "allow"),
+        (NOTES, "allow", "deny"),
+        (NOTES / ".git" / "config", "deny", "deny"),
         (WORK, "allow", "deny"),
         (DATA / "cgd.db", "deny", "deny"),
         (Path("/h/Documents-geheim/a.txt"), "deny", "deny"),
@@ -37,8 +41,11 @@ def test_places(path: Path, read: str, write: str):
 
 
 @pytest.mark.parametrize("risk", [r for r in Risk if r > Risk.REVERSIBLE])
-def test_higher_risks_are_refused_even_in_the_working_directory(risk: Risk):
-    assert outcome(risk, writes=(WORK / "a",)) == "deny"
+def test_higher_risks_never_run_at_once_in_the_working_directory(risk: Risk):
+    # Deleting always asks, everything above is not possible.
+    expected = "ask" if risk is Risk.DESTRUCTIVE else "deny"
+    assert outcome(risk, writes=(WORK / "a",)) == expected
+    assert outcome(risk, writes=(DOCS / "a",)) == "deny"
 
 
 def test_a_change_cannot_pass_as_reading_and_every_path_counts():
@@ -96,11 +103,76 @@ def test_only_known_addresses_load_without_asking(seen: Exposure):
 
 
 def test_changes_after_web_content_are_approved_one_by_one():
-    change = Action(CALL, Risk.REVERSIBLE, "", writes=(WORK / "a",))
-    assert POLICY.decide(change, PRIVATE) == Decision("ask")
-    decision = POLICY.decide(change, WEB)
+    def change(
+        name: str, exposure: Exposure, creates: bool = False, replaces: bool = False
+    ) -> Decision:
+        action = Action(
+            CALL, Risk.REVERSIBLE, "", writes=(WORK / name,), creates=creates, replaces=replaces
+        )
+        return POLICY.decide(action, exposure)
+
+    assert change("a.py", PRIVATE, creates=True).outcome == "allow"
+    assert change("a.md", PRIVATE, replaces=True) == Decision("ask")
+    assert change("a.md", WEB, creates=True).outcome == "allow"  # saving what was found
+    for decision in (
+        change("a.py", WEB, creates=True),
+        change("a.md", WEB, replaces=True),
+        change("a.md", WEB),  # moving
+    ):
+        assert (decision.outcome, decision.grantable) == ("ask", False)
+        assert "Internet" in decision.reason
+
+
+def test_commands_always_ask_and_hide_nothing():
+    command = Action(CALL, Risk.DESTRUCTIVE, "", command="ls")
+    decision = POLICY.decide(command, Exposure())
     assert (decision.outcome, decision.grantable) == ("ask", False)
-    assert "Internet" in decision.reason
+    for risk in (Risk.READ, Risk.REVERSIBLE):
+        assert POLICY.decide(Action(CALL, risk, "", command="ls"), Exposure()).outcome == "deny"
+    for hidden in (
+        Action(CALL, Risk.READ, "", inspects=True, command="ls"),
+        Action(CALL, Risk.DESTRUCTIVE, "", writes=(WORK / "a",), command="ls"),
+        Action(CALL, Risk.READ, "", inspects=True, query="x"),
+        Action(CALL, Risk.REVERSIBLE, "", inspects=True),
+    ):
+        assert POLICY.decide(hidden, Exposure()).outcome == "deny"
+    assert POLICY.decide(Action(CALL, Risk.READ, "", inspects=True), WEB).outcome == "allow"
+
+
+def test_folders_that_are_permitted_cannot_be_removed_from_above():
+    scope = FileScope([Path("/h/a")], Path("/h/a/b/work"), Path("/h/a/c/data"), [Path("/h/a")])
+    for path in ("/h/a", "/h/a/b", "/h/a/b/work", "/h/a/c"):
+        assert scope.refusal(Path(path), write=True)
+    assert scope.refusal(Path("/h/a/d"), write=True) is None
+
+
+def test_folders_may_be_named_without_their_place(tmp_path: Path):
+    docs, work = tmp_path / "Documents", tmp_path / "arbeit"
+    docs.mkdir()
+    work.mkdir()
+    scope = FileScope([docs], work, tmp_path / "data")
+    assert scope.locate("Dokumente/a.md") == scope.locate("documents/a.md") == docs / "a.md"
+    assert scope.locate("arbeit/a.md") == scope.locate("a.md") == work / "a.md"
+    assert scope.locate("neu/a.md") == work / "neu/a.md"
+    assert scope.locate("../x") == tmp_path / "x"
+    (work / "Dokumente").mkdir()
+    assert scope.locate("Dokumente/a.md") == work / "Dokumente/a.md"
+
+
+@pytest.mark.parametrize(
+    ("question", "url", "expected"),
+    [
+        ("Öffne YouTube", "https://www.youtube.com", "allow"),
+        ("Mach heise.de auf", "https://heise.de/", "allow"),
+        ("Öffne YouTube", "https://www.youtube.com/watch?v=geheim", "ask"),
+        ("Öffne YouTube", "https://geheim.youtube.com/", "ask"),
+        ("Öffne YouTube", "https://andere.example/", "ask"),
+        ("Öffne YouTube", "http://192.168.1.1/", "deny"),
+    ],
+)
+def test_opening_web_pages(question: str, url: str, expected: str):
+    page = Action(CALL, Risk.REVERSIBLE, "", url=url, app=Path("open"))
+    assert POLICY.decide(page, Exposure(questions=(question,))).outcome == expected
 
 
 def test_an_action_is_either_local_or_on_the_web():
@@ -139,14 +211,17 @@ def test_addresses_in_questions():
     assert list(urls_in("Schreib an anna@firma.de")) == []
 
 
-def test_applications_need_approval_and_only_get_readable_files():
-    def start(*reads: Path, exposure: Exposure = Exposure()) -> Decision:  # noqa: B008
+def test_applications_start_at_once_and_only_get_readable_files():
+    def start(*reads: Path, exposure: Exposure = Exposure(), page: bool = False) -> Decision:  # noqa: B008
         return POLICY.decide(
-            Action(CALL, Risk.REVERSIBLE, "", reads=reads, app=Path("x")), exposure
+            Action(CALL, Risk.REVERSIBLE, "", reads=reads, app=Path("x"), is_active=page), exposure
         )
 
-    assert start() == start(DOCS / "a.pdf") == Decision("ask")
-    assert not start(exposure=WEB).grantable
+    assert start() == start(DOCS / "a.pdf") == start(exposure=WEB) == Decision("allow")
+    # Its scripts could send away what was read before.
+    assert start(DOCS / "a.html", page=True).outcome == "allow"
+    assert start(DOCS / "a.html", page=True, exposure=WEB).outcome == "ask"
+    assert start(DOCS / "a.html", page=True, exposure=PRIVATE).outcome == "ask"
     assert start(Path("/etc/passwd")).outcome == start(DOCS / ".env").outcome == "deny"
     # An application must never hide behind a call that is allowed without asking.
     for action in (

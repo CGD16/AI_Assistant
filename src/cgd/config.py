@@ -23,7 +23,8 @@ class ProfileSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     temperature: float = 0.7
-    max_output_tokens: int = Field(default=4000, gt=0)
+    # Enough for a file of about 700 lines, which has to be written in one piece.
+    max_output_tokens: int = Field(default=8000, gt=0)
     max_thinking_tokens: int = Field(default=0, ge=0, description="0 turns thinking off")
 
 
@@ -43,6 +44,10 @@ def _default_read_dirs() -> list[Path]:
     return [home / "Documents", home / "Downloads", home / "Desktop" / "Projekte"]
 
 
+def _default_write_dirs() -> list[Path]:
+    return [Path.home() / "Documents", Path.home() / "Downloads"]
+
+
 class Settings(BaseSettings):
     """Precedence: CGD_* environment variables, user TOML file, these defaults."""
 
@@ -52,8 +57,10 @@ class Settings(BaseSettings):
 
     assistant_name: str = "CGD"
     data_dir: Path = Field(default_factory=_default_data_dir)
-    # The assistant may read both, but change files only in `write_dir`.
     read_dirs: list[Path] = Field(default_factory=_default_read_dirs)
+    # Where files may be created and changed, as far as they are inside `read_dirs`.
+    write_dirs: list[Path] = Field(default_factory=_default_write_dirs)
+    # The working directory, which may always be read and changed.
     write_dir: Path = Field(default_factory=lambda: Path.home() / "cgd-workspace")
     approval_timeout_s: float = Field(default=1800, gt=0)
     searxng_url: str = "http://127.0.0.1:8888"
@@ -74,6 +81,8 @@ class Settings(BaseSettings):
     connect_timeout_s: float = 5
     first_token_timeout_s: float = 60
     token_gap_timeout_s: float = 30
+    # Ollama sends a tool call only when it is complete, and a long file takes minutes to write.
+    tool_call_timeout_s: float = 400
     profiles: dict[Profile, ProfileSettings] = Field(default_factory=_default_profiles)
 
     def profile(self, profile: Profile) -> ProfileSettings:

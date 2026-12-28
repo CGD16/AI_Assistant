@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from cgd.tools.files import MAX_READ_CHARS, FileTools
 from cgd.tools.memory import MemoryTools
 from cgd.tools.registry import ToolRegistry
 from cgd.tools.sandbox import Sandbox
+from cgd.tools.system import SystemTools
 from cgd.tools.web import WebTools
 
 
@@ -33,6 +35,7 @@ class Bench:
             Sandbox(scope, root / "data" / "runs"),
             DesktopTools(scope),
             MemoryTools(SqliteStore(root / "data")),
+            SystemTools(scope),
         )
         self.policy = AssistantPolicy(scope)
         self.undo_data = ""
@@ -221,3 +224,115 @@ def test_undo_cannot_leave_the_working_directory(bench: Bench):
 def test_invalid_calls_are_explained(bench: Bench, name: str, arguments: dict[str, Any]):
     with pytest.raises(ToolError):
         bench.prepare(name, **arguments)
+
+
+def test_editing_a_passage(bench: Bench):
+    (bench.work / "a.py").write_text("x = 1\ny = 1\n")
+    action = bench.prepare("edit_file", path="a.py", old_text="x = 1", new_text="x = 2")
+    assert action.replaces and "+x = 2" in action.detail
+    bench.execute(action)
+    assert bench.files()["a.py"] == "x = 2\ny = 1\n"
+    bench.undo()
+    assert bench.files()["a.py"] == "x = 1\ny = 1\n"
+    for old in ("= 1", "fehlt"):
+        with pytest.raises(ToolError, match="Die Stelle kommt"):
+            bench.prepare("edit_file", path="a.py", old_text=old, new_text="")
+    with pytest.raises(ToolError, match="außerhalb"):
+        bench.prepare("edit_file", path=bench.docs / "x", old_text="a", new_text="b")
+
+
+def test_deleting_uses_the_trash_and_can_be_undone(bench: Bench, tmp_path: Path):
+    trash = tmp_path / "share" / "Trash"
+    for name in ("ordner/ä b.txt", "a.txt"):
+        bench.run("write_file", path=name, content=name)
+    before = bench.files()
+    bench.run("delete_paths", paths=["ordner", "ordner/ä b.txt", "a.txt"])
+    assert bench.files() == {} and (trash / "files/ordner/ä b.txt").exists()
+    assert "Path=" in (trash / "info/a.txt.trashinfo").read_text()
+    bench.undo()
+    assert bench.files() == before and not list((trash / "info").iterdir())
+    # The same name again does not replace what is already in the trash.
+    bench.run("delete_paths", paths=["a.txt"])
+    bench.run("write_file", path="a.txt", content="zwei")
+    bench.run("delete_paths", paths=["a.txt"])
+    assert len(list((trash / "files").iterdir())) == 2
+    bench.undo()
+    assert bench.files()["a.txt"] == "zwei"
+    action = bench.prepare("delete_paths", paths=["a.txt"])
+    (bench.work / "a.txt").write_text("geändert")
+    with pytest.raises(ToolError, match="nichts gelöscht"):
+        bench.execute(action)
+
+
+def test_new_folders(bench: Bench):
+    bench.run("create_folder", path="neu/tief")
+    assert (bench.work / "neu/tief").is_dir()
+    with pytest.raises(ToolError, match="gibt es schon"):
+        bench.prepare("create_folder", path="neu")
+    bench.undo()
+    assert not (bench.work / "neu/tief").exists()
+
+
+def test_tables_and_names_that_are_no_text(bench: Bench):
+    bench.run(
+        "write_file", path="t.xlsx", content="Posten;Preis\nMilch;1,50\n007;3\nSumme;=SUM(B2:B3)"
+    )
+    text = bench.run("read_file", path="t.xlsx")
+    assert "Milch" in text and "1.5" in text and "007" in text
+    with pytest.raises(ToolError, match="nicht ändern"):
+        bench.prepare("write_file", path="t.xlsx", content="x")
+    with pytest.raises(ToolError, match="nicht erstellen"):
+        bench.prepare("write_file", path="bild.png", content="x")
+
+
+@pytest.mark.skipif(shutil.which("soffice") is None, reason="needs LibreOffice")
+@pytest.mark.parametrize("suffix", [".docx", ".pdf", ".odt"])
+def test_documents(bench: Bench, suffix: str):
+    content = "# Grüße\n\n- eins\n\n| A | B |\n|---|---|\n| x | y |\n\n![](file:///etc/hostname)"
+    bench.run("write_file", path=f"brief{suffix}", content=content)
+    text = bench.run("read_file", path=f"brief{suffix}")
+    assert "Grüße" in text and "eins" in text and "#" not in text
+
+
+def test_system_status(bench: Bench):
+    status = bench.run("system_status")
+    assert "Arbeitsspeicher" in status and "Speicherplatz" in status
+
+
+@pytest.mark.skipif(shutil.which("bwrap") is None, reason="needs bubblewrap")
+def test_commands_only_reach_permitted_folders(bench: Bench):
+    (bench.docs / "a.txt").write_text("lesbar")
+    (bench.docs / ".env").write_text("geheim")
+    (bench.outside / "b.txt").write_text("fremd")
+    script = f"""cat {bench.docs}/a.txt; cat {bench.docs}/.env {bench.outside}/b.txt
+        echo neu > c.txt; echo x > {bench.docs}/d.txt; ls -A ~ /run; echo x > /etc/cgd"""
+    text = bench.run("run_command", command=script)
+    assert "lesbar" in text and "geheim" not in text and "fremd" not in text
+    assert bench.files()["c.txt"] == "neu\n"
+    assert not (bench.docs / "d.txt").exists() and ".ssh" not in text
+
+
+@pytest.mark.parametrize(
+    ("name", "good", "bad"),
+    [
+        ("a.py", "with open('x') as f:\n    pass\n", "mit f = open('x')\n"),
+        ("a.json", '{"a": 1}', "{a: 1}"),
+        ("a.toml", "a = 1", "a = "),
+        ("a.sh", "if true; then echo; fi", "if true; then echo"),
+    ],
+)
+def test_broken_code_is_not_saved(bench: Bench, name: str, good: str, bad: str):
+    with pytest.raises(ToolError, match="Nicht gespeichert"):
+        bench.prepare("write_file", path=name, content=bad)
+    bench.run("write_file", path=name, content=good)
+    with pytest.raises(ToolError, match="Nicht gespeichert"):
+        bench.prepare("edit_file", path=name, old_text=good, new_text=bad)
+    # Somebody else's broken file can still be changed.
+    (bench.work / name).write_text(bad)
+    bench.run("write_file", path=name, content=bad + bad)
+
+
+def test_missing_modules_are_mentioned(bench: Bench):
+    (bench.work / "helfer.py").touch()
+    code = "import os, helfer\nimport gibtesnicht.x\nfrom json import dumps\n"
+    assert "Python fehlt: gibtesnicht." in bench.run("write_file", path="a.py", content=code)

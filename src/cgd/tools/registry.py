@@ -8,9 +8,12 @@ from pydantic import ValidationError
 from cgd.domain.errors import ToolError
 from cgd.domain.models import Action, ToolCall, ToolOutput, ToolSchema
 from cgd.tools.arguments import Arguments
-from cgd.tools.desktop import DesktopTools, OpenApp, OpenFile
+from cgd.tools.desktop import DesktopTools, OpenApp, OpenFile, OpenUrl
 from cgd.tools.files import (
     CopyFile,
+    CreateFolder,
+    DeletePaths,
+    EditFile,
     FileTools,
     ListDirectory,
     MovePath,
@@ -20,6 +23,7 @@ from cgd.tools.files import (
 )
 from cgd.tools.memory import UNDO, Forget, MemoryTools, Remember
 from cgd.tools.sandbox import RunCode, Sandbox
+from cgd.tools.system import RunCommand, SystemStatus, SystemTools
 from cgd.tools.web import FetchUrl, WebSearch, WebTools
 
 TOOLS: Mapping[str, type[Arguments]] = {
@@ -29,13 +33,19 @@ TOOLS: Mapping[str, type[Arguments]] = {
         ReadFile,
         SearchFiles,
         WriteFile,
+        EditFile,
+        CreateFolder,
         CopyFile,
         MovePath,
+        DeletePaths,
         WebSearch,
         FetchUrl,
         RunCode,
+        RunCommand,
+        SystemStatus,
         OpenApp,
         OpenFile,
+        OpenUrl,
         Remember,
         Forget,
     )
@@ -52,12 +62,14 @@ class ToolRegistry:
         sandbox: Sandbox,
         desktop: DesktopTools,
         memory: MemoryTools,
+        system: SystemTools,
     ):
         self._files = files
         self._web = web
         self._sandbox = sandbox
         self._desktop = desktop
         self._memory = memory
+        self._system = system
         # The order is fixed: the tool list is part of the cached beginning of every prompt.
         self._schemas = tuple(
             ToolSchema(name, cleandoc(kind.__doc__ or ""), _parameters(kind))
@@ -78,7 +90,9 @@ class ToolRegistry:
             match arguments:
                 case RunCode():
                     return self._sandbox.prepare(call, arguments)
-                case OpenApp() | OpenFile():
+                case RunCommand() | SystemStatus():
+                    return self._system.prepare(call, arguments)
+                case OpenApp() | OpenFile() | OpenUrl():
                     return self._desktop.prepare(call, arguments)
                 case _:
                     return self._files.prepare(call, arguments)
@@ -95,7 +109,9 @@ class ToolRegistry:
             match arguments:
                 case RunCode():
                     return self._sandbox.execute(action, arguments, save_undo, cancelled)
-                case OpenApp() | OpenFile():
+                case RunCommand() | SystemStatus():
+                    return self._system.execute(action, cancelled)
+                case OpenApp() | OpenFile() | OpenUrl():
                     return ToolOutput(self._desktop.execute(action, arguments))
                 case _:
                     return self._files.execute(action, arguments, save_undo)
@@ -137,7 +153,7 @@ def _parameters(kind: type[Arguments]) -> dict[str, Any]:
     schema = kind.model_json_schema()
     properties = {
         name: {k: v for k, v in value.items() if k != "title"}
-        for name, value in schema["properties"].items()
+        for name, value in schema.get("properties", {}).items()
     }
     return {
         "type": "object",

@@ -7,7 +7,8 @@ REQUEST = re.compile(
     \bmerk(e|t|en|st)?\b | \bgemerkt\b | \bbehalt(e|en)?\b | \bgedächtnis\b
     | \bpräge?\ dir\b | \b(notiere?|speichere?)\ (es\ |das\ )?dir\b
     | \bvergiss\ (das\ |es\ |bitte\ )*(nicht|nie)
-    | \bremember\b | \bkeep\ in\ mind\b | \b(don't|do\ not|never)\ forget\b | \bmemor(y|i[sz]e)\b
+    | \bremember\b | \bkeep\ in\ mind\b | \b(don't|do\ not|never)\ forget\b
+    | \b(to|in|from)\ (your\ |the\ )?memory\b(?!-) | \bmemori[sz]e\b
     """,
     re.VERBOSE | re.IGNORECASE,
 )

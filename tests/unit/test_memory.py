@@ -72,6 +72,8 @@ def test_explicit_requests(question: str):
         "Vergiss, dass ich in Leipzig wohne.",
         "Speichere das in notiz.txt.",
         "Hast du das bemerkt?",
+        "Programmiere mir ein Memory-Spiel.",
+        "Ein Memory Spiel bitte",
     ],
 )
 def test_other_questions_are_no_request(question: str):

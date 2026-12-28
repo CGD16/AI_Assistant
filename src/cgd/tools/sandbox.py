@@ -53,7 +53,7 @@ class Sandbox:
         numbers = [n for p in self._work.glob("ergebnis-*") if (n := p.name[9:]).isdecimal()]
         folder = self._work / f"ergebnis-{max(map(int, numbers), default=0) + 1}"
         title = f"Programm ausführen ({arguments.language.capitalize()}, ohne Internet)"
-        return Action(call, Risk.REVERSIBLE, title, arguments.code, writes=(folder,))
+        return Action(call, Risk.REVERSIBLE, title, arguments.code, writes=(folder,), creates=True)
 
     def execute(
         self,
@@ -74,7 +74,7 @@ class Sandbox:
             changes.mkdir()
             internal.mkdir()
             command = self._command(changes, internal, hidden, COMMANDS[arguments.language])
-            text = _run(command, arguments.code.encode(), changes, cancelled)
+            text = run_limited(command, arguments.code.encode(), cancelled, changes)
             for path in internal.iterdir():
                 path.chmod(0o700)  # created by the file system without any permissions
             _keep_files(changes)
@@ -126,14 +126,22 @@ class Sandbox:
         return [*command, "--chdir", "/work", "--", *program]
 
 
-def _run(command: list[str], code: bytes, folder: Path, cancelled: Callable[[], bool]) -> str:
+def run_limited(
+    command: list[str],
+    code: bytes,
+    cancelled: Callable[[], bool],
+    folder: Path | None = None,
+    seconds: int = 0,
+) -> str:
+    """Pass `code` to a program and return its output. `folder` may not become too large."""
+    seconds = seconds or RUN_SECONDS
     process = subprocess.Popen(
         command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
     )
     assert process.stdin and process.stdout
     output = _Output()
     problem = ""
-    deadline = time.monotonic() + RUN_SECONDS
+    deadline = time.monotonic() + seconds
     pending = memoryview(code)
     with process, selectors.DefaultSelector() as ready:
         for stream, event in (
@@ -163,8 +171,8 @@ def _run(command: list[str], code: bytes, folder: Path, cancelled: Callable[[], 
                 if cancelled():
                     problem = "Abgebrochen."
                 elif now > deadline:
-                    problem = f"Nach {RUN_SECONDS} Sekunden gestoppt."
-                elif now > next_check:
+                    problem = f"Nach {seconds} Sekunden gestoppt."
+                elif folder and now > next_check:
                     next_check = now + 0.5
                     if _size(folder) > MAX_DISK_BYTES:
                         problem = "Gestoppt: Das Programm hat zu viele Daten geschrieben."

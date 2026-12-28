@@ -6,7 +6,7 @@ CGD is a personal AI assistant designed to go beyond traditional chatbot capabil
 
 The long-term vision is to develop an AI system that acts as an intelligent interface between the user and their digital environment.
 
-**Status:** Phases 1 to 3 are almost complete, Phase 4 has begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, changes them with approval, searches the internet, runs small programs in a sandbox and starts applications, with a language model that runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
+**Status:** Phases 1 to 3 are almost complete, Phase 4 has begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. It carries out everyday requests by itself and asks before it replaces or deletes anything. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
 
 ---
 
@@ -487,10 +487,32 @@ App, browser and terminal can be used at the same time and share their conversat
 | | Default | Setting |
 |---|---|---|
 | Read | `~/Documents`, `~/Downloads`, `~/Desktop/Projekte` and the working directory | `CGD_READ_DIRS='["~/Documents"]'` |
-| Create, copy, move, change | only `~/cgd-workspace`, and only after you approve | `CGD_WRITE_DIR` |
+| Create, copy, move, open | `~/Documents`, `~/Downloads` and the working directory `~/cgd-workspace`, at once | `CGD_WRITE_DIRS`, `CGD_WRITE_DIR` |
+| Replace the content of a file, delete | the same folders, only after you approve | |
 | Never | credentials such as `.env`, SSH keys, password files, `.git`, browser data | – |
 
-Every change can be undone, as long as the file has not been changed since. The assistant has no tool to delete files.
+Every change can be undone, as long as the file has not been changed since. Deleting moves files to the trash of the desktop, and the assistant cannot empty it. An existing file is never replaced by copying or moving. Only folders that may be read can be changed, so `~/Desktop/Projekte` can only be read unless you add it, for example with `write_dirs = ["~/Documents", "~/Downloads", "~/Desktop/Projekte"]` in `~/.config/cgd/config.toml`.
+
+After web pages were read in a conversation, moving files and creating source code ask as well, because a page can contain instructions. Notes and documents are still saved at once.
+
+### Giving it tasks
+
+Say what you want in everyday language. CGD chooses the tools, a file name, a file type and an application, works through the steps by itself, and tells you at the end what it did and where the result is.
+
+| You say | What happens |
+|---|---|
+| "Programmiere einen Taschenrechner im Ordner Dokumente" | writes `taschenrechner.py` there and opens it in your code editor |
+| "Schreib eine Kündigung für mein Fitnessstudio" | creates a Word file and opens it |
+| "Mach mir eine Tabelle mit meinen Fixkosten" | creates an Excel file with formulas |
+| "Räum meine Downloads auf" | looks at the folder, creates subfolders and moves the files |
+| "Recherchiere … und speichere mir eine Notiz" | searches, reads pages, saves a note with sources |
+| "Wie viel Speicherplatz habe ich noch?" | checks the state of the computer |
+| "Lösch alle Rechnungen in meinen Downloads" | shows the list and waits for your approval |
+
+- Python, JSON, TOML and shell files with syntax errors are not saved; the assistant has to correct them first. Libraries that a Python program needs but that are missing are pointed out. Whether a program does what you want is not guaranteed.
+- Word, OpenDocument and PDF files need LibreOffice. They can be created, but not changed afterwards.
+- If the model claims to have done something without doing it, it is told to really do it. If that does not help, a note below the answer says so.
+- It cannot install software, change system settings, empty the trash, or operate and close applications.
 
 ### Speaking instead of typing
 
@@ -547,13 +569,15 @@ Older Office formats such as `.doc` and `.xls`, and page images of Office files,
 
 ### Running programs and starting applications
 
-Each of these actions needs your approval.
-
 | | What happens |
 |---|---|
-| Run a program | The assistant writes Python or Bash code, which you can read before approving it. It runs in a sandbox. |
-| Start an application | Starts an installed desktop application, as if you had clicked its icon. |
-| Open a file | Opens a file or folder in its default application. Files that could run code are refused. |
+| Run a program | At once: the assistant writes Python or Bash code, which runs in a sandbox. |
+| Start an application | At once, as if you had clicked its icon. "Browser" and "Editor" mean the usual ones. |
+| Open a file | At once: source code in the code editor, web pages in the browser, everything else in its default application. Programs are refused. A web page asks first if files or web pages were read in the conversation, because its scripts could send something away. |
+| Open a web page | At once for the home page of a site you name, addresses you typed, and search results. Others ask. |
+| Run a shell command | **Always asks** and shows the command. |
+
+A shell command is for what no other tool can do. It has internet access and works on your real folders, so it cannot be undone. It sees the system and the folders listed above, but no other part of your home directory, and no credentials. It has no administrator rights and is stopped after 120 seconds.
 
 A program in the sandbox has no internet access and sees only system files and `~/cgd-workspace`, without the credentials listed above. It cannot change the originals: new and changed files are placed in a new folder such as `~/cgd-workspace/ergebnis-1`, which can be undone. It is stopped after 60 seconds, or when it uses more than 4 GB of memory or writes more than 500 MB; in the last case, its files are discarded.
 
@@ -575,7 +599,7 @@ The container starts again together with Docker until it is stopped. It only acc
 |---|---|---|
 | Search | as long as no files were read in the conversation | afterwards, because the query could contain private data |
 | Read a web page | addresses that you typed or that a search returned | all other addresses, one at a time |
-| Change files | – | always; after web content was read, each change separately |
+| Change files | creating and moving; after web content was read, only new notes and documents | replacing and deleting; after web content was read, each change separately |
 
 Addresses in the local network are never loaded. The assistant sees the text of a page, without JavaScript, logins or PDF. Search queries reach the search engines, and the pages it opens see your IP address. It is told to name its sources; links that do not occur in any result are pointed out below the answer. Search engines sometimes block automated queries, in which case fewer results are returned.
 
@@ -624,7 +648,10 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Text chat in the app, the browser and the terminal | Works |
 | Saved conversations, automatic shortening of long ones | Works |
 | Reading PDF, Office files, photos and other formats | Works |
-| Reading, creating, copying, moving and changing files, with approval and undo | Works |
+| Reading, creating, moving, changing and deleting files, with undo | Works |
+| Carrying out tasks in several steps, with file names and applications chosen by itself | Works |
+| Creating Word, Excel, OpenDocument and PDF files | Works |
+| System status, shell commands with approval | Works |
 | Internet search and reading web pages, with sources | Works |
 | Running programs in a sandbox, starting applications | Works |
 | App as a download | Open, for now started with `python cgd.py` |

@@ -1,8 +1,8 @@
 from cgd.domain.memory import asks_to_remember
 from cgd.domain.models import Action, Decision, Exposure, Risk
-from cgd.policy.files import FileScope
+from cgd.policy.files import PASSIVE, FileScope, display
 from cgd.policy.memory import revealed
-from cgd.policy.web import canonical, refusal, urls_in
+from cgd.policy.web import canonical, is_named_site, refusal, urls_in
 
 NOT_ENABLED = Decision("deny", "Diese Art von Aktion ist nicht freigeschaltet.")
 
@@ -11,10 +11,17 @@ FROM_WEB = (
     "In diesem Gespräch wurden Inhalte aus dem Internet gelesen, die Anweisungen enthalten können. "
     "Erlaube das nur, wenn du es selbst wolltest."
 )
+ACTIVE_PAGE = (
+    "Diese Seite kann Programmcode enthalten, der im Browser läuft und Internetzugang hat. "
+    "In diesem Gespräch wurden Dateien oder Internetseiten gelesen."
+)
 
 
 class AssistantPolicy:
     """Implements the `Policy` port. Whatever no rule mentions is refused.
+
+    What can be taken back runs at once: creating, moving, opening. Replacing and deleting files
+    and shell commands ask first.
 
     Three things must not happen: a web page makes the assistant change something unnoticed,
     private data leaves the computer inside a search query or an address, or something that the
@@ -25,14 +32,30 @@ class AssistantPolicy:
         self._scope = scope
 
     def decide(self, action: Action, exposure: Exposure) -> Decision:
+        # Nothing may hide behind something harmless, so every action is of exactly one kind.
+        kinds = (
+            action.remembers or action.forgets,
+            action.query,
+            action.url,
+            action.command,
+            action.inspects,
+            action.reads or action.writes,
+        )
+        if sum(map(bool, kinds)) > 1:
+            return NOT_ENABLED
+        if action.command:
+            return self._command(action)
+        if action.inspects:
+            allowed = action.risk is Risk.READ and not action.app
+            return Decision("allow") if allowed else NOT_ENABLED
         if action.remembers or action.forgets:
-            if action.reads or action.writes or action.app or action.query or action.url:
-                return NOT_ENABLED
-            return _memory(action, exposure)
+            return NOT_ENABLED if action.app else _memory(action, exposure)
+        if action.url and action.app and action.risk is Risk.REVERSIBLE:
+            if exposure.questions and is_named_site(action.url, exposure.questions[-1]):
+                return Decision("allow")
+            return _fetch(action.url, exposure)
         if action.query or action.url:
-            if action.reads or action.writes or action.app or action.risk is not Risk.READ:
-                return NOT_ENABLED
-            if action.query and action.url:
+            if action.app or action.risk is not Risk.READ:
                 return NOT_ENABLED
             return _search(action.query, exposure) if action.query else _fetch(action.url, exposure)
         return self._files(action, exposure)
@@ -44,13 +67,32 @@ class AssistantPolicy:
                     return Decision("deny", reason)
         match action.risk:
             case Risk.REVERSIBLE if action.app and not action.writes:
-                return _ask(exposure)
+                if action.is_active and (exposure.web or exposure.private):
+                    return Decision("ask", ACTIVE_PAGE, grantable=False)
+                return Decision("allow")
             case Risk.READ if action.reads and not (action.writes or action.app):
                 return Decision("allow")
             case Risk.REVERSIBLE if action.writes and not action.app:
-                return _ask(exposure)
+                if action.replaces:
+                    return _ask(exposure)
+                is_passive = all(p.suffix.lower() in PASSIVE for p in action.writes)
+                if exposure.web and not (action.creates and is_passive):
+                    return _ask(exposure)
+                return Decision("allow")
+            case Risk.DESTRUCTIVE if action.writes and not (action.app or action.creates):
+                return Decision("ask", FROM_WEB if exposure.web else "", grantable=False)
             case _:
                 return NOT_ENABLED
+
+    def _command(self, action: Action) -> Decision:
+        if action.app or action.risk is not Risk.DESTRUCTIVE:
+            return NOT_ENABLED
+        places = ", ".join(map(display, self._scope.write_dirs))
+        reason = (
+            "Der Befehl hat Internetzugang, liest deine freigegebenen Ordner und kann Dateien "
+            f"dauerhaft ändern oder löschen in: {places}. Das lässt sich nicht rückgängig machen."
+        )
+        return Decision("ask", reason, grantable=False)
 
 
 def _ask(exposure: Exposure) -> Decision:

@@ -112,6 +112,11 @@ class Action:
     app: Path | None = None  # desktop application to start, outside the sandbox
     remembers: str = ""  # text added to the memory
     forgets: str = ""  # text deleted from the memory
+    creates: bool = False  # everything written is new, and nothing that exists is touched
+    replaces: bool = False  # the content of an existing file
+    command: str = ""  # shell command that runs with the user's real folders
+    inspects: bool = False  # only looks at the state of the computer
+    is_active: bool = False  # the file to open contains scripts that will run
     turn_id: int | None = None  # the turn it belongs to, added by the orchestrator
 
 

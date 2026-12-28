@@ -36,6 +36,7 @@ from cgd.tools.files import FileTools
 from cgd.tools.memory import MemoryTools
 from cgd.tools.registry import ToolRegistry
 from cgd.tools.sandbox import Sandbox
+from cgd.tools.system import SystemTools
 from cgd.tools.web import WebTools
 
 
@@ -52,6 +53,7 @@ def system_prompt(settings: Settings, scope: FileScope) -> str:
         name=settings.assistant_name,
         read_dirs=", ".join(map(display, scope.read_dirs)),
         write_dir=display(scope.write_dir),
+        write_dirs=", ".join(map(display, scope.write_dirs)),
     )
 
 
@@ -88,7 +90,9 @@ def serve(
             settings.write_dir.expanduser().mkdir(parents=True, exist_ok=True)
         except OSError as e:
             raise ServiceError(f"Kein Zugriff auf {settings.write_dir}: {e.strerror}") from e
-        scope = FileScope(settings.read_dirs, settings.write_dir, settings.data_dir)
+        scope = FileScope(
+            settings.read_dirs, settings.write_dir, settings.data_dir, settings.write_dirs
+        )
         memory = MemoryTools(store)
         orchestrator = Orchestrator(
             ModelGateway(model, settings),
@@ -102,6 +106,7 @@ def serve(
                 Sandbox(scope, settings.data_dir / "runs"),
                 DesktopTools(scope),
                 memory,
+                SystemTools(scope),
             ),
             AssistantPolicy(scope),
             store,

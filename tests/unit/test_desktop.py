@@ -6,7 +6,7 @@ from cgd.domain.errors import ToolError
 from cgd.domain.models import ToolCall
 from cgd.policy.files import FileScope
 from cgd.tools import desktop
-from cgd.tools.desktop import DesktopTools, OpenApp, OpenFile
+from cgd.tools.desktop import DesktopTools, OpenApp, OpenFile, OpenUrl
 
 CALL = ToolCall("x", {})
 
@@ -22,14 +22,17 @@ def started(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, 
         (apps / file).write_text(entry)
 
     add("org.gnome.Calculator.desktop", "Name=Calculator\nName[de]=Taschenrechner")
-    add("firefox.desktop", "Name=Firefox")
+    add("firefox.desktop", "Name=Firefox", "Categories=Network;WebBrowser;")
     add("nightly.desktop", "Name=Firefox Nightly")
-    add("code.desktop", "Name=Code")
+    add("code.desktop", "Name=Code", "Categories=TextEditor;IDE;")
     add("codium.desktop", "Name=Codium")
+    add("com.brave.Browser.desktop", "Name=Brave", "Categories=WebBrowser;")
+    add("own.desktop", "Name=Nightly", "NoDisplay=true")
     add("hidden.desktop", "Name=Versteckt", "NoDisplay=true")
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
     monkeypatch.setenv("XDG_DATA_DIRS", str(tmp_path / "none"))
     calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(desktop, "_default_browser", lambda: "firefox")
     monkeypatch.setattr(desktop, "_gio", lambda *arguments: calls.append(arguments))  # pyright: ignore
     return calls
 
@@ -71,9 +74,43 @@ def test_opens_documents_but_nothing_that_could_run(
     tools.execute(tools.prepare(CALL, arguments), arguments)
     assert started == [("open", str(work.resolve() / "a.pdf"))]
     (work / "programm").touch(mode=0o755)
-    for name in ("x.desktop", "x.sh", "x.HTML", "programm"):
+    for name in ("x.desktop", "x.AppImage", "programm"):
         (work / name).touch()
         with pytest.raises(ToolError, match="Code ausführen"):
             tools.prepare(CALL, OpenFile(path=name))
     with pytest.raises(ToolError, match="gibt es nicht"):
         tools.prepare(CALL, OpenFile(path="fehlt.pdf"))
+
+
+def test_the_suitable_application_is_chosen(
+    tools: DesktopTools,
+    started: list[tuple[str, ...]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    work = (tmp_path / "work").resolve()
+    (work / "a.sh").touch(mode=0o755)
+    (work / "a.html").touch()
+    (work / "a.md").touch()
+
+    def opened(path: str, app: str = "") -> tuple[str, str, bool]:
+        arguments = OpenFile(path=path, app=app)
+        action = tools.prepare(CALL, arguments)
+        tools.execute(action, arguments)
+        command, target, *_ = started[-1]
+        return command, Path(target).name, action.is_active
+
+    assert opened("a.sh") == ("launch", "code.desktop", False)
+    assert opened("a.html") == ("launch", "firefox.desktop", True)
+    assert opened("a.html", "Code") == ("launch", "code.desktop", False)
+    assert opened("a.md") == ("open", "a.md", False)
+    assert opened("a.md", "Firefox") == ("launch", "firefox.desktop", False)
+    with pytest.raises(ToolError, match="ausführen statt anzeigen"):
+        opened("a.sh", "Taschenrechner")
+    assert tools.prepare(CALL, OpenApp(name="Browser")).title.endswith(": Firefox")
+    assert tools.prepare(CALL, OpenApp(name="Editor")).title.endswith(": Code")
+    monkeypatch.setattr(desktop, "_default_browser", lambda: "own")
+    assert tools.prepare(CALL, OpenApp(name="Browser")).title.endswith(": Nightly")
+    page = OpenUrl(url="heise.de")
+    tools.execute(tools.prepare(CALL, page), page)
+    assert started[-1] == ("open", "https://heise.de")

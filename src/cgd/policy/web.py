@@ -59,6 +59,22 @@ def urls_in(text: str) -> Iterator[str]:
         yield url
 
 
+def is_named_site(url: str, question: str) -> bool:
+    """Whether it is only the home page of a site that the user named, as in "Öffne YouTube"."""
+    parts = _split(url)
+    if parts is None or refusal(url) or parts.path not in ("", "/") or parts.query:
+        return False
+    labels = (parts.hostname or "").removeprefix("www.").split(".")
+    name = labels[0].replace("-", " ")
+    words = re.sub(r"[-_]", " ", question.casefold())
+    return (
+        len(labels) == 2
+        and not parts.fragment
+        and len(name) > 2
+        and re.search(rf"\b{re.escape(name)}\b", words) is not None
+    )
+
+
 def _split(url: str) -> SplitResult | None:
     if any(c.isspace() or not c.isprintable() for c in url) or "\\" in url:
         return None

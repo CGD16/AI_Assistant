@@ -36,6 +36,7 @@ from cgd.tools.files import FileTools
 from cgd.tools.memory import MemoryTools
 from cgd.tools.registry import ToolRegistry
 from cgd.tools.sandbox import Sandbox
+from cgd.tools.system import SystemTools
 from cgd.tools.web import WebTools
 
 END = Finished("stop", 10, 5, 50.0)
@@ -111,6 +112,7 @@ def run(
             Sandbox(scope, config.data_dir / "runs"),
             DesktopTools(scope),
             MemoryTools(store),
+            SystemTools(scope),
         )
         orchestrator = Orchestrator(
             model, store, config, "sys", "summarise", tools, AssistantPolicy(scope), store
@@ -316,8 +318,9 @@ def workspace() -> Path:
 
 
 def test_approved_change_runs_and_can_be_undone(store: SqliteStore, workspace: Path):
+    (workspace / "a.txt").write_text("alt")
     model = FakeModel(
-        [TextDelta("Ich lege sie an."), write("a.txt"), END],
+        [TextDelta("Ich ändere sie."), write("a.txt"), END],
         [TextDelta("Fertig."), END],
         [TextDelta("ok"), END],
     )
@@ -325,7 +328,7 @@ def test_approved_change_runs_and_can_be_undone(store: SqliteStore, workspace: P
     async def scenario(o: Orchestrator) -> None:
         client = start(o)
         step_id = await waiting_step(client)
-        assert not (workspace / "a.txt").exists()
+        assert (workspace / "a.txt").read_text() == "alt"
         o.decide(client, step_id, "once")
         assert (await client.finished()).state is TaskState.COMPLETED
         assert (workspace / "a.txt").read_text() == "neu"
@@ -337,7 +340,7 @@ def test_approved_change_runs_and_can_be_undone(store: SqliteStore, workspace: P
         with pytest.raises(RequestError):
             o.undo(stranger, step_id)
         o.undo(client, step_id)
-        assert not (workspace / "a.txt").exists()
+        assert (workspace / "a.txt").read_text() == "alt"
         assert client.last(p.StepChanged).step.undone
         with pytest.raises(RequestError):
             o.undo(client, step_id)
@@ -345,14 +348,15 @@ def test_approved_change_runs_and_can_be_undone(store: SqliteStore, workspace: P
 
     run(store, model, scenario)
     turn = store.turns(1)[0]
-    assert (turn.answer, turn.steps[0].text_before) == ("Fertig.", "Ich lege sie an.")
+    assert (turn.answer, turn.steps[0].text_before) == ("Fertig.", "Ich ändere sie.")
     # Within the turn and afterwards, the model sees the same messages (plus the undo).
     second, third = (r.messages for r in model.requests[1:])
     assert third[:2] == second[:2] and "rückgängig" in third[2].content
-    assert second[2].role == "tool" and "angelegt" in second[2].content
+    assert second[2].role == "tool" and "geändert" in second[2].content
 
 
 def test_refused_change_does_not_run_and_is_not_asked_again(store: SqliteStore, workspace: Path):
+    (workspace / "a").write_text("alt")
     model = FakeModel([write("a"), END], [write("a"), END], [TextDelta("Gut."), END])
 
     async def scenario(o: Orchestrator) -> None:
@@ -361,27 +365,29 @@ def test_refused_change_does_not_run_and_is_not_asked_again(store: SqliteStore, 
         await client.finished()
 
     run(store, model, scenario)
-    assert list(workspace.iterdir()) == []
+    assert (workspace / "a").read_text() == "alt"
     assert [s.state for s in store.turns(1)[0].steps] == [StepState.DENIED] * 2
 
 
 def test_approval_for_the_task_covers_only_that_tool_and_task(store: SqliteStore, workspace: Path):
-    move = ToolCallRequested(ToolCall("move_path", {"source": "a", "target": "c"}))
+    for name in "abd":
+        (workspace / name).write_text("alt")
+    delete = ToolCallRequested(ToolCall("delete_paths", {"paths": ["a"]}))
     model = FakeModel(
-        [write("a"), write("b"), move, END], [TextDelta("1"), END], [write("d"), END], [END]
+        [write("a"), write("b"), delete, END], [TextDelta("1"), END], [write("d"), END], [END]
     )
 
     async def scenario(o: Orchestrator) -> None:
         client = start(o)
         o.decide(client, await waiting_step(client), "task")
-        o.decide(client, await waiting_step(client), "deny")  # the move, not the second file
+        o.decide(client, await waiting_step(client), "deny")  # deleting, not the second file
         await client.finished()
         client = start(o, 1)
         o.decide(client, await waiting_step(client), "deny")
         await client.finished()
 
     run(store, model, scenario)
-    assert sorted(f.name for f in workspace.iterdir()) == ["a", "b"]
+    assert [(workspace / n).read_text() for n in "abd"] == ["neu", "neu", "alt"]
 
 
 def test_forbidden_and_invalid_calls_are_reported_to_the_model(store: SqliteStore):
@@ -401,6 +407,7 @@ def test_forbidden_and_invalid_calls_are_reported_to_the_model(store: SqliteStor
 
 @pytest.mark.parametrize("how", ["cancel", "timeout", "shutdown"])
 def test_unanswered_approval_never_runs(store: SqliteStore, workspace: Path, how: str):
+    (workspace / "a").write_text("alt")
     model = FakeModel([write("a"), END], [TextDelta("Schade."), END])
 
     async def scenario(o: Orchestrator) -> None:
@@ -412,11 +419,12 @@ def test_unanswered_approval_never_runs(store: SqliteStore, workspace: Path, how
             await client.finished()
 
     run(store, model, scenario, approval_timeout_s=0.05 if how == "timeout" else 60)
-    assert list(workspace.iterdir()) == []
+    assert (workspace / "a").read_text() == "alt"
     assert store.turns(1)[0].steps[0].state is StepState.DENIED
 
 
 def test_reconnecting_client_sees_the_open_request(store: SqliteStore, workspace: Path):
+    (workspace / "a").write_text("alt")
     model = FakeModel([TextDelta("Moment."), write("a"), END], [TextDelta("Ja."), END])
 
     async def scenario(o: Orchestrator) -> None:
@@ -432,7 +440,7 @@ def test_reconnecting_client_sees_the_open_request(store: SqliteStore, workspace
         await second.finished()
 
     run(store, model, scenario)
-    assert (workspace / "a").exists()
+    assert (workspace / "a").read_text() == "neu"
 
 
 def test_endless_tool_use_stops(store: SqliteStore, workspace: Path):
@@ -539,6 +547,8 @@ def test_an_address_from_a_page_needs_approval_each_time(store: SqliteStore, web
 def test_grant_for_the_task_ends_when_web_content_arrives(
     store: SqliteStore, workspace: Path, web: list[str]
 ):
+    for name in "abcd":
+        (workspace / name).write_text("alt")
     model = FakeModel(
         [write("a"), write("b"), call("web_search", query="wetter"), write("c"), write("d"), END],
         [TextDelta("Ok"), END],
@@ -552,7 +562,7 @@ def test_grant_for_the_task_ends_when_web_content_arrives(
         await client.finished()
 
     run(store, model, scenario)
-    assert sorted(f.name for f in workspace.iterdir()) == ["a", "b", "c"]
+    assert [(workspace / n).read_text() for n in "abcd"] == ["neu"] * 3 + ["alt"]
 
 
 def test_search_after_reading_files_needs_approval_even_later(
@@ -750,4 +760,85 @@ def test_claims_about_the_memory_are_checked(
         notice = (await client.finished()).notice or ""
         assert ("nichts geändert" in notice) is is_pointed_out
 
-    run(store, FakeModel([TextDelta(answer), END]), scenario)
+    run(store, FakeModel(*[[TextDelta(answer), END]] * 2), scenario)
+
+
+def test_several_steps_run_without_asking_until_something_is_deleted(
+    store: SqliteStore, workspace: Path
+):
+    delete = call("delete_paths", paths=["b"])
+    model = FakeModel(
+        [call("create_folder", path="neu"), write("b"), END],
+        [call("move_path", source="b", target="neu/c"), write("b"), END],
+        [delete, END],
+        [TextDelta("Fertig."), END],
+    )
+
+    async def scenario(o: Orchestrator) -> None:
+        client = start(o)
+        step_id = await waiting_step(client)
+        assert (workspace / "neu/c").exists() and (workspace / "b").exists()
+        o.decide(client, step_id, "once")
+        await client.finished()
+        assert not (workspace / "b").exists()
+        o.undo(client, step_id)
+
+    run(store, model, scenario)
+    assert (workspace / "b").read_text() == "neu"
+
+
+@pytest.mark.parametrize(
+    ("answer", "is_noticed"),
+    [
+        ("Ich habe das Spiel in ~/Documents/snake.html gespeichert und geöffnet.", True),
+        ("Erledigt, habe ich in deinen Ordner verschoben.", True),
+        ("Ich habe nach der Datei gesucht, aber sie ist nicht da.", True),
+        ("Ich habe nichts gelöscht.", False),
+        ("Das Museum ist bis 18 Uhr geöffnet.", False),
+    ],
+)
+def test_claimed_actions_without_a_call_are_pointed_out(
+    store: SqliteStore, answer: str, is_noticed: bool
+):
+    async def scenario(o: Orchestrator) -> None:
+        notice = (await start(o).finished()).notice
+        assert (notice is not None and "Bei dieser Antwort wurde nicht" in notice) == is_noticed
+
+    model = FakeModel(*[[TextDelta(answer), END]] * 2)  # insists on it when reminded
+    run(store, model, scenario)
+
+
+def test_an_announced_action_has_to_be_carried_out(store: SqliteStore, workspace: Path):
+    (workspace / "b").write_text("x")
+    model = FakeModel(
+        [read("b"), END],
+        [TextDelta("Ich werde die Notiz jetzt anlegen."), END],
+        [write("a.md"), END],
+        [TextDelta("Die Notiz liegt in a.md."), END],
+        [TextDelta("Ich werde alt. Soll ich weitermachen?"), END],
+    )
+
+    async def scenario(o: Orchestrator) -> None:
+        await start(o).finished()
+        await start(o, 1).finished()
+
+    run(store, model, scenario)
+    assert (workspace / "a.md").exists() and len(model.requests) == 5
+
+
+def test_a_claimed_action_has_to_be_carried_out(store: SqliteStore, workspace: Path):
+    model = FakeModel(
+        [TextDelta("Ich habe die Notiz gespeichert."), END],
+        [write("a.md"), END],
+        [TextDelta("Jetzt liegt sie in a.md."), END],
+        [TextDelta("Ich habe sie in a.md gespeichert."), END],
+    )
+
+    async def scenario(o: Orchestrator) -> None:
+        assert (await start(o).finished()).notice is None
+        await start(o, 1).finished()  # true, because it was done before
+
+    run(store, model, scenario)
+    assert (workspace / "a.md").read_text() == "neu" and len(model.requests) == 4
+    assert "kein Werkzeug" in model.requests[1].messages[-1].content
+    assert store.turns(1)[0].answer == "Jetzt liegt sie in a.md."

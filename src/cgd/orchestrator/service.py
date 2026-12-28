@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 
 from cgd import protocol as p
 from cgd.config import Settings
+from cgd.domain.claims import LOOKING, claims_to_act, claims_to_have_looked, only_announces
 from cgd.domain.errors import ModelError, RequestError, StorageError, ToolError
 from cgd.domain.memory import asks_to_forget, asks_to_remember, claims_to_remember
 from cgd.domain.models import (
@@ -48,11 +49,17 @@ from cgd.orchestrator.context import (
 
 log = logging.getLogger(__name__)
 
-MAX_ROUNDS = 12
+MAX_ROUNDS = 20
 MAX_CALLS_PER_ROUND = 10
 TOOL_RESERVE = 9000  # tokens kept free for tool calls and their results within a turn
 MIN_RESULT_TOKENS = 300
 READ_TIMEOUT_S = 60  # only for calls that change nothing
+
+REMINDER = (
+    "(Automatischer Hinweis: Dazu hast du kein Werkzeug aufgerufen, also ist nichts davon wirklich "
+    "geschehen. Rufe jetzt die nötigen Werkzeuge auf und bringe die Aufgabe zu Ende. Geht das "
+    "nicht, stelle es in einem Satz richtig.)"
+)
 
 LINK = re.compile(r"https?://[^\s<>()\[\]\"'`*]+[^\s<>()\[\]\"'`*.,;:!?]")
 
@@ -257,8 +264,11 @@ class Orchestrator:
     ) -> None:
         """Let the model work until it answers without requesting another tool."""
         running.free_tokens = self._input_limit(profile) - cost(context)
+        is_reminded = False
+        reminder: tuple[Message, ...] = ()
         for number in range(MAX_ROUNDS + 1):
-            messages = (*context, *step_messages(running.steps))
+            messages = (*context, *step_messages(running.steps), *reminder)
+            reminder = ()  # afterwards, the calls that it caused speak for themselves
             free = running.free_tokens - cost(step_messages(running.steps))
             last = number == MAX_ROUNDS or free < MIN_RESULT_TOKENS * 2
             if last and number:
@@ -266,6 +276,11 @@ class Orchestrator:
             tools = () if last else self._toolbox.schemas
             request = ChatRequest(self._system, messages, profile, tools)
             calls = await self._generate(running, request)
+            if not (calls or last or is_reminded) and _only_claimed(running, context):
+                is_reminded = True
+                reminder = (Message("assistant", running.view.text), Message("user", REMINDER))
+                self._text_added(running, "\n\n")
+                continue
             if last or not calls:
                 break
             text = running.view.text
@@ -284,6 +299,14 @@ class Orchestrator:
         ):
             # Models sometimes claim to have done it without calling the tool.
             running.notices.append("Am Gedächtnis wurde nichts geändert.")
+        if claims_to_act(running.view.text) and not any(
+            s.state is StepState.OK and s.call.name not in LOOKING for s in running.steps
+        ):
+            running.notices.append(
+                "Bei dieser Antwort wurde nichts gespeichert, geändert oder geöffnet."
+            )
+        if not running.steps and claims_to_have_looked(running.view.text):
+            running.notices.append("Bei dieser Antwort wurde nicht wirklich nachgesehen.")
         seen = "\n".join([m.content for m in context if m.role != "assistant"])
         seen += "\n".join([s.result for s in running.steps])
         if unknown := [link for link in LINK.findall(running.view.text) if link not in seen]:
@@ -392,7 +415,7 @@ class Orchestrator:
                 return StepState.ERROR, ToolOutput(message)
 
         job = asyncio.ensure_future(asyncio.to_thread(work))
-        if not (action.writes or action.remembers or action.forgets):
+        if not (action.writes or action.command or action.remembers or action.forgets):
             return await self._wait_for_reading(running, step, job)
         cancelled = False
         while not job.done():
@@ -570,6 +593,17 @@ def _exposure(steps: Sequence[Step], before: Exposure) -> Exposure:
         questions=before.questions,
         memory=before.memory,
     )
+
+
+def _only_claimed(running: _Running, context: Sequence[Message]) -> bool:
+    if only_announces(running.view.text, bool(running.steps)):
+        return True
+    if running.steps:
+        return False
+    # "Where did you save it?" is answered truthfully without another call.
+    is_first = not any(m.role == "tool" for m in context)
+    text = running.view.text
+    return claims_to_have_looked(text) or (is_first and claims_to_act(text))
 
 
 def _can_undo(step: Step) -> bool:
