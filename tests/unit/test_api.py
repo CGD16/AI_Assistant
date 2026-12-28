@@ -1,0 +1,105 @@
+import stat
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from cgd.api.auth import Auth, load_or_create_token
+from cgd.api.server import create_app
+from cgd.config import Settings
+from cgd.domain.models import Finished, TextDelta
+from cgd.llm.fake import FakeModel
+from cgd.orchestrator.service import Orchestrator
+from cgd.storage.store import SqliteStore
+
+TOKEN = "geheim"
+BEARER = {"Authorization": f"Bearer {TOKEN}"}
+ORIGIN = "http://localhost:8765"
+# The test client would otherwise send "testserver", which is always rejected.
+HOST = {"Host": "localhost:8765"}
+
+
+@pytest.fixture
+def client(tmp_path: Path) -> Iterator[TestClient]:
+    store = SqliteStore(tmp_path)
+    model = FakeModel([TextDelta("Hallo"), Finished("stop", 1, 1, 1.0)])
+    settings = Settings()
+
+    async def share() -> float:
+        return 1.0
+
+    app = create_app(
+        settings, Orchestrator(model, store, settings, "s", "s"), Auth(TOKEN, 8765), share
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        yield client
+    store.close()
+
+
+def test_browser_signs_in_once_with_a_single_use_code(client: TestClient):
+    assert client.get("/").status_code == 401
+    assert client.get("/api/sessions").status_code == 401
+    code = client.post("/api/login-code", headers=BEARER).json()["code"]
+    page = client.get("/login", params={"code": code})
+    assert page.status_code == 200 and "Neues Gespräch" in page.text
+    assert client.get("/api/sessions").json() == []
+    client.cookies.clear()
+    assert client.get("/login", params={"code": code}).status_code == 401
+
+
+def test_cookie_is_protected_and_cannot_create_codes(client: TestClient):
+    code = client.post("/api/login-code", headers=BEARER).json()["code"]
+    cookie = client.get("/login", params={"code": code}, follow_redirects=False).headers[
+        "set-cookie"
+    ]
+    assert "HttpOnly" in cookie and "SameSite=strict" in cookie
+    assert client.post("/api/login-code").status_code == 401
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},
+        {"Authorization": "Bearer falsch"},
+        {**BEARER, "Origin": "https://evil.example"},
+        {**BEARER, "Origin": "http://localhost:3000"},
+        {**BEARER, "Host": "evil.example"},
+    ],
+)
+def test_foreign_websites_cannot_connect(client: TestClient, headers: dict[str, str]):
+    with (
+        pytest.raises(WebSocketDisconnect),
+        client.websocket_connect("/ws", headers={**HOST, **headers}),
+    ):
+        pass
+
+
+def test_chat_over_websocket(client: TestClient):
+    with client.websocket_connect("/ws", headers={**HOST, **BEARER, "Origin": ORIGIN}) as socket:
+        socket.send_text("unsinn")
+        assert socket.receive_json()["type"] == "error"
+        socket.send_json({"type": "session.attach", "session_id": 99})
+        assert "gibt es nicht" in socket.receive_json()["message"]
+        socket.send_json({"type": "session.attach", "session_id": None})
+        assert socket.receive_json()["turns"] == []
+        socket.send_json({"type": "input.text", "text": "Hi"})
+        kinds = [socket.receive_json()["type"] for _ in range(4)]
+    assert kinds == ["session.snapshot", "sessions.changed", "text.delta", "task.finished"]
+    assert client.get("/api/sessions", headers=BEARER).json()[0]["title"] == "Hi"
+
+
+def test_page_only_loads_its_own_files(client: TestClient):
+    code = client.post("/api/login-code", headers=BEARER).json()["code"]
+    page = client.get("/login", params={"code": code})
+    assert "script-src 'self'" in page.headers["content-security-policy"]
+    for name in ("app.js", "style.css", "icon.svg", "vendor/marked.js", "vendor/purify.js"):
+        assert client.get(f"/static/{name}").status_code == 200
+
+
+def test_token_file_is_private_and_reused(tmp_path: Path):
+    path = tmp_path / "token"
+    token = load_or_create_token(path)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert load_or_create_token(path) == token

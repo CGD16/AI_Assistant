@@ -12,8 +12,8 @@ from sqlalchemy import Connection, Engine, create_engine, event, func, insert, s
 from sqlalchemy.exc import SQLAlchemyError
 
 from cgd.domain.errors import StorageError
-from cgd.domain.models import Profile, SessionInfo, TaskState, Turn, TurnRef
-from cgd.storage.schema import messages, sessions, tasks
+from cgd.domain.models import Profile, SessionInfo, Summary, TaskState, Turn, TurnRef
+from cgd.storage.schema import messages, sessions, summaries, tasks
 
 
 class SqliteStore:
@@ -67,19 +67,24 @@ class SqliteStore:
                 _insert(
                     db,
                     messages,
-                    task_id=turn.task_id,
+                    task_id=turn.turn_id,
                     role="assistant",
                     content=answer,
                     created_at=now,
                 )
             db.execute(
-                update(tasks).where(tasks.c.id == turn.task_id).values(state=state, finished_at=now)
+                update(tasks).where(tasks.c.id == turn.turn_id).values(state=state, finished_at=now)
             )
 
     def turns(self, session_id: int) -> Sequence[Turn]:
         question, answer = messages.alias(), messages.alias()
         query = (
-            select(question.c.content, func.coalesce(answer.c.content, ""), tasks.c.state)
+            select(
+                tasks.c.id,
+                question.c.content,
+                func.coalesce(answer.c.content, ""),
+                tasks.c.state,
+            )
             .select_from(tasks)
             .join(question, (question.c.task_id == tasks.c.id) & (question.c.role == "user"))
             .outerjoin(answer, (answer.c.task_id == tasks.c.id) & (answer.c.role == "assistant"))
@@ -87,7 +92,29 @@ class SqliteStore:
             .order_by(tasks.c.id)
         )
         with self._transaction() as db:
-            return [Turn(q, a, TaskState(s)) for q, a, s in db.execute(query)]
+            return [Turn(i, q, a, TaskState(s)) for i, q, a, s in db.execute(query)]
+
+    def summary(self, session_id: int) -> Summary | None:
+        query = (
+            select(summaries.c.up_to_task_id, summaries.c.content)
+            .where(summaries.c.session_id == session_id)
+            .order_by(summaries.c.id.desc())
+            .limit(1)
+        )
+        with self._transaction() as db:
+            row = db.execute(query).first()
+        return Summary(row[0], row[1]) if row else None
+
+    def save_summary(self, session_id: int, summary: Summary) -> None:
+        with self._transaction() as db:
+            _insert(
+                db,
+                summaries,
+                session_id=session_id,
+                up_to_task_id=summary.up_to_turn,
+                content=summary.text,
+                created_at=_now(),
+            )
 
     def sessions(self, limit: int) -> Sequence[SessionInfo]:
         first = tasks.alias()

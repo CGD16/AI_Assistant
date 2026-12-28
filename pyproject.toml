@@ -6,17 +6,26 @@ readme = "README.md"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "alembic>=1.16",
+    "fastapi>=0.169",
     "httpx>=0.28",
     "pydantic>=2.14",
     "pydantic-settings>=2.16",
     "sqlalchemy>=2.1",
+    "uvicorn>=0.38",
+    "websockets>=15",
 ]
 
 [project.scripts]
 cgd = "cgd.app:main"
 
 [dependency-groups]
-dev = ["import-linter", "pyright", "pytest", "ruff"]
+dev = [
+    "httpx2>=2.18.3",
+    "import-linter",
+    "pyright",
+    "pytest",
+    "ruff",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -49,11 +58,40 @@ include_external_packages = true
 [[tool.importlinter.contracts]]
 name = "Dependencies point towards the domain"
 type = "layers"
-layers = ["cgd.app", "cgd.chat", "cgd.llm | cgd.storage", "cgd.config", "cgd.domain"]
+layers = [
+    "cgd.app",
+    "cgd.api | cgd.clients",
+    "cgd.orchestrator",
+    "cgd.llm | cgd.storage",
+    "cgd.config",
+    "cgd.protocol",
+    "cgd.domain",
+]
 
 [[tool.importlinter.contracts]]
 name = "Only storage talks to the database"
 type = "forbidden"
-source_modules = ["cgd.app", "cgd.chat", "cgd.llm", "cgd.config", "cgd.domain"]
+source_modules = [
+    "cgd.app",
+    "cgd.api",
+    "cgd.clients",
+    "cgd.orchestrator",
+    "cgd.llm",
+    "cgd.config",
+    "cgd.protocol",
+    "cgd.domain",
+]
 forbidden_modules = ["sqlalchemy", "alembic", "sqlite3"]
 allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "The orchestrator only knows ports, not implementations"
+type = "forbidden"
+source_modules = ["cgd.orchestrator"]
+forbidden_modules = ["cgd.llm", "cgd.storage"]
+
+[[tool.importlinter.contracts]]
+name = "Clients only use the protocol"
+type = "forbidden"
+source_modules = ["cgd.clients"]
+forbidden_modules = ["cgd.api", "cgd.orchestrator", "cgd.llm", "cgd.storage"]

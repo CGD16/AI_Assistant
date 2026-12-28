@@ -208,7 +208,7 @@ Solid arrows are awaited calls. Dotted arrows are fire-and-forget domain events:
 |---|---|---|
 | Terminal | Essential, Phase 1 | Fastest way to exercise the core; also the first approval UI |
 | Voice | Essential, Phase 3 | Separate process; approvals fall back to a visible channel |
-| Web UI | Optional | Served by the daemon on loopback; best place for approvals, task history and memory editing |
+| Web UI | Essential, Phase 1 | Served by the daemon on loopback; best place for approvals, task history and memory editing |
 | GNOME integration | Optional | Notifications with action buttons, a global hotkey, a small shell extension for the active window |
 | Mobile | Future | The web UI over a private VPN such as WireGuard; never a port open to the internet |
 | Camera, screen | Optional, Phase 7 | Not clients: they are tools that return an image artifact |
@@ -341,12 +341,14 @@ flowchart TD
 
 ### 6.2 Client protocol
 
-Every message is an envelope: `v`, `type`, `id`, `session_id`, `task_id`, `seq`, `ts`, `data`. `seq` increases per session, so a reconnecting client sends its last value and receives what it missed.
+Defined in `cgd/protocol.py`. Messages are JSON objects with a `type`.
 
 | Direction | Types |
 |---|---|
-| Client → daemon | `input.text`, `input.image`, `task.cancel`, `approval.decide`, `playback.truncated`, `session.attach` |
-| Daemon → client | `task.state`, `text.delta`, `text.done`, `tool.proposed`, `tool.finished`, `approval.request`, `approval.resolved`, `notification`, `error` |
+| Client → service | `session.attach`, `input.text`, `task.cancel`; later `input.image`, `approval.decide`, `playback.truncated` |
+| Service → client | `session.snapshot`, `task.started`, `task.thinking`, `text.delta`, `task.finished`, `sessions.changed`, `error`; later `tool.*`, `approval.*`, `notification` |
+
+**Reconnecting works through snapshots, not sequence numbers.** On `session.attach`, the service sends all finished turns plus the text of a running answer, and registers the client in the same step. Later deltas therefore continue without a gap or a duplicate, and the service needs no replay buffer. An answer continues when its client disconnects. A client that reads too slowly is disconnected and catches up through a new snapshot.
 
 ## 7. Data flows and sequence diagrams
 
@@ -738,7 +740,7 @@ Ordering matters more than any other detail here, because Ollama reuses the unch
 | 6 | Retrieved memory, time, active window | 4,000 | Every turn, placed with the newest user message |
 | – | Reserved for the answer | 8,000 | – |
 
-Never put the current time or retrieved memories in the system prompt: that invalidates everything after them. Compaction runs when the session is idle, since it forces one cold prompt.
+Never put the current time or retrieved memories in the system prompt: that invalidates everything after them. Compaction runs when the session is idle, since it forces one cold prompt. Above about 16,000 estimated tokens, older turns are summarised until about 6,000 remain; the complete text stays in the database and in the user interface.
 
 ## 10. Audio and real-time voice
 
@@ -1011,8 +1013,9 @@ flowchart TD
 
 - One generation at a time, ordered by priority.
 - An interactive request **preempts** a background generation: close its stream, requeue the job, restart it later. Background prompts are kept short so that little is lost.
-- Background work should wait for about 60 s without user activity.
-- After background work, refresh the conversation prefix with a one-token request. Whether Ollama retains several prefixes sufficiently well must be measured in Phase 1; do not assume it.
+- Summarising waits 5 s after an answer. Longer background work should wait for about 60 s without user activity.
+- After summarising a session, a one-token request reads the shortened conversation in advance. The next answer then started after 0.3 s **[M]**.
+- Unrelated background work did not displace the conversation's cached prefix: after a prompt of about 3,000 tokens, the next answer in a 3,700-token conversation started after 0.6 s **[M]** (one sample).
 
 ### 13.6 Ollama configuration
 
@@ -1359,10 +1362,10 @@ AI_Assistant/
 │   │   ├── models.py         # Message, Task, ToolCall, Fact ...
 │   │   ├── ports.py          # Protocols
 │   │   └── errors.py
-│   ├── protocol/             # wire events shared with clients
+│   ├── protocol.py           # wire events shared with clients
 │   ├── orchestrator/
 │   │   ├── service.py        # submit, cancel, resume
-│   │   ├── loop.py           # agent loop
+│   │   ├── loop.py           # agent loop, Phase 2
 │   │   ├── context.py        # prompt budget and order
 │   │   └── workflow.py       # Phase 5
 │   ├── llm/
@@ -1384,9 +1387,10 @@ AI_Assistant/
 │   ├── perception/           # screen.py, documents.py
 │   ├── events/               # bus.py, jobs.py, sources/, notify.py
 │   ├── storage/              # db.py, repositories.py, migrations/
-│   ├── api/                  # server.py, ws.py, rest.py, auth.py
+│   ├── api/                  # server.py, auth.py, gpu.py
+│   ├── web/                  # page served by the API; no build step
 │   ├── clients/
-│   │   ├── cli/
+│   │   ├── terminal.py
 │   │   └── voice/            # capture, vad, stt, tts, turn
 │   ├── prompts/              # versioned Markdown
 │   ├── config.py
@@ -1696,7 +1700,7 @@ client_event_adapter: TypeAdapter[ClientEvent] = TypeAdapter(ClientEvent)
 
 ## 21. First implementation plan
 
-Goal: Phase 1, in steps that each leave a working, tested program.
+Goal: Phase 1, in steps that each leave a working, tested program. Status: steps 1–9 are implemented; step 10, image attachment and structured logging are open.
 
 | Step | Build | Verify |
 |---|---|---|
@@ -1706,9 +1710,10 @@ Goal: Phase 1, in steps that each leave a working, tested program.
 | **4. Storage** | Migrations, sessions, messages, tasks, repositories | Restart continues the session; forced termination leaves a consistent database |
 | **5. Orchestrator** | State machine, context builder with budget, cancellation | State tests; prefix stays byte-identical across turns |
 | **6. GPU gate** | Priority queue, preemption | Background generation yields; measure the prefix cache afterwards |
-| **7. Daemon** | FastAPI, WebSocket, token and origin check, resume by `seq` | Disconnect during an answer; no text missing or duplicated |
+| **7. Daemon** | FastAPI, WebSocket, token and origin check, resume through snapshots | Disconnect during an answer; no text missing or duplicated |
 | **8. Terminal client** | Streaming, cancel with Ctrl+C, session list, image attachment | Manual run plus scripted protocol test |
-| **9. Traces and evaluation** | Spans, `cgd trace`, 30 prompts with baseline | Phase 1 "Done when" criteria met |
+| **9. Web page** | Chat, session list, cancel, speed and GPU display | Browser test: reload during an answer, two tabs, service restart, hostile markup |
+| **10. Traces and evaluation** | Spans, `cgd trace`, 30 prompts with baseline | Phase 1 "Done when" criteria met |
 
 **Step 5 deserves the most care.** Compaction, cancellation and cache stability are hard to add later.
 

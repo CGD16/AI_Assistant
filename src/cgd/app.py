@@ -1,172 +1,166 @@
-"""Composition root and terminal chat."""
+"""Composition root and command line."""
 
-import asyncio
-import readline  # noqa: F401  # pyright: ignore[reportUnusedImport]  # line editing for input()
+import argparse
+import logging
+import os
+import socket
+import subprocess
 import sys
+import threading
 import time
-from contextlib import aclosing
+import webbrowser
+from collections.abc import Generator
+from contextlib import contextmanager
 from importlib.resources import files
 
+import uvicorn
 from pydantic import ValidationError
 
-from cgd.chat import Conversation
+from cgd.api.auth import Auth, load_or_create_token
+from cgd.api.server import create_app
+from cgd.clients.connection import Service, ServiceError
+from cgd.clients.terminal import Terminal
 from cgd.config import USER_CONFIG, Settings
-from cgd.domain.errors import ModelError, StorageError
-from cgd.domain.models import Finished, Profile, TextDelta, ThinkingDelta, ThinkingStopped
+from cgd.domain.errors import StorageError
 from cgd.llm.gateway import ModelGateway
 from cgd.llm.ollama import OllamaModel
+from cgd.orchestrator.service import Orchestrator
 from cgd.storage.store import SqliteStore
 
-HELP = """\
-/denken <Frage>  gründlich nachdenken (deutlich langsamer)
-/neu             neues Gespräch beginnen
-/gespräche       letzte Gespräche anzeigen
-/öffnen <Nr>     ein früheres Gespräch fortsetzen
-/hilfe           diese Hilfe
-/ende            beenden (auch Strg+D)
-Strg+C           laufende Antwort abbrechen"""
 
-
-def dim(text: str) -> str:
-    return f"\033[2m{text}\033[0m" if sys.stdout.isatty() else text
-
-
-async def answer(chat: Conversation, text: str, profile: Profile, context_tokens: int) -> None:
-    start = time.monotonic()
-    first: float | None = None
-    thinking = False
-    async with aclosing(chat.ask(text, profile)) as events:
-        async for event in events:
-            match event:
-                case ThinkingDelta() if not thinking:
-                    thinking = True
-                    print(dim("denkt nach ..."), flush=True)
-                case ThinkingStopped():
-                    print(dim("[Denklimit erreicht, antworte jetzt direkt; Ergebnis bitte prüfen]"))
-                case TextDelta(text=delta):
-                    first = first or time.monotonic() - start
-                    print(delta, end="", flush=True)
-                case Finished() as end:
-                    print()
-                    if first is None:
-                        print("Das Modell hat keine Antwort geliefert. Bitte formuliere es anders.")
-                    elif end.reason == "length":
-                        print(dim("[Antwort wegen Längenlimit abgeschnitten]"))
-                    print(
-                        dim(
-                            f"[{first or 0:.1f} s bis zum Start, {end.tokens_per_second:.0f} Tok/s]"
-                        )
-                    )
-                    if end.prompt_tokens + end.output_tokens > context_tokens * 0.75:
-                        print("Das Gespräch wird sehr lang. Mit /neu beginnst du ein neues.")
-                case _:
-                    pass
+def prompt(name: str, /, **values: str) -> str:
+    text = files("cgd").joinpath(f"prompts/{name}.md").read_text("utf-8")
+    for key, value in values.items():
+        text = text.replace(f"{{{key}}}", value)
+    return text
 
 
 def system_prompt(name: str) -> str:
-    template = files("cgd").joinpath("prompts/system.md").read_text("utf-8")
-    return template.replace("{name}", name)
+    return prompt("system", name=name)
 
 
-async def warn_if_not_on_gpu(model: OllamaModel) -> None:
-    share = await model.gpu_share()
-    if share is not None and share < 0.999:
-        print(
-            f"Achtung: Nur {share:.0%} des Modells liegen auf der GPU, Antworten sind langsamer. "
-            "Schließe andere GPU-Programme."
+def serve(
+    settings: Settings, *, open_browser: bool = False, stop_with_parent: bool = False
+) -> None:
+    """Run the service until it is interrupted."""
+    listener = _listen(settings.port)
+    store = SqliteStore(settings.data_dir)
+    try:
+        model = OllamaModel(settings)
+        orchestrator = Orchestrator(
+            ModelGateway(model, settings),
+            store,
+            settings,
+            system_prompt(settings.assistant_name),
+            prompt("summarise"),
         )
+        auth = Auth(load_or_create_token(settings.data_dir / "token"), settings.port)
+        app = create_app(settings, orchestrator, auth, model.gpu_share)
+        server = uvicorn.Server(
+            uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=3)
+        )
+        if open_browser:
+            # The socket already accepts connections, so the browser cannot be too early.
+            url = f"http://localhost:{settings.port}/login?code={auth.new_code()}"
+            print(f"{settings.assistant_name} läuft auf http://localhost:{settings.port}")
+            print("Beenden mit Strg+C", flush=True)
+            _browse(url)
+        if stop_with_parent:
+            threading.Thread(target=_stop_at_end_of_input, args=(server,), daemon=True).start()
+        server.run(sockets=[listener])
+    except KeyboardInterrupt:
+        pass
+    finally:
+        store.close()
+        listener.close()
 
 
-def shorten(text: str, width: int = 60) -> str:
-    line = " ".join(text.split())
-    return line if len(line) <= width else line[: width - 1] + "…"
+def _listen(port: int) -> socket.socket:
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        listener.bind(("127.0.0.1", port))
+        listener.listen()
+    except OSError as e:
+        listener.close()
+        raise ServiceError(
+            f"Port {port} ist nicht verfügbar ({e.strerror}). Mit CGD_PORT wählst du einen anderen."
+        ) from e
+    return listener
 
 
-def list_sessions(store: SqliteStore) -> None:
-    sessions = store.sessions(limit=20)
-    if not sessions:
-        print("Noch keine Gespräche gespeichert.")
-    for s in sessions:
-        print(f"{s.id:>4}  {s.last_active.astimezone():%d.%m.%Y %H:%M}  {shorten(s.title)}")
+def _browse(url: str) -> None:
+    if not webbrowser.open(url):
+        print(f"Öffne diesen einmal gültigen Link: {url}", flush=True)
 
 
-def open_session(chat: Conversation, store: SqliteStore, number: str) -> None:
-    if not (number.isdecimal() and store.turns(int(number))):
-        print("Dieses Gespräch gibt es nicht. /gespräche zeigt die Nummern.")
+def _stop_at_end_of_input(server: uvicorn.Server) -> None:
+    """The input is a pipe from the terminal client and ends when that process ends."""
+    while os.read(sys.stdin.fileno(), 1024):
+        pass
+    server.should_exit = True
+
+
+@contextmanager
+def _running_service(settings: Settings) -> Generator[Service]:
+    """Use the service that is already running, or run one as long as it is needed."""
+    service = Service(settings.port, settings.data_dir / "token")
+    if service.is_running():
+        yield service
         return
-    chat.open(int(number))
-    show_resumed(chat)
-
-
-def show_resumed(chat: Conversation) -> None:
-    print(dim(f"Gespräch wird fortgesetzt: {shorten(chat.turns[0].question)}"))
-    last = chat.turns[-1]
-    if not last.answer:
-        print(f"Unbeantwortet geblieben: {shorten(last.question)}")
-
-
-def run(settings: Settings, store: SqliteStore) -> None:
-    model = OllamaModel(settings)
-    chat = Conversation(
-        ModelGateway(model, settings), store, system_prompt(settings.assistant_name)
+    process = subprocess.Popen(
+        [sys.executable, "-m", "cgd.app", "serve", "--stop-with-parent"],
+        stdin=subprocess.PIPE,
+        start_new_session=True,  # Ctrl+C in the terminal must not reach the service.
     )
-    gpu_checked = False
-    print(f"{settings.assistant_name} ({settings.model}), /hilfe zeigt die Befehle")
-    if recent := store.sessions(limit=1):
-        chat.open(recent[0].id)
-        show_resumed(chat)
-    with asyncio.Runner() as runner:
+    try:
+        deadline = time.monotonic() + 20
+        while not service.is_running():
+            if process.poll() is not None:
+                raise ServiceError("Der CGD-Dienst konnte nicht starten.")
+            if time.monotonic() > deadline:
+                raise ServiceError("Der CGD-Dienst startet nicht rechtzeitig.")
+            time.sleep(0.05)
+        yield service
+    finally:
+        assert process.stdin
+        process.stdin.close()
         try:
-            while True:
-                try:
-                    text = input("\n> ").strip()
-                except (EOFError, KeyboardInterrupt):
-                    print()
-                    return
-                profile = Profile.CHAT
-                command, _, rest = text.partition(" ")
-                if command == "/denken" and rest.strip():
-                    text, profile = rest.strip(), Profile.REASON
-                elif command == "/ende":
-                    return
-                elif command == "/neu":
-                    chat.start_new()
-                    print("Neues Gespräch.")
-                    continue
-                elif command == "/gespräche":
-                    list_sessions(store)
-                    continue
-                elif command == "/öffnen":
-                    open_session(chat, store, rest.strip())
-                    continue
-                elif command in ("/hilfe", "/denken"):
-                    print(HELP)
-                    continue
-                elif not text:
-                    continue
-                try:
-                    runner.run(answer(chat, text, profile, settings.context_tokens))
-                    if not gpu_checked:
-                        runner.run(warn_if_not_on_gpu(model))
-                        gpu_checked = True
-                except KeyboardInterrupt:
-                    print(dim("\n[abgebrochen]"))
-                except (ModelError, StorageError) as e:
-                    print(f"\nFehler: {e}")
-        finally:
-            runner.run(model.aclose())
+            process.wait(10)
+        except subprocess.TimeoutExpired:
+            process.kill()
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(prog="cgd", description="Dein persönlicher Assistent")
+    commands = parser.add_subparsers(dest="command", metavar="")
+    commands.add_parser("chat", help="Chat im Terminal (Standard)")
+    commands.add_parser("web", help="Weboberfläche starten und im Browser öffnen")
+    background = commands.add_parser("serve", help="nur den Dienst starten")
+    background.add_argument("--stop-with-parent", action="store_true", help=argparse.SUPPRESS)
+    arguments = parser.parse_args()
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+
     try:
         settings = Settings()
     except (ValidationError, ValueError) as e:
         sys.exit(f"Ungültige Konfiguration (CGD_*-Variablen oder {USER_CONFIG}):\n{e}")
     try:
-        store = SqliteStore(settings.data_dir)
-        try:
-            run(settings, store)
-        finally:
-            store.close()
-    except StorageError as e:
+        match arguments.command:
+            case "web":
+                service = Service(settings.port, settings.data_dir / "token")
+                if service.is_running():
+                    _browse(service.login_url())
+                else:
+                    serve(settings, open_browser=True)
+            case "serve":
+                serve(settings, stop_with_parent=arguments.stop_with_parent)
+            case _:
+                with _running_service(settings) as service:
+                    Terminal(service).run()
+    except (ServiceError, StorageError) as e:
         sys.exit(f"Fehler: {e}")
+
+
+if __name__ == "__main__":
+    main()

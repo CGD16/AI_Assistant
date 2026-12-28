@@ -25,6 +25,18 @@ tasks = Table(
     sqlite_autoincrement=True,
 )
 
+summaries = Table(
+    "summaries",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("session_id", Integer, ForeignKey("sessions.id", ondelete="CASCADE"), nullable=False),
+    Column("up_to_task_id", Integer, ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False),
+    Column("content", Text, nullable=False),
+    Column("created_at", Text, nullable=False),
+    Index("ix_summaries_session", "session_id"),
+    sqlite_autoincrement=True,
+)
+
 messages = Table(
     "messages",
     metadata,

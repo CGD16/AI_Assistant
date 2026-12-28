@@ -1,0 +1,96 @@
+"""Decides what the model sees of a conversation.
+
+Ollama only reuses its cache for an unchanged beginning of the prompt. The context therefore
+grows at the end and is shortened rarely and in large steps, instead of a little on every turn.
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from cgd.domain.errors import RequestError
+from cgd.domain.models import Message, Summary, TaskState, Turn
+
+INCOMPLETE = " [Antwort hier abgebrochen]"
+
+
+@dataclass(frozen=True, slots=True)
+class Context:
+    messages: tuple[Message, ...]
+    omitted_turns: int
+
+
+def estimate_tokens(text: str) -> int:
+    """Deliberately high: German text has about 4.5 characters per token."""
+    return len(text.encode()) // 3 + 8
+
+
+def build_context(
+    turns: Sequence[Turn], summary: Summary | None, question: str, limit: int
+) -> Context:
+    # The summary contains user text, so it must not gain the authority of the system prompt.
+    head = (
+        (
+            Message("user", f"Zusammenfassung unseres bisherigen Gesprächs:\n{summary.text}"),
+            Message("assistant", "Danke, ich knüpfe daran an."),
+        )
+        if summary
+        else ()
+    )
+    free = limit - _cost(head) - estimate_tokens(question)
+    if free < 0:
+        raise RequestError("Die Nachricht ist zu lang. Bitte teile sie auf.")
+    relevant = _relevant(turns, summary)
+    kept = _newest_within(relevant, free)
+    history = tuple(m for turn in kept for m in _messages(turn))
+    return Context((*head, *history, Message("user", question)), len(relevant) - len(kept))
+
+
+def turns_to_summarise(
+    turns: Sequence[Turn], summary: Summary | None, above: int, keep: int, limit: int
+) -> Sequence[Turn]:
+    """The older turns, once all turns together exceed `above`; at most `limit` tokens."""
+    relevant = _relevant(turns, summary)
+    if sum(map(_turn_cost, relevant)) <= above:
+        return ()
+    recent = max(1, len(_newest_within(relevant, keep)))
+    old = relevant[: len(relevant) - recent]
+    while old and sum(map(_turn_cost, old)) > limit:
+        old = old[:-1]
+    return old
+
+
+def transcript(turns: Sequence[Turn], summary: Summary | None) -> str:
+    parts = [f"Bisherige Zusammenfassung:\n{summary.text}"] if summary else []
+    for turn in turns:
+        question, answer = _messages(turn)
+        parts.append(f"Nutzer: {question.content}\n\nAssistent: {answer.content}")
+    return "\n\n".join(parts)
+
+
+def _relevant(turns: Sequence[Turn], summary: Summary | None) -> Sequence[Turn]:
+    """Turns without an answer are left out: the model expects alternating roles."""
+    start = summary.up_to_turn if summary else 0
+    return [t for t in turns if t.id > start and t.answer]
+
+
+def _newest_within(turns: Sequence[Turn], budget: int) -> Sequence[Turn]:
+    count = 0
+    for turn in reversed(turns):
+        budget -= _turn_cost(turn)
+        if budget < 0:
+            break
+        count += 1
+    return turns[len(turns) - count :]
+
+
+def _messages(turn: Turn) -> tuple[Message, Message]:
+    suffix = "" if turn.state is TaskState.COMPLETED else INCOMPLETE
+    return Message("user", turn.question), Message("assistant", turn.answer + suffix)
+
+
+def _turn_cost(turn: Turn) -> int:
+    return _cost(_messages(turn))
+
+
+def _cost(messages: Sequence[Message]) -> int:
+    return sum(estimate_tokens(m.content) for m in messages)

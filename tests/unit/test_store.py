@@ -11,14 +11,14 @@ from alembic.migration import MigrationContext
 from sqlalchemy import create_engine
 
 from cgd.domain.errors import StorageError
-from cgd.domain.models import Profile, TaskState
+from cgd.domain.models import Profile, Summary, TaskState
 from cgd.storage.schema import metadata
 from cgd.storage.store import SqliteStore
 
 WRITER = """
 import sys
 from pathlib import Path
-from cgd.domain.models import Profile, TaskState
+from cgd.domain.models import Profile, Summary, TaskState
 from cgd.storage.store import SqliteStore
 store = SqliteStore(Path(sys.argv[1]))
 session = None
@@ -62,6 +62,16 @@ def test_sessions_are_ordered_by_last_use(tmp_path: Path):
     store.begin_turn(first.session_id, "nochmal", Profile.CHAT)
     assert [(s.title, s.turns) for s in store.sessions(10)] == [("erste", 2), ("zweite", 1)]
     assert len(store.sessions(1)) == 1
+    store.close()
+
+
+def test_newest_summary_counts(tmp_path: Path):
+    store = SqliteStore(tmp_path)
+    ref = store.begin_turn(None, "F", Profile.CHAT)
+    assert store.summary(ref.session_id) is None
+    store.save_summary(ref.session_id, Summary(ref.turn_id, "alt"))
+    store.save_summary(ref.session_id, Summary(ref.turn_id, "neu"))
+    assert store.summary(ref.session_id) == Summary(ref.turn_id, "neu")
     store.close()
 
 

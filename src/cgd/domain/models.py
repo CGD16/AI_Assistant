@@ -11,6 +11,7 @@ class Profile(StrEnum):
     CHAT = "chat"
     REASON = "reason"
     TOOLS = "tools"
+    BACKGROUND = "background"
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +45,7 @@ class ChatRequest:
     profile: Profile = Profile.CHAT
     tools: tuple[ToolSchema, ...] = ()
     json_schema: Mapping[str, Any] | None = None
+    max_output_tokens: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,15 +90,24 @@ class TaskState(StrEnum):
 class Turn:
     """A question and what was shown as its answer, which is partial unless completed."""
 
+    id: int
     question: str
     answer: str
     state: TaskState
 
 
 @dataclass(frozen=True, slots=True)
+class Summary:
+    """Replaces all turns up to and including `up_to_turn` in the model's context."""
+
+    up_to_turn: int
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
 class TurnRef:
     session_id: int
-    task_id: int
+    turn_id: int
 
 
 @dataclass(frozen=True, slots=True)

@@ -101,7 +101,7 @@ class OllamaModel:
             ],
             "options": {
                 "num_ctx": self._settings.context_tokens,
-                "num_predict": profile.max_output_tokens,
+                "num_predict": request.max_output_tokens or profile.max_output_tokens,
                 "temperature": profile.temperature,
                 # The model's default of 1.5 distorts JSON and tool arguments.
                 "presence_penalty": 0,

@@ -471,12 +471,15 @@ Requires [uv](https://docs.astral.sh/uv/) and a running [Ollama](https://ollama.
 ```bash
 ollama pull qwen3.5:27b
 uv sync
+uv run cgd web             # chat in the browser, http://localhost:8765
 uv run cgd                 # chat in the terminal, /hilfe lists the commands
 uv run pytest              # unit tests
 uv run pytest -m gpu       # tests against the real model
 ```
 
-Settings can be changed in `~/.config/cgd/config.toml` or with `CGD_*` environment variables, for example `CGD_MODEL`. Conversations are stored unencrypted in `~/.local/share/cgd/cgd.db`. The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Settings can be changed in `~/.config/cgd/config.toml` or with `CGD_*` environment variables, for example `CGD_MODEL`. Both can run at the same time and share their conversations. The service only accepts connections from this computer, and a browser has to be signed in once through `uv run cgd web`.
+
+Conversations are stored unencrypted in `~/.local/share/cgd/cgd.db`. The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ---
 
@@ -484,9 +487,9 @@ Settings can be changed in `~/.config/cgd/config.toml` or with `CGD_*` environme
 
 <badge color="info">Phase 1 in progress</badge>
 
-The architecture is defined. A first text chat with a local model works; conversations are saved and can be resumed.
+The architecture is defined. Text chat with a local model works in the browser and in the terminal; conversations are saved, and long ones are shortened automatically.
 
-Next in Phase 1: the orchestrator and the background daemon.
+Next: image input and traces, then tools with permissions (Phase 2).
 
 Future development will follow the incremental roadmap described above.
 

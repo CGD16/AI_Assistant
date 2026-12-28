@@ -33,6 +33,7 @@ def _default_profiles() -> dict[Profile, ProfileSettings]:
         Profile.REASON: ProfileSettings(
             temperature=0.6, max_output_tokens=6000, max_thinking_tokens=3000
         ),
+        Profile.BACKGROUND: ProfileSettings(temperature=0, max_output_tokens=1200),
         Profile.TOOLS: ProfileSettings(temperature=0.2, max_output_tokens=1500),
     }
 
@@ -50,6 +51,11 @@ class Settings(BaseSettings):
     model: str = "qwen3.5:27b"
     # Ollama reloads the model when this changes, so every request uses the same value.
     context_tokens: int = Field(default=32768, gt=0)
+    # Above the first value, older turns are summarised until only the second value remains.
+    summarise_above_tokens: int = Field(default=16000, gt=0)
+    keep_recent_tokens: int = Field(default=6000, gt=0)
+    summarise_after_idle_s: float = Field(default=5, ge=0)
+    port: int = Field(default=8765, ge=1024, le=65535)
     connect_timeout_s: float = 5
     first_token_timeout_s: float = 60
     token_gap_timeout_s: float = 30

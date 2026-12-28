@@ -6,6 +6,7 @@ from cgd.domain.models import (
     ModelEvent,
     Profile,
     SessionInfo,
+    Summary,
     TaskState,
     Turn,
     TurnRef,
@@ -33,6 +34,12 @@ class ConversationStore(Protocol):
     def turns(self, session_id: int) -> Sequence[Turn]:
         """All turns of a session in order, including those that ended without an answer."""
         ...
+
+    def summary(self, session_id: int) -> Summary | None:
+        """The newest summary of a session."""
+        ...
+
+    def save_summary(self, session_id: int, summary: Summary) -> None: ...
 
     def sessions(self, limit: int) -> Sequence[SessionInfo]:
         """The most recently used sessions first."""

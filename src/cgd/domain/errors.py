@@ -2,6 +2,10 @@ class StorageError(Exception):
     """Saved data could not be read or written. The message is safe to show to the user."""
 
 
+class RequestError(Exception):
+    """A request cannot be accepted. The message is safe to show to the user."""
+
+
 class ModelError(Exception):
     """The model could not answer. The message is safe to show to the user."""
 
