@@ -790,6 +790,10 @@ Three synthetic German sentences, partly with English technical terms, while `qw
 
 **Choice: Whisper turbo on the GPU, Parakeet on the CPU as fallback** when VRAM is needed. The sample is tiny and synthetic, and some errors came from the test voice: when Qwen3-TTS spoke the mixed sentence, Whisper recognised the technical term that it had missed with Piper **[M]**. Phase 3 begins with a recording of about 50 of your own commands.
 
+**Implemented so far** (`cgd/speech/`, `web/recorder.js`): push-to-talk in the page, so it works in the app and in the browser without a separate voice client. The page records, converts to 16 kHz and sends the recording when it ends; the text goes into the input field. Measured beside the loaded LLM **[M]**: 50–150 ms per sentence, 1.2–1.3 GB VRAM, 2.0 s to load the model, which happens while the user is speaking.
+
+**Long recordings must be divided.** Given 264–322 s of varied sentences at once, Whisper turbo silently left out up to about a third of them, with every setting tried. Divided at pauses with Silero VAD into single phrases, all sentences arrived, in about 3.7 s **[M]**. Preferred words (`hotwords`) did not help and made recognition slightly worse.
+
 **Known dependency problem:** `faster-whisper` 1.2.1 (last released October 2025) fails with PyAV 19.1 when it opens a file **[M]**. Passing a NumPy array avoids the faulty path, and that is what a microphone pipeline does anyway. Pin `av` regardless.
 
 ### 10.3 Latency budget

@@ -65,6 +65,7 @@ class Settings(BaseSettings):
     summarise_above_tokens: int = Field(default=16000, gt=0)
     keep_recent_tokens: int = Field(default=6000, gt=0)
     summarise_after_idle_s: float = Field(default=5, ge=0)
+    speech_language: str = "de"  # empty: recognised for every recording
     port: int = Field(default=8765, ge=1024, le=65535)
     connect_timeout_s: float = 5
     first_token_timeout_s: float = 60

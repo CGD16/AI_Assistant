@@ -21,12 +21,13 @@ from cgd.api.server import create_app
 from cgd.clients.connection import Service, ServiceError
 from cgd.clients.terminal import Terminal
 from cgd.config import USER_CONFIG, Settings
-from cgd.domain.errors import StorageError
+from cgd.domain.errors import SpeechError, StorageError
 from cgd.llm.gateway import ModelGateway
 from cgd.llm.ollama import OllamaModel
 from cgd.orchestrator.service import Orchestrator
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope, display
+from cgd.speech.recognition import SpeechRecognizer
 from cgd.storage.store import SqliteStore
 from cgd.tools.attachments import Attachments
 from cgd.tools.desktop import DesktopTools
@@ -50,6 +51,19 @@ def system_prompt(settings: Settings, scope: FileScope) -> str:
         read_dirs=", ".join(map(display, scope.read_dirs)),
         write_dir=display(scope.write_dir),
     )
+
+
+def speech_recognizer(settings: Settings) -> SpeechRecognizer:
+    folder = settings.data_dir / "models" / "whisper-large-v3-turbo"
+    return SpeechRecognizer(folder, settings.speech_language)
+
+
+def install_speech(settings: Settings) -> None:
+    speech = speech_recognizer(settings)
+    if not speech.is_installed:
+        print("Das Sprachmodell wird geladen (1,6 GB) …", flush=True)
+        speech.install()
+    print("Das Sprachmodell ist installiert. Die Spracheingabe funktioniert ohne Internet.")
 
 
 def serve(
@@ -80,7 +94,14 @@ def serve(
             AssistantPolicy(scope),
         )
         auth = Auth(load_or_create_token(settings.data_dir / "token"), settings.port)
-        app = create_app(settings, orchestrator, auth, model.gpu_share, Attachments(scope))
+        app = create_app(
+            settings,
+            orchestrator,
+            auth,
+            model.gpu_share,
+            Attachments(scope),
+            speech_recognizer(settings),
+        )
         server = uvicorn.Server(
             uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=3)
         )
@@ -162,6 +183,7 @@ def main() -> None:
     commands.add_parser("app", help="App in einem eigenen Fenster")
     commands.add_parser("chat", help="Chat im Terminal (Standard)")
     commands.add_parser("web", help="Weboberfläche starten und im Browser öffnen")
+    commands.add_parser("get-speech", help="Sprachmodell für die Spracheingabe laden")
     background = commands.add_parser("serve", help="nur den Dienst starten")
     background.add_argument("--stop-with-parent", action="store_true", help=argparse.SUPPRESS)
     arguments = parser.parse_args()
@@ -185,12 +207,14 @@ def main() -> None:
                     _browse(service.login_url())
                 else:
                     serve(settings, open_browser=True)
+            case "get-speech":
+                install_speech(settings)
             case "serve":
                 serve(settings, stop_with_parent=arguments.stop_with_parent)
             case _:
                 with _running_service(settings) as service:
                     Terminal(service).run()
-    except (ServiceError, StorageError) as e:
+    except (ServiceError, SpeechError, StorageError) as e:
         sys.exit(f"Fehler: {e}")
 
 

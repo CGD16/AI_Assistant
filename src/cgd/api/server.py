@@ -14,8 +14,9 @@ from cgd import protocol as p
 from cgd.api.auth import COOKIE, Auth
 from cgd.api.gpu import read_gpu
 from cgd.config import Settings
-from cgd.domain.errors import RequestError, StorageError, ToolError
+from cgd.domain.errors import RequestError, SpeechError, StorageError, ToolError
 from cgd.orchestrator.service import Orchestrator
+from cgd.speech.recognition import MAX_SECONDS, SAMPLE_RATE, SpeechRecognizer
 from cgd.tools.attachments import Attachments
 
 CSP = (
@@ -33,6 +34,7 @@ def create_app(
     auth: Auth,
     gpu_share: Callable[[], Awaitable[float | None]],
     attachments: Attachments,
+    speech: SpeechRecognizer,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
@@ -129,6 +131,28 @@ def create_app(
             return {"path": await attachments.save(name, request.stream())}
         except ToolError as e:
             raise HTTPException(400, str(e)) from e
+
+    @app.post("/api/speech/prepare", dependencies=protected)
+    async def prepare_speech() -> dict[str, int]:
+        """Called when a recording begins, so that the model is ready when it ends."""
+        try:
+            await asyncio.to_thread(speech.prepare)
+        except SpeechError as e:
+            raise HTTPException(409, str(e)) from e
+        return {"sample_rate": SAMPLE_RATE, "max_seconds": MAX_SECONDS}
+
+    @app.post("/api/speech", dependencies=protected)
+    async def recognise_speech(request: Request) -> dict[str, str]:
+        """The recording is only kept in memory and forgotten afterwards."""
+        recording = bytearray()
+        async for chunk in request.stream():
+            recording += chunk
+            if len(recording) > (MAX_SECONDS + 1) * SAMPLE_RATE * 2:
+                raise HTTPException(413, "Die Aufnahme ist zu lang.")
+        try:
+            return {"text": await asyncio.to_thread(speech.transcribe, bytes(recording))}
+        except SpeechError as e:
+            raise HTTPException(409, str(e)) from e
 
     @app.websocket("/ws")
     async def websocket(socket: WebSocket) -> None:

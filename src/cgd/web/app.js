@@ -579,6 +579,7 @@ const stop = () => { if (active && isOpen()) send({ type: "task.cancel", task_id
 $("stop").addEventListener("click", stop);
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || $("delete").open) return;
+  if (recording) return void stopRecording(false);
   if ($("sidebar").classList.contains("open")) openMenu(false);
   else stop();
 });
@@ -591,6 +592,146 @@ document.querySelector("main").addEventListener("click", (event) => {
 window.addEventListener("hashchange", () => {
   $("error").textContent = "";
   if (isOpen()) attachFromAddress();
+});
+
+// Speaking instead of typing. The text appears in the input field and is not sent by itself.
+
+let recording = null; // { stream, context, chunks, started, timer, limit }
+let speechBusy = false; // while starting, and while the speech is being recognised
+
+function showSpeak(label, title = "Sprechen statt tippen (F9)") {
+  $("speak").textContent = label;
+  $("speak").title = title;
+  $("speak").disabled = speechBusy;
+  $("speak").classList.toggle("recording", recording !== null);
+}
+
+async function speech(path, body) {
+  let response;
+  try {
+    response = await fetch(path, { method: "POST", body });
+  } catch {
+    throw new Error("Keine Verbindung zum Dienst.");
+  }
+  const answer = await response.json();
+  if (!response.ok) throw new Error(answer.detail);
+  return answer;
+}
+
+async function startRecording() {
+  if (recording || speechBusy) return;
+  $("error").textContent = "";
+  speechBusy = true;
+  showSpeak("Moment …");
+  let stream = null;
+  try {
+    // Loading the model takes a second, but the user should be able to speak at once.
+    const ready = speech("/api/speech/prepare");
+    ready.catch(() => {});
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+    } catch (error) {
+      await ready; // a missing model is the more helpful message
+      throw new Error(error.name === "NotAllowedError"
+        ? "Der Zugriff auf das Mikrofon wurde nicht erlaubt." : "Kein Mikrofon gefunden.");
+    }
+    const context = new AudioContext();
+    await context.audioWorklet.addModule("/static/recorder.js");
+    const node = new AudioWorkletNode(context, "recorder", { numberOfOutputs: 0 });
+    const current = { stream, context, chunks: [], started: Date.now(), limit: 300 };
+    node.port.onmessage = ({ data }) => {
+      current.chunks.push(data);
+      const level = Math.sqrt(data.reduce((sum, value) => sum + value * value, 0) / data.length);
+      $("speak").style.setProperty("--level", Math.min(1, level * 8).toFixed(2));
+    };
+    context.createMediaStreamSource(stream).connect(node);
+    recording = current;
+    current.timer = setInterval(showDuration, 250);
+    speechBusy = false;
+    showDuration();
+    ready.then(({ max_seconds }) => { current.limit = max_seconds; }, (error) => {
+      if (recording !== current) return;
+      stopRecording(false);
+      $("error").textContent = error.message;
+    });
+  } catch (error) {
+    for (const track of stream?.getTracks() ?? []) track.stop();
+    speechBusy = false;
+    showSpeak("Sprechen");
+    $("error").textContent = error.message;
+  }
+}
+
+function showDuration() {
+  const seconds = Math.floor((Date.now() - recording.started) / 1000);
+  showSpeak(`Fertig ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`,
+    "Aufnahme beenden (F9), verwerfen mit Escape");
+  if (seconds >= recording.limit) stopRecording(true);
+}
+
+async function stopRecording(use) {
+  const { stream, context, chunks, timer } = recording;
+  recording = null;
+  clearInterval(timer);
+  for (const track of stream.getTracks()) track.stop(); // also ends the microphone indicator
+  const rate = context.sampleRate;
+  context.close();
+  speechBusy = use;
+  showSpeak(use ? "Erkennt …" : "Sprechen");
+  if (!use) return;
+  try {
+    const { text } = await speech("/api/speech", await toRecording(chunks, rate));
+    if (text) insertText(text);
+    else $("error").textContent = "Ich habe nichts verstanden.";
+  } catch (error) {
+    $("error").textContent = error.message;
+  }
+  speechBusy = false;
+  showSpeak("Sprechen");
+}
+
+// 16 kHz with 16 bits per sample, which is what speech recognition works with.
+async function toRecording(chunks, rate) {
+  const length = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  if (!length) return new Int16Array(0);
+  const offline = new OfflineAudioContext(1, Math.ceil(length * 16000 / rate), 16000);
+  const buffer = offline.createBuffer(1, length, rate);
+  let position = 0;
+  for (const chunk of chunks) {
+    buffer.copyToChannel(chunk, 0, position);
+    position += chunk.length;
+  }
+  const source = offline.createBufferSource();
+  source.buffer = buffer;
+  source.connect(offline.destination);
+  source.start();
+  const samples = (await offline.startRendering()).getChannelData(0);
+  return Int16Array.from(samples, (value) => Math.max(-1, Math.min(1, value)) * 32767);
+}
+
+function insertText(text) {
+  const input = $("input");
+  const before = input.value.slice(0, input.selectionStart);
+  const after = input.value.slice(input.selectionEnd);
+  const space = (left, right) => (left && right && !/\s$/.test(left) && !/^\s/.test(right) ? " " : "");
+  const start = before + space(before, text) + text;
+  setInput(start + space(text, after) + after);
+  input.focus();
+  input.setSelectionRange(start.length, start.length);
+}
+
+const toggleRecording = () => (recording ? stopRecording(true) : startRecording());
+$("speak").addEventListener("click", toggleRecording);
+let keyDownAt = 0;
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "F9" || event.repeat || $("delete").open) return;
+  event.preventDefault();
+  keyDownAt = recording ? 0 : Date.now();
+  toggleRecording();
+});
+document.addEventListener("keyup", (event) => {
+  // A short press switches; whoever holds the key down wants to speak as long as it is held.
+  if (event.key === "F9" && keyDownAt && Date.now() - keyDownAt > 600 && recording) stopRecording(true);
 });
 
 updateControls();

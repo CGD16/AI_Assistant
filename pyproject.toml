@@ -7,7 +7,10 @@ requires-python = ">=3.13,<3.14"
 dependencies = [
     "alembic>=1.16",
     "fastapi>=0.169",
+    "faster-whisper>=1.2.1",
     "httpx>=0.28",
+    "nvidia-cublas-cu12>=12.9.3.13 ; sys_platform == 'linux'",
+    "nvidia-cudnn-cu12>=9,<10 ; sys_platform == 'linux'",
     "openpyxl>=3.1",
     "pillow>=11",
     "pydantic>=2.14",
@@ -73,7 +76,7 @@ layers = [
     "cgd.app",
     "cgd.api | cgd.clients",
     "cgd.orchestrator",
-    "cgd.llm | cgd.storage | cgd.tools",
+    "cgd.llm | cgd.storage | cgd.tools | cgd.speech",
     "cgd.policy",
     "cgd.config",
     "cgd.protocol",
@@ -104,7 +107,7 @@ allow_indirect_imports = true
 name = "The orchestrator only knows ports, not implementations"
 type = "forbidden"
 source_modules = ["cgd.orchestrator"]
-forbidden_modules = ["cgd.llm", "cgd.storage", "cgd.tools", "cgd.policy"]
+forbidden_modules = ["cgd.llm", "cgd.storage", "cgd.tools", "cgd.speech", "cgd.policy"]
 
 [[tool.importlinter.contracts]]
 name = "Clients only use the protocol"
@@ -116,5 +119,6 @@ forbidden_modules = [
     "cgd.llm",
     "cgd.storage",
     "cgd.tools",
+    "cgd.speech",
     "cgd.policy",
 ]

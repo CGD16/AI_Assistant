@@ -14,6 +14,7 @@ from cgd.llm.fake import FakeModel
 from cgd.orchestrator.service import Orchestrator
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope
+from cgd.speech.recognition import SpeechRecognizer
 from cgd.storage.store import SqliteStore
 from cgd.tools import attachments
 from cgd.tools.attachments import Attachments
@@ -28,6 +29,14 @@ BEARER = {"Authorization": f"Bearer {TOKEN}"}
 ORIGIN = "http://localhost:8765"
 # The test client would otherwise send "testserver", which is always rejected.
 HOST = {"Host": "localhost:8765"}
+
+
+class FakeSpeech(SpeechRecognizer):
+    def __init__(self) -> None:
+        super().__init__(Path("/gibt/es/nicht"), "de")
+
+    def transcribe(self, recording: bytes) -> str:
+        return f"{len(recording)} Bytes"
 
 
 @pytest.fixture
@@ -47,7 +56,9 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         DesktopTools(scope),
     )
     orchestrator = Orchestrator(model, store, settings, "s", "s", tools, AssistantPolicy(scope))
-    app = create_app(settings, orchestrator, Auth(TOKEN, 8765), share, Attachments(scope))
+    app = create_app(
+        settings, orchestrator, Auth(TOKEN, 8765), share, Attachments(scope), FakeSpeech()
+    )
     with TestClient(app, base_url=ORIGIN) as client:
         yield client
     store.close()
@@ -179,3 +190,15 @@ def test_deleting_a_session_keeps_or_removes_added_files(client: TestClient):
     assert {p.name for p in folder.iterdir()} == {"b.txt", "fremd.txt"}
     assert client.get("/api/sessions", headers=BEARER).json() == []
     assert client.delete("/api/sessions/2", headers=BEARER).status_code == 409
+
+
+def test_recordings_are_recognised_for_signed_in_clients_only(client: TestClient):
+    assert client.post("/api/speech", content=bytes(100)).status_code == 401
+    evil = {**BEARER, "Origin": "https://evil.example"}
+    assert client.post("/api/speech", content=bytes(100), headers=evil).status_code == 401
+    answer = client.post("/api/speech", content=bytes(100), headers=BEARER)
+    assert answer.json() == {"text": "100 Bytes"}
+    too_long = bytes(32_000 * 302)
+    assert client.post("/api/speech", content=too_long, headers=BEARER).status_code == 413
+    missing = client.post("/api/speech/prepare", headers=BEARER)
+    assert missing.status_code == 409 and "get-speech" in missing.json()["detail"]

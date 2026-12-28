@@ -24,3 +24,7 @@ class ModelNotFound(ModelError):
 
 class ModelTimeout(ModelError):
     """The model server stopped responding."""
+
+
+class SpeechError(Exception):
+    """Speech could not be recognised. The message is safe to show to the user."""

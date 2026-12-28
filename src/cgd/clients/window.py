@@ -11,6 +11,7 @@ from PySide6.QtWebEngineCore import (
     QWebEngineNavigationRequest,
     QWebEngineNewWindowRequest,
     QWebEnginePage,
+    QWebEnginePermission,
     QWebEngineProfile,
 )
 from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -43,7 +44,19 @@ def show(service: Service) -> None:
         if (url.scheme(), url.host(), url.port()) != (start.scheme(), start.host(), start.port()):
             request.reject()
 
+    def allow_microphone(permission: QWebEnginePermission) -> None:
+        """The page only asks after a click on its button. Nothing else is permitted."""
+        wanted = (
+            permission.permissionType() == QWebEnginePermission.PermissionType.MediaAudioCapture
+        )
+        origin = permission.origin()
+        if wanted and (origin.host(), origin.port()) == (start.host(), start.port()):
+            permission.grant()
+        else:
+            permission.deny()
+
     page.navigationRequested.connect(stay)
+    page.permissionRequested.connect(allow_microphone)
     page.newWindowRequested.connect(_open_in_browser)
     page.titleChanged.connect(view.setWindowTitle)
     view.setPage(page)

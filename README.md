@@ -197,6 +197,7 @@ In use today:
 | Web reading | httpx, trafilatura | Loading pages and extracting their text |
 | Document reading | pypdfium2, openpyxl, Pillow, LibreOffice for older formats | Text and page images from PDF, Office files and photos |
 | Interface | HTML, CSS and JavaScript without a build step | Chat in the app and in the browser |
+| Speech recognition | faster-whisper with Whisper large-v3-turbo | Turns speech into text on the GPU |
 | App window | PySide6 with Qt WebEngine | Shows the interface in its own window |
 | Sandbox | bubblewrap, systemd | Runs programs without internet or access to personal files |
 
@@ -204,7 +205,6 @@ Planned:
 
 | Component | Technology | Phase |
 |---|---|---|
-| Speech-to-Text | faster-whisper | 3 |
 | Text-to-Speech | Qwen3-TTS, with Piper as fallback | 3 |
 | Voice activity detection | Silero VAD | 3 |
 | Wake word | LiveKit WakeWord | 3 |
@@ -278,17 +278,17 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 </details>
 
 <details>
-<summary><strong>Phase 3 – Voice Interaction</strong></summary>
+<summary><strong>Phase 3 – Voice Interaction</strong> (in progress)</summary>
 
 **Objective:** Enable natural voice conversations.
 
-- Integrate Speech-to-Text.
-- Integrate Text-to-Speech.
-- Implement microphone input.
-- Add Voice Activity Detection.
-- Implement wake-word detection.
-- Support streaming responses.
-- Add interruption handling.
+- [x] Integrate Speech-to-Text.
+- [ ] Integrate Text-to-Speech.
+- [x] Implement microphone input.
+- [ ] Add Voice Activity Detection.
+- [ ] Implement wake-word detection.
+- [ ] Support streaming responses.
+- [ ] Add interruption handling.
 
 **Expected result:** A voice-enabled personal AI assistant.
 
@@ -390,6 +390,7 @@ AI_Assistant/
 │   ├── llm/              # Ollama, GPU access
 │   ├── policy/           # what is allowed, for files and the web
 │   ├── tools/            # files, web, sandbox, applications
+│   ├── speech/           # speech recognition
 │   ├── storage/          # SQLite and migrations
 │   ├── api/              # HTTP and WebSocket server, sign-in
 │   ├── clients/          # app window, terminal
@@ -490,6 +491,18 @@ App, browser and terminal can be used at the same time and share their conversat
 
 Every change can be undone, as long as the file has not been changed since. The assistant has no tool to delete files.
 
+### Speaking instead of typing
+
+Install the speech model once (1.6 GB, about 1.3 GB of GPU memory while in use):
+
+```bash
+python cgd.py get-speech
+```
+
+Then click *Sprechen* or press F9, speak, and click or press again. F9 can also be held down while speaking, and Escape discards the recording. The text appears in the input field and is only sent when you send it. This works in the app and in the browser, for up to 5 minutes at a time.
+
+Recognition runs on this computer without internet access, and recordings are never stored. If the GPU cannot be used, the processor takes over, which is slower. German is expected by default; `CGD_SPEECH_LANGUAGE` selects another language, and an empty value detects it.
+
 ### Adding files to a message
 
 Files can be dragged into the window, pasted, or chosen with *Datei anhängen*, up to 10 per message and 500 MB each. When the message is sent, they are copied to `~/cgd-workspace/anhaenge`; the originals are not touched. These copies stay until you delete them, for example together with the conversation. Credentials are refused here as well. Folders cannot be added, but the assistant can open those listed above by their path.
@@ -567,7 +580,9 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Adding files to a message by dragging, pasting or choosing | Works |
 | Deleting conversations | Works |
 | Structured logging | Open, Phase 1 |
-| Voice, long-term memory, automation, perception | Planned, Phases 3 to 8 |
+| Speaking instead of typing | Works |
+| Spoken answers, wake word | Planned, Phase 3 |
+| Long-term memory, automation, perception | Planned, Phases 4 to 8 |
 
 Known limits: PDF files on the internet cannot be read yet, only downloaded ones.
 
