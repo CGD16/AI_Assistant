@@ -210,30 +210,34 @@ def create_app(
             settings.question_pause_s,
             conversation_pause_s=settings.conversation_pause_s,
         )
-        is_speech = False
+        speech_state = (False, False)
         try:
             while (message := await socket.receive())["type"] == "websocket.receive":
                 piece = message.get("bytes")
                 if piece is None:
-                    # The page also says when the assistant works or speaks, and whether
-                    # questions need its name.
+                    # The page also says when the assistant works or speaks, what it speaks,
+                    # and whether questions need its name.
                     match message.get("text"):
                         case "busy" | "idle" as state:
                             listener.is_busy = state == "busy"
                         case "direct" | "named" as state:
                             listener.is_direct = state == "direct"
-                            is_speech = False
+                            speech_state = (False, False)
+                        case str() as said if said.startswith("say:"):
+                            listener.says(said[4:][:MAX_CHARACTERS])
                         case _:
                             listener.reset()
-                            is_speech = False
+                            speech_state = (False, False)
                 elif len(piece) > SAMPLE_RATE * 2 * MAX_PIECE_SECONDS:
                     await socket.close(1009)
                     return
                 else:
                     heard = await asyncio.to_thread(listener.hear, piece)
-                    if listener.is_speech != is_speech:
-                        is_speech = listener.is_speech
-                        await socket.send_json({"is_speech": is_speech})
+                    if (listener.is_speech, listener.is_long) != speech_state:
+                        speech_state = listener.is_speech, listener.is_long
+                        await socket.send_json(
+                            {"is_speech": listener.is_speech, "is_long": listener.is_long}
+                        )
                     if heard:
                         await socket.send_json(asdict(heard))
         except SpeechError as e:

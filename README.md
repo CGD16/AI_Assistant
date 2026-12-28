@@ -584,12 +584,13 @@ Addresses in the local network are never loaded. The assistant sees the text of 
 *Gesprächsmodus* at the top right replaces the chat with a dark stage and a face that looks at you, for talking without hands. Entering it opens the microphone and turns reading aloud on; leaving it restores both to what they were. The conversation stays the same: in a new chat you begin a new one, and in an old chat you continue it, with everything said there before. Needs the [speech models](#speaking-instead-of-typing).
 
 - **Just talk.** No name and no click are needed. After a pause of 1.3 seconds, the question is sent. `conversation_pause_s` in the configuration file changes this, for example if you need more time to think.
-- **While CGD works or speaks,** it only reacts to "Stopp" or to its name, as in "CGD, und morgen?". Otherwise it could answer its own voice. Afterwards it listens again by itself.
+- **Interrupt it by talking.** While CGD speaks, it pauses as soon as you say more than a short sound. If it was a sentence, it stops and answers you instead; "Stopp" or "Warte mal" only makes it stop. If you go on talking before it has said anything, both parts become one question.
+- **What does not interrupt it:** coughing, clearing your throat, "ähm", and signs that you are listening, such as "ja, genau" or "okay". It then goes on at the same place. A single word such as "Stopp" is sometimes not understood while it speaks; a short sentence works better.
 - **Status:** next to the way back, you see whether it listens, thinks or speaks. The box there switches the microphone off. The glow pulses while CGD thinks and follows its voice while it speaks.
 - **Nothing is lost:** everything is saved in the current conversation. *Zurück zur Chat-Ansicht* or Escape shows it as text.
 - **What still appears:** requests for approval, because they need a click, and problems, such as a missing microphone.
 
-Everything that is said in the room counts as a question, also a television. The memory also applies here, but it is viewed and changed in the chat, like the settings: *Einstellungen* in the sidebar switches between a male and a female face. The animation stops if the system is set to reduced motion.
+This applies only here; in the chat, "Hey CGD" is still needed. Everything that is said in the room counts as a question, also a television, and it interrupts CGD as well. The memory also applies here, but it is viewed and changed in the chat, like the settings: *Einstellungen* in the sidebar switches between a male and a female face. The animation stops if the system is set to reduced motion.
 
 ### Memory
 

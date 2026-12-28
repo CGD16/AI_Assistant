@@ -15,7 +15,7 @@ class NameListener {
   #speech;
   #ready;
 
-  /** `heard` gets { called, command, is_name_alone, is_stop }, `speech` whether somebody speaks, `ended` a message if listening stopped by itself; `ready` is called when listening begins. */
+  /** `heard` gets { called, command, is_name_alone, is_stop }, `speech` whether somebody speaks and whether for longer than a cough, `ended` a message if listening stopped by itself; `ready` is called when listening begins. */
   constructor(heard, speech, ended, ready) {
     this.#ready = ready;
     this.#speech = speech;
@@ -54,7 +54,7 @@ class NameListener {
       run.socket.onmessage = ({ data }) => {
         if (this.#run !== run || this.#paused) return;
         const event = JSON.parse(data);
-        if ("is_speech" in event) this.#speech(event.is_speech);
+        if ("is_speech" in event) this.#speech(event.is_speech, event.is_long);
         else this.#heard(event);
       };
       if (this.#busy) run.socket.send("busy");
@@ -98,6 +98,9 @@ class NameListener {
     this.#direct = direct;
     this.#tell(direct ? "direct" : "named");
   }
+
+  /** What the assistant is about to say, which must not be taken for a question. */
+  expect(text) { if (this.#direct) this.#tell(`say:${text}`); }
 
   #tell(message) {
     if (this.#run?.socket?.readyState === WebSocket.OPEN) this.#run.socket.send(message);

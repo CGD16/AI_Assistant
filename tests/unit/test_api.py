@@ -255,9 +255,9 @@ def test_listening_for_the_name(client: TestClient, monkeypatch: pytest.MonkeyPa
             socket.send_bytes(b"nichts")
             socket.send_text("reset")
             socket.send_bytes(b"Rede")
-            assert socket.receive_json() == {"is_speech": True}
+            assert socket.receive_json() == {"is_speech": True, "is_long": False}
             socket.send_bytes(b"Ruf")
-            assert socket.receive_json() == {"is_speech": False}
+            assert socket.receive_json() == {"is_speech": False, "is_long": False}
             assert socket.receive_json() == {
                 "called": True,
                 "command": "Hilfe",

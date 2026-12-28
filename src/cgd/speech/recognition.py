@@ -5,6 +5,7 @@ import logging
 import os
 import threading
 from collections.abc import Sequence
+from dataclasses import dataclass
 from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
@@ -26,6 +27,13 @@ MODEL = "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
 REVISION = "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf"
 FILES = ("config.json", "preprocessor_config.json", "tokenizer.json", "vocabulary.json")
 DEVICES = (("cuda", "int8_float16"), ("cpu", "int8"))
+
+
+@dataclass(frozen=True)
+class Recognised:
+    text: str
+    confidence: float  # mean logarithm of the probability; 0 is certain
+    seconds: float
 
 
 class SpeechRecognizer:
@@ -64,6 +72,10 @@ class SpeechRecognizer:
             self._load()
 
     def transcribe(self, recording: bytes, hint: str = "") -> str:
+        """Like `recognise`, but only the text."""
+        return self.recognise(recording, hint).text
+
+    def recognise(self, recording: bytes, hint: str = "") -> Recognised:
         """`recording` is mono, 16 kHz, with 16 bits per sample.
 
         `hint` is how the recording probably begins, which helps with unusual names.
@@ -80,8 +92,9 @@ class SpeechRecognizer:
                     # For example because another program needs the GPU memory in the meantime.
                     self._give_up_device(e)
 
-    def _text(self, audio: np.ndarray, hint: str) -> str:
+    def _text(self, audio: np.ndarray, hint: str) -> Recognised:
         texts: list[str] = []
+        confidence: list[float] = []
         for number, (start, end) in enumerate(_phrases(audio)):
             segments, _ = self._model.transcribe(
                 audio[start:end],
@@ -90,8 +103,12 @@ class SpeechRecognizer:
                 condition_on_previous_text=False,
                 initial_prompt=hint if hint and number == 0 else None,
             )
-            texts += [text for s in segments if (text := s.text.strip())]
-        return " ".join(texts)
+            for segment in segments:
+                if text := segment.text.strip():
+                    texts.append(text)
+                    confidence.append(segment.avg_logprob)
+        mean = sum(confidence) / len(confidence) if confidence else 0.0
+        return Recognised(" ".join(texts), mean, len(audio) / SAMPLE_RATE)
 
     def _load(self) -> None:
         if self._model is not None:

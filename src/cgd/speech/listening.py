@@ -1,6 +1,6 @@
 """Waits for "Hey CGD" in a continuous recording, which is never stored.
 
-In the conversation mode, everything that is said counts, except while the assistant is busy.
+In the conversation mode, no name is needed, and whoever speaks interrupts the assistant.
 
 There is no ready-made model for this name. Therefore every phrase that ends with a pause is
 recognised with Whisper, on this computer, and forgotten unless it begins with the name.
@@ -12,7 +12,14 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from cgd.speech.recognition import SAMPLE_RATE, SPEECH_PAD, SpeechRecognizer, speech_parts
+from cgd.speech.conversation import OwnVoice, is_interruption, is_meant
+from cgd.speech.recognition import (
+    SAMPLE_RATE,
+    SPEECH_PAD,
+    Recognised,
+    SpeechRecognizer,
+    speech_parts,
+)
 
 GREETING = (
     r"(?:hallo|hallöchen|hello|hey|hei|he|ey|hi|hai|high|na|moin(?:\W+moin)?|servus|tach|yo|okay|ok"
@@ -41,11 +48,16 @@ _STOP = re.compile(
     r"|danke\W+(?:das\W+)?reicht)(?:\W+(?:bitte|jetzt|danke|stopp?))*\W*",
     re.IGNORECASE,
 )
-
-# Not worth an answer: hesitation, and what Whisper invents for noise.
-_NOTHING = re.compile(
-    r"\W*(?:(?:äh+m*|öh+m*|h+m+|m+h*m*|aha)\W*)+|\W*Untertitel\w*\b.*", re.IGNORECASE
+# Only in a conversation. After the name, "Moment" has always been an ordinary question.
+_WAIT = re.compile(
+    r"(?=.*\b(?:warte|moment|sekunde)\b)\W*(?:(?:stopp?|halt|nein|warte|moment|sekunde|mal|kurz|bitte|einen|eine)\b\W*)+",
+    re.IGNORECASE,
 )
+
+CHECK_SECONDS = 1.0  # while somebody interrupts, how often to check what they are saying
+LONG_SECONDS = 0.5  # more than most coughs; then the assistant pauses to listen
+LONGEST_WAIT_SECONDS = 2  # but not for longer than this, for example because of a television
+MIN_WORDS_EARLY = 3  # needed to interrupt before the sentence is complete
 OWN_VOICE_SECONDS = 0.2  # how long the voice of the assistant may still arrive after its end
 
 # How German pronounces single letters, for names such as CGD.
@@ -157,9 +169,13 @@ class NameListener:
         self._conversation_pause = int(conversation_pause_s * SAMPLE_RATE)
         self._waiting = bytearray()
         self.is_speech = False  # whether somebody is speaking at the moment
+        self.is_long = False  # whether for longer than a cough, in a conversation
         self._is_busy = False
         self._is_direct = False
-        self._own_voice = 0  # samples at the beginning of what is waiting that may contain it
+        self._own_voice = OwnVoice()
+        self._own_samples = 0  # at the beginning of what is waiting, which may contain it
+        self._is_interrupted = False  # by the phrase that has not ended yet
+        self._checked = 0  # samples of this phrase that were already looked at
         self._forget_call()
 
     @property
@@ -170,7 +186,7 @@ class NameListener:
     @is_busy.setter
     def is_busy(self, is_busy: bool) -> None:
         if self._is_busy and not is_busy:
-            self._own_voice = len(self._waiting) // 2 + int(OWN_VOICE_SECONDS * SAMPLE_RATE)
+            self._own_samples = len(self._waiting) // 2 + int(OWN_VOICE_SECONDS * SAMPLE_RATE)
         self._is_busy = is_busy
 
     @property
@@ -185,12 +201,19 @@ class NameListener:
 
     def _drop(self, samples: int) -> None:
         del self._waiting[: samples * 2]
-        self._own_voice = max(0, self._own_voice - samples)
+        self._own_samples = max(0, self._own_samples - samples)
+
+    def says(self, markdown: str) -> None:
+        """The assistant is about to say this."""
+        self._own_voice.add(markdown)
 
     def reset(self) -> None:
         self._drop(len(self._waiting) // 2)
         self._waiting.clear()
         self.is_speech = False
+        self.is_long = False
+        self._is_interrupted = False
+        self._checked = 0
         self._forget_call()
 
     def _forget_call(self) -> None:
@@ -205,17 +228,42 @@ class NameListener:
         audio = np.frombuffer(bytes(self._waiting[: length * 2]), "<i2").astype(np.float32) / 32768
         parts = self._find(audio, PAUSE_SECONDS)
         self.is_speech = bool(parts) and length - parts[0][1] < PAUSE_SECONDS * SAMPLE_RATE
+        self.is_long = (
+            self._is_direct
+            and self.is_speech
+            and LONG_SECONDS
+            < (parts[0][1] - parts[0][0]) / SAMPLE_RATE - 2 * SPEECH_PAD
+            < LONGEST_WAIT_SECONDS
+        )
         if not parts:
             self._drop(max(0, length - int(KEPT_SECONDS * SAMPLE_RATE)))
             return self._pass_silence(len(recording) // 2)
         start, end = parts[0]
+        overlaps = self._is_direct and (self._is_busy or start < self._own_samples)
         if self.is_speech and length - start < MAX_PHRASE_SECONDS * SAMPLE_RATE:
+            if overlaps and not self._is_interrupted and not self._time_left:
+                return self._interrupted_early(bytes(self._waiting[start * 2 : end * 2]))
             return None
         phrase = bytes(self._waiting[start * 2 : end * 2])
-        # Otherwise the assistant would answer itself whenever the echo filter lets something pass.
-        needs_name = not self._is_direct or self._is_busy or start < self._own_voice
         self._drop(end)
-        return self._understand(phrase, length - end, needs_name)
+        return self._understand(phrase, length - end, overlaps)
+
+    def _interrupted_early(self, phrase: bytes) -> Heard | None:
+        """Nobody should have to finish a sentence before the assistant falls silent."""
+        samples = len(phrase) // 2
+        if samples - self._checked < CHECK_SECONDS * SAMPLE_RATE:
+            return None
+        self._checked = samples
+        heard = self._speech.recognise(phrase)
+        if self._is_stop(heard.text):
+            return None  # the voice pauses anyway, and the end shows whether that was all
+        if len(heard.text.split()) < MIN_WORDS_EARLY or not self._interrupts(heard):
+            return None
+        self._is_interrupted = True
+        return Heard(called=True)
+
+    def _interrupts(self, heard: Recognised) -> bool:
+        return is_interruption(heard) and not self._own_voice.contains(heard.text)
 
     def _pass_silence(self, samples: int) -> Heard | None:
         if not self._time_left:
@@ -228,15 +276,20 @@ class NameListener:
         self._forget_call()
         return Heard(bool(question), question[:1].upper() + question[1:])
 
-    def _understand(self, phrase: bytes, silence: int, needs_name: bool) -> Heard | None:
-        """`silence` is how many samples have followed the phrase already."""
+    def _understand(self, phrase: bytes, silence: int, overlaps: bool) -> Heard | None:
+        """`silence` is how many samples have followed the phrase already, `overlaps` whether the
+        assistant may be heard in it."""
+        was_interrupted, self._is_interrupted, self._checked = self._is_interrupted, False, 0
         if self._time_left:
             text = self._speech.transcribe(phrase)
         else:
-            text = self._called(phrase) if needs_name else self._said(phrase)
+            is_open = self._is_direct
+            text = (
+                self._said(phrase, overlaps, was_interrupted) if is_open else self._called(phrase)
+            )
         if text is None or (self._time_left and not text):
-            return None
-        if _STOP.fullmatch(text):
+            return Heard(called=False) if was_interrupted else None
+        if self._is_stop(text):
             self._forget_call()
             return Heard(called=True, command=text, is_stop=True)
         if not text:
@@ -250,18 +303,27 @@ class NameListener:
             return self._finish()
         return Heard(called=True)
 
-    def _said(self, phrase: bytes) -> str | None:
+    def _said(self, phrase: bytes, overlaps: bool, was_interrupted: bool) -> str | None:
         """Like `_called`, but the name may be missing."""
-        text = self._speech.transcribe(phrase)
-        if not text or _NOTHING.fullmatch(text):
-            return None
-        command = _without_repetition(text, self._name)
-        return text if command is None else command
+        heard = self._speech.recognise(phrase)
+        if self._is_stop(heard.text):
+            return heard.text
+        if self._is_busy and len(heard.text.split()) <= 3 and self._says_stop(phrase):
+            return "Stopp"
+        command = _without_repetition(heard.text, self._name)
+        if command is None:
+            if not is_meant(heard):
+                return None
+            if overlaps and not was_interrupted and self._own_voice.contains(heard.text):
+                return None
+            # An answer to its question may begin a little too early, so "ja" counts if the
+            # assistant has finished in the meantime.
+            if self._is_busy and not was_interrupted and not is_interruption(heard):
+                return None
+        return heard.text if command is None else command
 
     def _called(self, phrase: bytes) -> str | None:
         plain = self._speech.transcribe(phrase)
-        if self._is_direct and _STOP.fullmatch(plain):
-            return plain  # in a conversation, nobody else is likely to be meant
         command = _without_repetition(plain, self._name)
         if len((command or "").split()) <= 2 and self._says_stop(phrase):
             return "Stopp"
@@ -274,6 +336,9 @@ class NameListener:
             if command or (command == "" and len(plain.split()) <= MAX_NAME_WORDS):
                 return command
         return None
+
+    def _is_stop(self, text: str) -> bool:
+        return bool(_STOP.fullmatch(text) or (self._is_direct and _WAIT.fullmatch(text)))
 
     def _says_stop(self, phrase: bytes) -> bool:
         if not self.is_busy or len(phrase) > MAX_STOP_SECONDS * SAMPLE_RATE * 2:

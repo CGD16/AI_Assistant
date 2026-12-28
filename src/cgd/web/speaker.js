@@ -17,9 +17,11 @@ class Speaker {
   #recent = []; // the last parts that were said
   #changed;
   #failed;
+  #says;
 
-  /** `changed` is called when speaking or its sound starts or ends, `failed` with a message for the user. */
-  constructor(changed, failed) {
+  /** `changed` is called when speaking or its sound starts or ends, `failed` with a message for the user, `says` with every part before it is heard. */
+  constructor(changed, failed, says) {
+    this.#says = says;
     this.#changed = changed;
     this.#failed = failed;
   }
@@ -93,6 +95,14 @@ class Speaker {
     volume?.gain.setTargetAtTime(isLow ? 0.15 : 1, context.currentTime, 0.05);
   }
 
+  /** Stands still while somebody seems to interrupt, and goes on at the same place. */
+  hold(isHeld) {
+    const context = this.#run?.context;
+    if (context && isHeld !== (context.state === "suspended")) {
+      (isHeld ? context.suspend() : context.resume()).catch(() => {}); // closed meanwhile
+    }
+  }
+
   #divide(everything) {
     const run = this.#run;
     for (;;) {
@@ -144,6 +154,7 @@ class Speaker {
         const sound = await this.#fetch(run, part);
         if (!sound || this.#run !== run) continue;
         this.#recent = [...this.#recent, part].slice(-PARTS_AHEAD - 1);
+        this.#says(part);
         this.#schedule(run, sound);
       }
     } catch (error) {

@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from cgd.speech.listening import HINTS, Heard, NameListener, command_after_name
-from cgd.speech.recognition import SAMPLE_RATE, SpeechRecognizer
+from cgd.speech.recognition import SAMPLE_RATE, Recognised, SpeechRecognizer
 
 
 @pytest.mark.parametrize(
@@ -53,9 +53,9 @@ class Speech(SpeechRecognizer):
         self.texts = list(texts)
         self.heard: list[tuple[int, str]] = []
 
-    def transcribe(self, recording: bytes, hint: str = "") -> str:
+    def recognise(self, recording: bytes, hint: str = "") -> Recognised:
         self.heard.append((len(recording) // 2, hint))
-        return self.texts.pop(0)
+        return Recognised(self.texts.pop(0), -0.2, len(recording) / 2 / SAMPLE_RATE)
 
 
 def loud_parts(audio: np.ndarray, pause: float) -> list[tuple[int, int]]:
@@ -216,28 +216,64 @@ def test_in_a_conversation_no_name_is_needed_and_the_pause_is_shorter():
     assert hear(listener, SPEECH, SILENCE, SILENCE) == [CALLED, question("Und morgen?")]
 
 
-@pytest.mark.parametrize("text", ["", "Äh.", "Hm, hm.", "Ähm ...", "Untertitelung des ZDF, 2020"])
+@pytest.mark.parametrize("text", ["", "Äh.", "Hm, hm.", "Ähm ...", "Dann.", "Oh, oh, oh."])
 def test_in_a_conversation_noise_is_no_question(text: str):
     listener, _ = conversation(text)
     assert hear(listener, SPEECH, SILENCE, SILENCE) == []
 
 
-def test_in_a_conversation_the_assistant_does_not_answer_itself():
-    listener, speech = conversation(*["Paris ist die Hauptstadt."] * 5)
+def test_in_a_conversation_whoever_speaks_interrupts():
+    listener, speech = conversation("Nein, ich meinte", "Nein, ich meinte Italien.")
     listener.is_busy = True
+    listener.says("Paris ist die Hauptstadt von Frankreich.")
+    # Silent after a second already, not only at the end of the sentence.
+    assert hear(listener, SPEECH) == [CALLED]
+    assert hear(listener, SPEECH, SILENCE) == [CALLED]
+    assert hear(listener, SILENCE) == [question("Nein, ich meinte Italien.")]
+    assert not speech.texts
+
+
+@pytest.mark.parametrize("text", ["Hm.", "Ähm, äh.", "Ja, genau.", "Okay.", "Ach so.", "Dann"])
+def test_fillers_do_not_interrupt(text: str):
+    listener, _ = conversation(*[text] * 4)
+    listener.is_busy = True
+    assert hear(listener, SPEECH, SILENCE, SILENCE) == []
+
+
+def test_ja_is_an_answer_once_the_assistant_has_finished():
+    listener, _ = conversation("Ja.")
+    assert hear(listener, SPEECH, SILENCE, SILENCE) == [CALLED, question("Ja.")]
+
+
+def test_in_a_conversation_the_assistant_does_not_answer_itself():
+    own = "Paris ist die Hauptstadt."
+    listener, speech = conversation(*[own] * 2)
+    listener.is_busy = True
+    listener.says("**Paris** ist die Hauptstadt.")
     assert hear(listener, SPEECH, SILENCE) == []
     # The end of its last sentence is only recognised after it has finished.
-    speech.texts = [*["Paris ist die Hauptstadt."] * 3, "Und von Italien?"]
+    speech.texts = [own, own, "Und von Italien?"]
     hear(listener, SPEECH)
     listener.is_busy = False
     assert hear(listener, SILENCE, SILENCE) == []
     assert hear(listener, SPEECH, SILENCE, SILENCE) == [CALLED, question("Und von Italien?")]
 
 
-def test_in_a_conversation_stop_needs_no_name():
-    listener, _ = conversation("Stopp!")
+@pytest.mark.parametrize(
+    "text", ["Stopp!", "Warte mal kurz.", "Moment.", "Nein, warte!", "Halt, stopp!"]
+)
+def test_in_a_conversation_stop_needs_no_name(text: str):
+    listener, _ = conversation(*[text] * 2)
     listener.is_busy = True
-    assert hear(listener, SPEECH, SILENCE) == [Heard(called=True, command="Stopp!", is_stop=True)]
+    assert hear(listener, SPEECH, SILENCE) == [Heard(called=True, command=text, is_stop=True)]
+
+
+@pytest.mark.parametrize("is_busy", [False, True])
+@pytest.mark.parametrize("text", ["Nein, ich meinte Italien.", "Stopp!", "Wie spät ist es?"])
+def test_in_the_chat_the_name_is_still_needed(text: str, is_busy: bool):
+    listener = NameListener(Speech(*[text] * 5), "CGD", find=loud_parts)
+    listener.is_busy = is_busy
+    assert hear(listener, SPEECH, SPEECH, SILENCE, SILENCE, SILENCE) == []
 
 
 def test_leaving_the_conversation_drops_an_unfinished_question():
@@ -245,3 +281,21 @@ def test_leaving_the_conversation_drops_an_unfinished_question():
     assert hear(listener, SPEECH, SILENCE) == [CALLED]
     listener.is_direct = False
     assert hear(listener, SILENCE, SPEECH, SILENCE, SILENCE) == [] and not speech.texts
+
+
+def test_waiting_is_an_ordinary_question_in_the_chat():
+    listener = NameListener(Speech("Hey CGD, Moment."), "CGD", find=loud_parts)
+    assert hear(listener, SPEECH, SILENCE, SILENCE, SILENCE)[-1] == question("Moment.")
+
+
+def test_the_voice_only_pauses_for_a_while_and_only_in_a_conversation():
+    listener, _ = conversation(*["Äh."] * 9)
+    listener.is_busy = True
+    states: list[bool] = []
+    for _ in range(5):
+        listener.hear(SPEECH)
+        states.append(listener.is_long)
+    assert states[1] and not states[-1]
+    listener.is_direct = False
+    listener.hear(SPEECH + SPEECH)
+    assert not listener.is_long

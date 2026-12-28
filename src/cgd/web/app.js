@@ -73,11 +73,12 @@ function addAnswer(steps) {
 let readButton = null; // of the answer that is read aloud on request
 const speaker = new Speaker(() => {
   $("quiet").hidden = !speaker.isActive;
+  if (speaker.isSounding) wasHeard = true;
   showListening();
   if (speaker.isActive || !readButton) return;
   readButton.textContent = "Vorlesen";
   readButton = null;
-}, (message) => { $("error").textContent = message; });
+}, (message) => { $("error").textContent = message; }, (part) => listener.expect(part));
 
 function offerReading(answer, text) {
   if (!text.trim()) return;
@@ -130,6 +131,7 @@ const stage = new Stage(glow, (isOpen) => {
   if (listens && !listener.isActive) listener.start();
   else if (!listens) listener.stop();
   speaker.lower(false);
+  speaker.hold(false);
   if (!isOpen) chatSettings = null;
   $("stage-toggle").textContent = isOpen ? "Zurück zur Chat-Ansicht" : "Gesprächsmodus";
   $("stage-toggle").title = isOpen ? "Auch mit Escape" : "Freihändig sprechen";
@@ -153,9 +155,10 @@ const isWorking = () => (active !== null || unsent !== null) && !document.queryS
 
 let isCalled = false; // the name was said, the question is not finished
 let nextQuestion = null; // asked by voice while another answer was still being written
+let wasHeard = false; // whether any of the current answer has been said
 const listener = new NameListener((event) => {
   // In case the microphone hears the loudspeaker, "Ich bin CGD" must not count as a call.
-  if (!event.is_stop && speaker.isSaying(assistantName)) return void listener.forget();
+  if (!stage.isOpen && !event.is_stop && speaker.isSaying(assistantName)) return void listener.forget();
   isCalled = event.called && !event.command;
   if (event.called) speaker.stop(); // whoever calls wants to be heard, whatever comes next
   if (event.is_name_alone) signal();
@@ -164,8 +167,12 @@ const listener = new NameListener((event) => {
     stop();
   } else if (event.command && !isDialogOpen()) askNext(event.command);
   showListening();
-}, (isSpeech) => speaker.lower(isSpeech), (message) => {
+}, (isSpeech, isLong) => {
+  speaker.lower(isSpeech);
+  speaker.hold(isLong);
+}, (message) => {
   isCalled = false;
+  speaker.hold(false);
   speaker.lower(false);
   showListening();
   $("error").textContent = message;
@@ -180,7 +187,9 @@ function askNext(question) {
     speaker.add($("error").textContent);
     speaker.finish();
   } else if (active || unsent) {
-    nextQuestion = question;
+    // In a conversation, whoever goes on after a pause continues the same question.
+    const begun = nextQuestion ?? unsent?.text ?? active.question;
+    nextQuestion = stage.isOpen && !wasHeard ? `${begun} ${question}` : question;
     stop();
   } else ask(question);
 }
@@ -222,6 +231,7 @@ function ask(text) {
   if ($("send").disabled) return false;
   $("error").textContent = "";
   unsent = { text, typed: null, files: [], spoken: true };
+  wasHeard = false;
   send({ type: "input.text", text, profile: $("reason").checked ? "reason" : "chat" });
   updateControls();
   return true;
@@ -339,7 +349,7 @@ function setNote(note, state, notice) {
 
 function startTask(task) {
   addQuestion(task.question);
-  active = { id: task.task_id, text: task.text, ...addAnswer(task.steps) };
+  active = { id: task.task_id, question: task.question, text: task.text, ...addAnswer(task.steps) };
   if (task.steps?.at(-1)?.state !== "waiting") active.note.textContent = "wartet auf das Modell …";
   if (task.thinking !== "no") showThinking(task.thinking);
   if (task.text) renderActive();

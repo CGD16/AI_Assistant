@@ -26,7 +26,7 @@ class Whisper:
         if self.device in self.failing:
             raise RuntimeError("CUDA failed with error out of memory")
         texts = (f" {self.device}", " ", f" {len(audio)} {max(audio):.1f}")
-        return [type("Segment", (), {"text": text})() for text in texts], None
+        return [type("Segment", (), {"text": text, "avg_logprob": -0.2})() for text in texts], None
 
 
 @pytest.fixture

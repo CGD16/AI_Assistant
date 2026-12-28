@@ -887,7 +887,15 @@ Kokoro does not list German, and Voxtral-TTS is limited to non-commercial use **
 
 **Conversation mode** (`web/stage.js`): only another presentation of the same page, switched by a class on `body`. The chat goes on behind it and is saved as usual; `style.css` hides everything except the status, the way back, requests for approval and problems.
 
-The page sends `direct` over `/api/listen`, after which `NameListener` accepts every phrase as a question, also without the name, and ends it after `conversation_pause_s` (1.3 s) instead of `question_pause_s`. While the assistant works or speaks, the name or "Stopp" is still required. The same applies to phrases that began up to 0.2 s after that, because they may contain the end of its own voice. In a virtual sound system that feeds the loudspeaker into the microphone, three answers with 71 s of speech caused no question **[M]**. Hesitation such as "ähm" is ignored.
+The page sends `direct` over `/api/listen`, after which `NameListener` accepts every phrase as a question, also without the name, and ends it after `conversation_pause_s` (1.3 s) instead of `question_pause_s`. The chat keeps its rule: without the name, nothing happens.
+
+Interrupting needs no name either (`speech/conversation.py`):
+
+- **Pausing first:** after 0.5 s of speech, the page pauses the voice, for at most 3 s, and continues at the same place if it was nothing. This also makes the sentence understandable: with the voice only lowered, "Nein, erzähl mir lieber in zwei Sätzen etwas über Italien" became "Seine Lieber in 2000 über Italien" **[M]**.
+- **Noise:** Whisper also finds words in coughing and laughing, such as "Vielen Dank.". Its confidence, the number of words and the speed of speaking tell them apart. Hesitation and signs of listening, such as "ja, genau", do not interrupt.
+- **Its own voice:** the page sends every part before it is spoken (`say:`), and a phrase that mostly repeats it is ignored.
+- **Unfinished questions:** if the user goes on before anything of the answer was heard, the new part is added to the question.
+- **No hint for "Warte mal":** a hint for Whisper raised the recognised stop words from 25 to 31 of 49, but also turned 15 of 110 recorded noises into "Warte mal!" **[M]**. Without it, short stop words are missed more often, above all while the assistant speaks.
 
 The glow follows the loudness that an `AnalyserNode` measures in `speaker.js`, and pulses while the model works. The chosen face is stored by the service in `preferences.json`, because the app window keeps nothing between starts.
 
