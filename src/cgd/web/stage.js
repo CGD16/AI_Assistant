@@ -1,7 +1,7 @@
 "use strict";
 
-// The conversation mode: a dark stage with a face behind the sidebar and the input field. The
-// messages stay where they are; style.css shows the current ones as subtitles.
+// The conversation mode: a dark stage with a face, for talking without hands. The chat goes on
+// behind it; style.css hides everything but the sidebar, the way back and requests for approval.
 
 const QUIET_GLOW = 0.45;
 
@@ -11,7 +11,7 @@ class Stage {
   #glow = QUIET_GLOW;
   #frame = 0;
 
-  /** `level` returns how loud the assistant is right now, from 0 to 1. */
+  /** `level` returns how bright the face should glow right now, from 0 to 1. */
   constructor(level, changed) {
     this.#level = level;
     this.#changed = changed;
@@ -41,7 +41,7 @@ class Stage {
     }
   }
 
-  /** Lets the glow follow the voice, slowly enough not to flicker. */
+  /** Lets the glow follow the level, slowly enough not to flicker. */
   #follow() {
     const wanted = QUIET_GLOW + (1 - QUIET_GLOW) * this.#level();
     const next = this.#glow + (wanted - this.#glow) * 0.08;

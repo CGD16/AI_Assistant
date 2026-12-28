@@ -9,18 +9,24 @@ class NameListener {
   #run = null; // { stream, context, socket, piece, filled }
   #paused = false;
   #busy = false;
+  #direct = false;
   #heard;
   #ended;
   #speech;
+  #ready;
 
-  /** `heard` gets { called, command, is_name_alone, is_stop }, `speech` whether somebody speaks, `ended` a message if listening stopped by itself. */
-  constructor(heard, speech, ended) {
+  /** `heard` gets { called, command, is_name_alone, is_stop }, `speech` whether somebody speaks, `ended` a message if listening stopped by itself; `ready` is called when listening begins. */
+  constructor(heard, speech, ended, ready) {
+    this.#ready = ready;
     this.#speech = speech;
     this.#heard = heard;
     this.#ended = ended;
   }
 
   get isActive() { return this.#run !== null; }
+
+  /** Whether sound already arrives. Opening the microphone and loading the model takes a while. */
+  get isReady() { return Boolean(this.#run?.isReady); }
 
   async start() {
     const run = { piece: new Int16Array(PIECE), filled: 0 };
@@ -52,6 +58,7 @@ class NameListener {
         else this.#heard(event);
       };
       if (this.#busy) run.socket.send("busy");
+      if (this.#direct) run.socket.send("direct");
       const node = new AudioWorkletNode(run.context, "recorder", { numberOfOutputs: 0 });
       node.port.onmessage = ({ data }) => this.#collect(run, data);
       run.context.createMediaStreamSource(run.stream).connect(node);
@@ -85,12 +92,24 @@ class NameListener {
     this.#tell(busy ? "busy" : "idle");
   }
 
+  /** In a conversation, everything counts as a question, also without the name. */
+  setDirect(direct) {
+    if (direct === this.#direct) return;
+    this.#direct = direct;
+    this.#tell(direct ? "direct" : "named");
+  }
+
   #tell(message) {
     if (this.#run?.socket?.readyState === WebSocket.OPEN) this.#run.socket.send(message);
   }
 
   #collect(run, samples) {
-    if (this.#paused || this.#run !== run) return;
+    if (this.#run !== run) return;
+    if (!run.isReady) {
+      run.isReady = true;
+      this.#ready();
+    }
+    if (this.#paused) return;
     for (const value of samples) {
       run.piece[run.filled++] = Math.max(-1, Math.min(1, value)) * 32767;
       if (run.filled < PIECE) continue;

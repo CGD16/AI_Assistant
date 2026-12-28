@@ -198,3 +198,50 @@ def test_endless_speech_is_not_kept():
     speech.texts = ["Hey CGD, und", "nun", "das Wetter"]
     listener.reset()
     assert hear(listener, *[SPEECH] * 95)[-1] == question("Und nun das Wetter")
+
+
+def conversation(*texts: str) -> tuple[NameListener, Speech]:
+    speech = Speech(*texts)
+    listener = NameListener(speech, "CGD", find=loud_parts)
+    listener.is_direct = True
+    return listener, speech
+
+
+def test_in_a_conversation_no_name_is_needed_and_the_pause_is_shorter():
+    listener, _ = conversation("Wie spät ist es?", "Hey CGD, und morgen?")
+    tenth = bytes(SAMPLE_RATE // 10 * 2)
+    assert hear(listener, SPEECH, SILENCE) == [CALLED]
+    # 1.3 s, of which the recording of a phrase already contains 0.2 s.
+    assert hear(listener, tenth) == [question("Wie spät ist es?")]
+    assert hear(listener, SPEECH, SILENCE, SILENCE) == [CALLED, question("Und morgen?")]
+
+
+@pytest.mark.parametrize("text", ["", "Äh.", "Hm, hm.", "Ähm ...", "Untertitelung des ZDF, 2020"])
+def test_in_a_conversation_noise_is_no_question(text: str):
+    listener, _ = conversation(text)
+    assert hear(listener, SPEECH, SILENCE, SILENCE) == []
+
+
+def test_in_a_conversation_the_assistant_does_not_answer_itself():
+    listener, speech = conversation(*["Paris ist die Hauptstadt."] * 5)
+    listener.is_busy = True
+    assert hear(listener, SPEECH, SILENCE) == []
+    # The end of its last sentence is only recognised after it has finished.
+    speech.texts = [*["Paris ist die Hauptstadt."] * 3, "Und von Italien?"]
+    hear(listener, SPEECH)
+    listener.is_busy = False
+    assert hear(listener, SILENCE, SILENCE) == []
+    assert hear(listener, SPEECH, SILENCE, SILENCE) == [CALLED, question("Und von Italien?")]
+
+
+def test_in_a_conversation_stop_needs_no_name():
+    listener, _ = conversation("Stopp!")
+    listener.is_busy = True
+    assert hear(listener, SPEECH, SILENCE) == [Heard(called=True, command="Stopp!", is_stop=True)]
+
+
+def test_leaving_the_conversation_drops_an_unfinished_question():
+    listener, speech = conversation("Wie spät", *["Schönes Wetter."] * 3)
+    assert hear(listener, SPEECH, SILENCE) == [CALLED]
+    listener.is_direct = False
+    assert hear(listener, SILENCE, SPEECH, SILENCE, SILENCE) == [] and not speech.texts

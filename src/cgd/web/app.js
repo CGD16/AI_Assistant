@@ -99,7 +99,6 @@ function offerReading(answer, text) {
 
 $("quiet").addEventListener("click", () => speaker.stop());
 $("aloud").addEventListener("change", () => {
-  aloudBefore = null; // a choice made on the stage also applies afterwards
   if ($("aloud").checked) readActive();
   else speaker.stop();
 });
@@ -111,27 +110,43 @@ function readActive() {
 
 // Conversation mode
 
-let aloudBefore = null; // whether "Vorlesen" was ticked before the stage ticked it
-const stage = new Stage(() => speaker.level, (isOpen) => {
+// The conversation happens by voice alone, so entering the stage opens the microphone and turns
+// reading aloud on. Leaving it restores what was set before.
+let chatSettings = null; // { listens, aloud } while the stage is open
+const stage = new Stage(glow, (isOpen) => {
+  $("error").textContent = "";
+  isCalled = false;
   if (isOpen) {
-    aloudBefore = $("aloud").checked;
+    chatSettings = { listens: listener.isActive, aloud: $("aloud").checked };
+    if (recording) stopRecording(true); // the text waits in the input field
     $("aloud").checked = true;
     readActive();
-  } else if (aloudBefore !== null) {
-    $("aloud").checked = aloudBefore; // what is being said now is still finished
-    aloudBefore = null;
+  } else {
+    $("aloud").checked = chatSettings.aloud; // what is being said now is still finished
   }
-  // The stage starts calm: only what is said from now on appears as subtitles.
-  for (const node of $("messages").children) node.classList.toggle("past", isOpen && !active);
+  listener.setDirect(isOpen);
+  const listens = isOpen || chatSettings.listens;
+  if (listens && !listener.isActive) listener.start();
+  else if (!listens) listener.stop();
+  speaker.lower(false);
+  if (!isOpen) chatSettings = null;
   $("stage-toggle").textContent = isOpen ? "Zurück zur Chat-Ansicht" : "Gesprächsmodus";
-  $("stage-toggle").title = isOpen ? "Auch mit Escape" : "";
+  $("stage-toggle").title = isOpen ? "Auch mit Escape" : "Freihändig sprechen";
+  showListening();
   fitInput();
   scrollToEnd();
 });
 $("stage-toggle").addEventListener("click", () => {
   stage.toggle();
-  $("input").focus();
+  if (!stage.isOpen) $("input").focus();
 });
+
+/** How bright the face glows, from 0 to 1: with the voice, or pulsing slowly while working. */
+function glow() {
+  if (speaker.isSounding) return speaker.level;
+  return isWorking() ? 0.35 + 0.35 * Math.sin(performance.now() / 450) : 0;
+}
+const isWorking = () => (active !== null || unsent !== null) && !document.querySelector(".step.waiting");
 
 // Calling the assistant by its name
 
@@ -153,7 +168,7 @@ const listener = new NameListener((event) => {
   speaker.lower(false);
   showListening();
   $("error").textContent = message;
-});
+}, () => showListening());
 
 /** Asks at once, or as soon as the answer that is being written has been cancelled. */
 function askNext(question) {
@@ -179,8 +194,11 @@ function showListening() {
   $("listen").checked = isOn;
   $("listening").classList.toggle("on", isOn && !isPaused);
   $("listening").classList.toggle("called", isCalled);
-  $("listen-text").textContent = isCalled ? "Ich höre …" : !isOn ? `Auf „Hey ${assistantName}“ hören`
-    : isPaused ? "Hört gerade nicht zu" : `Hört auf „Hey ${assistantName}“`;
+  if (stage.isOpen) {
+    $("listen-text").textContent = isCalled ? "Ich höre …" : speaker.isSounding ? "Spricht …"
+      : isWorking() ? "Denkt nach …" : !isOn ? "Mikrofon ist aus" : isPaused || !listener.isReady ? "Moment …" : "Hört zu";
+  } else $("listen-text").textContent = isCalled ? "Ich höre …" : !isOn ? `Auf „Hey ${assistantName}“ hören`
+    : isPaused ? "Hört gerade nicht zu" : !listener.isReady ? "Moment …" : `Hört auf „Hey ${assistantName}“`;
 }
 
 /** A short sound, because the user may not be looking at the screen. */
@@ -362,6 +380,7 @@ function finishTask(event) {
   const follow = isAtEnd();
   showMarkdown(active.answer, active.text);
   setNote(active.note, event.state, event.notice);
+  if (stage.isOpen && event.state !== "cancelled") $("error").textContent = active.note.textContent;
   offerReading(active.answer, active.text);
   if (!readButton) {
     if (event.state === "cancelled") speaker.stop();
@@ -710,7 +729,7 @@ async function refreshStatus() {
   if (!status) return;
   $("name").textContent = assistantName = status.assistant_name;
   showWaiting();
-  if (isFirstStatus && !stage.isOpen) $("aloud").checked = status.speak_answers;
+  if (isFirstStatus && status.speak_answers) $("aloud").checked = true;
   if (isFirstStatus && status.listen_for_name && !listener.isActive) listener.start();
   isFirstStatus = false;
   showPreferences(status.preferences);
@@ -856,6 +875,7 @@ document.addEventListener("drop", (event) => {
   if (!hasFiles(event)) return;
   event.preventDefault();
   showDrop(0);
+  if (stage.isOpen) return void ($("error").textContent = "Dateien gehen nur in der Chat-Ansicht.");
   const items = [...event.dataTransfer.items].filter((item) => item.kind === "file");
   const files = items.filter((item) => !item.webkitGetAsEntry?.()?.isDirectory)
     .map((item) => item.getAsFile()).filter(Boolean);
@@ -1035,7 +1055,7 @@ const toggleRecording = () => (recording ? stopRecording(true) : startRecording(
 $("speak").addEventListener("click", toggleRecording);
 let keyDownAt = 0;
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "F9" || event.repeat || isDialogOpen()) return;
+  if (event.key !== "F9" || event.repeat || isDialogOpen() || stage.isOpen) return;
   event.preventDefault();
   keyDownAt = recording ? 0 : Date.now();
   toggleRecording();

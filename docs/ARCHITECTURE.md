@@ -885,7 +885,11 @@ Kokoro does not list German, and Voxtral-TTS is limited to non-commercial use **
 - Numbers, dates, units and abbreviations are rewritten before they are spoken. The rules come from a round trip in which Whisper listens to Piper: "28. Dezember" was split at the full stop, and 1234 was understood in only 10 of 20 attempts as digits, but in 20 of 20 as words **[M]**.
 - Only the window that sent the question speaks. A recording with *Sprechen* silences the voice.
 
-**Conversation mode** (`web/stage.js`): only another presentation of the same page, switched by a class on `body`. The messages stay in place and `style.css` shows the newest ones as subtitles, so approvals and streaming need no second implementation. The glow follows the loudness that an `AnalyserNode` measures in `speaker.js`. The chosen face is stored by the service in `preferences.json`, because the app window keeps nothing between starts.
+**Conversation mode** (`web/stage.js`): only another presentation of the same page, switched by a class on `body`. The chat goes on behind it and is saved as usual; `style.css` hides everything except the sidebar, the way back, requests for approval and problems.
+
+The page sends `direct` over `/api/listen`, after which `NameListener` accepts every phrase as a question, also without the name, and ends it after `conversation_pause_s` (1.3 s) instead of `question_pause_s`. While the assistant works or speaks, the name or "Stopp" is still required. The same applies to phrases that began up to 0.2 s after that, because they may contain the end of its own voice. In a virtual sound system that feeds the loudspeaker into the microphone, three answers with 71 s of speech caused no question **[M]**. Hesitation such as "ähm" is ignored.
+
+The glow follows the loudness that an `AnalyserNode` measures in `speaker.js`, and pulses while the model works. The chosen face is stored by the service in `preferences.json`, because the app window keeps nothing between starts.
 
 ## 11. Multimodal perception
 

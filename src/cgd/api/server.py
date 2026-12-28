@@ -204,16 +204,25 @@ def create_app(
             await socket.close(1008)
             return
         await socket.accept()
-        listener = NameListener(speech, settings.assistant_name, settings.question_pause_s)
+        listener = NameListener(
+            speech,
+            settings.assistant_name,
+            settings.question_pause_s,
+            conversation_pause_s=settings.conversation_pause_s,
+        )
         is_speech = False
         try:
             while (message := await socket.receive())["type"] == "websocket.receive":
                 piece = message.get("bytes")
                 if piece is None:
-                    # The page also says when the assistant works or speaks.
+                    # The page also says when the assistant works or speaks, and whether
+                    # questions need its name.
                     match message.get("text"):
                         case "busy" | "idle" as state:
                             listener.is_busy = state == "busy"
+                        case "direct" | "named" as state:
+                            listener.is_direct = state == "direct"
+                            is_speech = False
                         case _:
                             listener.reset()
                             is_speech = False

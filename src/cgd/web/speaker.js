@@ -18,13 +18,16 @@ class Speaker {
   #changed;
   #failed;
 
-  /** `changed` is called when speaking starts or ends, `failed` with a message for the user. */
+  /** `changed` is called when speaking or its sound starts or ends, `failed` with a message for the user. */
   constructor(changed, failed) {
     this.#changed = changed;
     this.#failed = failed;
   }
 
   get isActive() { return this.#run !== null; }
+
+  /** Whether something can be heard. While an answer is prepared, only `isActive` is true. */
+  get isSounding() { return Boolean(this.#run?.sources.size); }
 
   /** How loud the voice is right now, from 0 to 1. */
   get level() {
@@ -169,12 +172,14 @@ class Speaker {
     source.connect(run.volume);
     source.onended = () => {
       run.sources.delete(source);
+      if (!run.sources.size && this.#run === run) this.#changed();
       run.wake();
     };
     const start = Math.max(run.context.currentTime + 0.03, run.end);
     source.start(start);
     run.end = start + sound.duration + 0.15;
     run.sources.add(source);
+    if (run.sources.size === 1) this.#changed();
   }
 }
 

@@ -581,9 +581,15 @@ Addresses in the local network are never loaded. The assistant sees the text of 
 
 ### Conversation mode
 
-*Gesprächsmodus* at the top right replaces the chat with a dark stage and a face that looks at you. The sidebar and the input field stay usable. Its glow gets stronger while CGD speaks. *Vorlesen* is ticked automatically and returns to its previous state when you leave, unless you change it yourself in the meantime.
+*Gesprächsmodus* at the top right replaces the chat with a dark stage and a face that looks at you, for talking without hands. Entering it opens the microphone and turns reading aloud on; leaving it restores both to what they were. Needs the [speech models](#speaking-instead-of-typing).
 
-The newest question and answer appear as subtitles, including requests for approval. *Zurück zur Chat-Ansicht* or Escape leads back to the whole conversation; an answer that is being written or read aloud continues. *Einstellungen* in the sidebar switches between a male and a female face. The animation stops if the system is set to reduced motion.
+- **Just talk.** No name and no click are needed. After a pause of 1.3 seconds, the question is sent. `conversation_pause_s` in the configuration file changes this, for example if you need more time to think.
+- **While CGD works or speaks,** it only reacts to "Stopp" or to its name, as in "CGD, und morgen?". Otherwise it could answer its own voice. Afterwards it listens again by itself.
+- **Status:** next to the way back, you see whether it listens, thinks or speaks. The box there switches the microphone off. The glow pulses while CGD thinks and follows its voice while it speaks.
+- **Nothing is lost:** everything is saved in the current conversation. *Zurück zur Chat-Ansicht* or Escape shows it as text.
+- **What still appears:** requests for approval, because they need a click, and problems, such as a missing microphone.
+
+Everything that is said in the room counts as a question, also a television. *Einstellungen* in the sidebar switches between a male and a female face. The animation stops if the system is set to reduced motion.
 
 ### Memory
 
@@ -628,7 +634,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Reading answers aloud | Works |
 | Calling CGD by its name | Works |
 | Interrupting by voice | Works |
-| Conversation mode with a face | Works |
+| Hands-free conversation mode with a face | Works |
 | Remembering and forgetting on request | Works |
 | Searching past conversations and documents | Open, Phase 4 |
 | Automation, perception | Planned, Phases 5 to 8 |

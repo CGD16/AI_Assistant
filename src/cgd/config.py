@@ -69,6 +69,7 @@ class Settings(BaseSettings):
     speak_answers: bool = False  # whether "Vorlesen" is already ticked when the page opens
     listen_for_name: bool = False  # whether listening for "Hey CGD" starts with the page
     question_pause_s: float = Field(default=2, ge=1, le=10)  # silence that ends a spoken question
+    conversation_pause_s: float = Field(default=1.3, ge=1, le=10)  # same, in conversation mode
     port: int = Field(default=8765, ge=1024, le=65535)
     connect_timeout_s: float = 5
     first_token_timeout_s: float = 60
