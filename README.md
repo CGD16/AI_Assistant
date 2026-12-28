@@ -477,7 +477,16 @@ uv run pytest              # unit tests
 uv run pytest -m gpu       # tests against the real model
 ```
 
-Settings can be changed in `~/.config/cgd/config.toml` or with `CGD_*` environment variables, for example `CGD_MODEL`. Both can run at the same time and share their conversations. The service only accepts connections from this computer, and a browser has to be signed in once through `uv run cgd web`.
+Settings can be changed in `~/.config/cgd/config.toml` or with `CGD_*` environment variables, for example `CGD_MODEL`. With conda instead of uv:
+
+```bash
+conda env create -f environment.yml      # once
+conda activate cgd
+cgd web                                  # the same commands without "uv run"
+python -m pip install --group dev        # only for tests and checks
+```
+
+Both can run at the same time and share their conversations. The service only accepts connections from this computer, and a browser has to be signed in once through `uv run cgd web`.
 
 Conversations are stored unencrypted in `~/.local/share/cgd/cgd.db`. The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

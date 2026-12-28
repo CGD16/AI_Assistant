@@ -152,7 +152,8 @@ async def _serve_client(socket: WebSocket, orchestrator: Orchestrator) -> None:
         orchestrator.detach(send)
         for task in tasks:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        # Unlike `gather`, `wait` passes on a cancellation from outside unchanged.
+        await asyncio.wait(tasks)
 
 
 def _handle(event: p.ClientEvent, orchestrator: Orchestrator, send: Callable[..., None]) -> None:

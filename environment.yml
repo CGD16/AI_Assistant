@@ -1,0 +1,11 @@
+# conda env create -f environment.yml
+name: cgd
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.13
+  - pip>=25.1
+  - pip:
+      # Installs this project and all libraries listed in pyproject.toml.
+      - --editable .
