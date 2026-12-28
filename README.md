@@ -480,7 +480,7 @@ python cgd.py                            # the other commands work without "uv r
 python -m pip install --group dev        # only for tests and checks
 ```
 
-App, browser and terminal can be used at the same time and share their conversations. If a service is already running, the app connects to it, so after an update an old one has to be stopped first. The service only accepts connections from this computer, and a browser has to be signed in once through `uv run cgd web`.
+App, browser and terminal can be used at the same time and share their conversations. The app and the browser start with a new chat; earlier conversations are in the sidebar. If a service is already running, the app connects to it, so after an update an old one has to be stopped first. The service only accepts connections from this computer, and a browser has to be signed in once through `uv run cgd web`.
 
 ### What the assistant may do with files
 
@@ -581,7 +581,7 @@ Addresses in the local network are never loaded. The assistant sees the text of 
 
 ### Conversation mode
 
-*Gesprächsmodus* at the top right replaces the chat with a dark stage and a face that looks at you, for talking without hands. Entering it opens the microphone and turns reading aloud on; leaving it restores both to what they were. Needs the [speech models](#speaking-instead-of-typing).
+*Gesprächsmodus* at the top right replaces the chat with a dark stage and a face that looks at you, for talking without hands. Entering it opens the microphone and turns reading aloud on; leaving it restores both to what they were. The conversation stays the same: in a new chat you begin a new one, and in an old chat you continue it, with everything said there before. Needs the [speech models](#speaking-instead-of-typing).
 
 - **Just talk.** No name and no click are needed. After a pause of 1.3 seconds, the question is sent. `conversation_pause_s` in the configuration file changes this, for example if you need more time to think.
 - **While CGD works or speaks,** it only reacts to "Stopp" or to its name, as in "CGD, und morgen?". Otherwise it could answer its own voice. Afterwards it listens again by itself.
@@ -589,7 +589,7 @@ Addresses in the local network are never loaded. The assistant sees the text of 
 - **Nothing is lost:** everything is saved in the current conversation. *Zurück zur Chat-Ansicht* or Escape shows it as text.
 - **What still appears:** requests for approval, because they need a click, and problems, such as a missing microphone.
 
-Everything that is said in the room counts as a question, also a television. *Einstellungen* in the sidebar switches between a male and a female face. The animation stops if the system is set to reduced motion.
+Everything that is said in the room counts as a question, also a television. The memory also applies here, but it is viewed and changed in the chat, like the settings: *Einstellungen* in the sidebar switches between a male and a female face. The animation stops if the system is set to reduced motion.
 
 ### Memory
 

@@ -117,6 +117,7 @@ const stage = new Stage(glow, (isOpen) => {
   $("error").textContent = "";
   isCalled = false;
   if (isOpen) {
+    openMenu(false);
     chatSettings = { listens: listener.isActive, aloud: $("aloud").checked };
     if (recording) stopRecording(true); // the text waits in the input field
     $("aloud").checked = true;
@@ -520,10 +521,8 @@ function receive(event) {
 
 function attachFromAddress() {
   const id = Number(location.hash.slice(1));
-  if (Number.isInteger(id) && id > 0) send({ type: "session.attach", session_id: id });
-  else if (location.hash === "#neu") send({ type: "session.attach", session_id: null });
-  else api("/api/sessions").then((list) =>
-    send({ type: "session.attach", session_id: list?.[0]?.id ?? null }));
+  // Without an address, the app has just been started, which begins a new conversation.
+  send({ type: "session.attach", session_id: Number.isInteger(id) && id > 0 ? id : null });
 }
 
 async function api(path) {

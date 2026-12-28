@@ -1,7 +1,7 @@
 "use strict";
 
 // The conversation mode: a dark stage with a face, for talking without hands. The chat goes on
-// behind it; style.css hides everything but the sidebar, the way back and requests for approval.
+// behind it; style.css hides everything but the status, the way back and requests for approval.
 
 const QUIET_GLOW = 0.45;
 
