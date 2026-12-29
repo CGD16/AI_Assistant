@@ -126,7 +126,9 @@ def test_search_finds_names_and_contents_but_no_secrets(bench: Bench):
     names = bench.run("search_files", path=bench.docs, query="rechnung", search_in="names")
     assert names == "a/Rechnung.txt"
     contents = bench.run("search_files", path=bench.docs, query="BETRAG", search_in="contents")
-    assert contents == "a/Rechnung.txt:2: Betrag: 5 Euro"
+    found, note = contents.split("\n")
+    assert found == "a/Rechnung.txt:2: Betrag: 5 Euro"
+    assert "1 geschützte Einträge ausgeblendet" in note and ".env" not in note
 
 
 def test_create_and_undo_removes_new_folders(bench: Bench):

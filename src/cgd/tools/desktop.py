@@ -11,6 +11,7 @@ from typing import Annotated
 from pydantic import Field
 
 from cgd.domain.errors import ToolError
+from cgd.domain.grants import Grant
 from cgd.domain.models import Action, Risk, ToolCall
 from cgd.policy.files import FileScope, display, resolve
 from cgd.tools.arguments import Arguments
@@ -104,6 +105,9 @@ class App:
 class DesktopTools:
     def __init__(self, scope: FileScope):
         self._scope = scope
+
+    def opened(self, grant: Grant | None) -> "DesktopTools":
+        return DesktopTools(self._scope.opened(grant))
 
     def prepare(self, call: ToolCall, arguments: OpenApp | OpenFile | OpenUrl) -> Action:
         if isinstance(arguments, OpenUrl):

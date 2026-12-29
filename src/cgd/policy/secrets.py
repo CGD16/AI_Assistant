@@ -2,9 +2,11 @@
 
 import re
 
+from cgd.domain.grants import Grant
 from cgd.policy.memory import CARD, IBAN, is_card_number, is_credential
 
 REMOVED = "[Zugangsdaten entfernt]"
+NOT_SAVED = "[Nachricht mit sensiblen Daten, nicht gespeichert]"
 # Only what is certainly a secret: files are read in order to be changed.
 KEYS = re.compile(
     r"""
@@ -29,11 +31,20 @@ def without_keys(text: str) -> str:
     return KEYS.sub(REMOVED, text)
 
 
-def without_secrets(text: str) -> str:
-    """For what is on the screen, also bank details."""
-    text = LABELLED.sub(rf"\1\2{REMOVED}", without_keys(text))
+def without_secrets(text: str, grant: Grant | None = None) -> str:
+    """For what is on the screen, also bank details. What a grant covers stays."""
+    if not (grant and grant.logins):
+        text = LABELLED.sub(rf"\1\2{REMOVED}", without_keys(text))
+    if grant and grant.finances:
+        return text
     text = IBAN.sub(REMOVED, text)
     return CARD.sub(lambda m: REMOVED if is_card_number(m[0]) else m[0], text)
+
+
+def for_saving(text: str) -> str:
+    """What may be kept of a message that the user wrote while sensitive data were open."""
+    safe = without_secrets(text)
+    return NOT_SAVED if is_credential(safe.replace(REMOVED, "")) else safe
 
 
 def is_secret_text(text: str) -> bool:

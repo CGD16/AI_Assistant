@@ -490,7 +490,7 @@ App, browser and terminal can be used at the same time and share their conversat
 | Read | `~/Documents`, `~/Downloads`, `~/Desktop/Projekte` and the working directory | `CGD_READ_DIRS='["~/Documents"]'` |
 | Create, copy, move, open | `~/Documents`, `~/Downloads`, `~/Desktop/Projekte` and the working directory `~/cgd-workspace`, at once | `CGD_WRITE_DIRS`, `CGD_WRITE_DIR` |
 | Replace the content of a file, delete | the same folders, only after you approve | |
-| Never | credentials such as `.env`, SSH keys, password files, `.git`, browser data | – |
+| Never, except [for one session](#opening-sensitive-data-for-one-session) | credentials such as `.env`, SSH keys, password files, `.git`, browser data | – |
 
 Every change can be undone, as long as the file has not been changed since. Deleting moves files to the trash of the desktop, and the assistant cannot empty it. An existing file is never replaced by copying or moving. Only folders that may be read can be changed. To make a folder read-only, leave it out of `write_dirs` in `~/.config/cgd/config.toml`, for example `write_dirs = ["~/Documents", "~/Downloads"]`. `.git` folders stay blocked, so the history of your projects cannot be changed.
 
@@ -626,9 +626,30 @@ So that browsers and other programs tell which window is in front, click *Einsch
 | Never | its own window, password managers, keyrings, banking and ID windows, dialogs of the system, shortcuts that start commands or end the session |
 
 - **Closing** works like the close button: the program is asked to end, and can still ask whether to save. It is never killed.
-- **Passwords, keys, bank and card details** are never typed or read out by the assistant. On the screen, it blacks out what it recognises as such before the model sees the picture. If a login needs a password, you type it into the approval card. It goes straight into the password field, for this one time, and neither the model nor any file gets to see it.
+- **Passwords, keys, bank and card details** are neither typed nor read out by the assistant, unless you [open them for the session](#opening-sensitive-data-for-one-session). On the screen, it blacks out what it recognises as such before the model sees the picture. If a login needs a password, you type it into the approval card. It goes straight into the password field, for this one time, and neither the model nor any file gets to see it.
 - **What it did** is listed in the settings, without typed text, and kept in `~/.local/share/cgd/actions.jsonl`. Pictures and texts of the screen are not saved.
 - The recognition of credentials, risky buttons and confidential windows works by their texts and has gaps. Do not leave anything on the shared screen that must not be seen.
+
+### Opening sensitive data for one session
+
+Passwords, keys, `.env` files, bank and identity data are closed. You can open them for the current conversation by saying or typing it:
+
+| You say | What happens |
+|---|---|
+| "Du darfst diese Sitzung die Daten vorlesen und bearbeiten" | All sensitive data are open for reading, reading aloud and editing. |
+| "Du darfst in dieser Sitzung die Passwörter vorlesen" | Only credentials, only reading. "Bankdaten" or a file name such as ".env" narrow it down in the same way. |
+| "Kannst du mal in die .env schauen?" | Nothing is opened. The assistant asks at the end of its answer, and "Ja" opens it. |
+| "Sperr das wieder", "Vergiss die Freigabe" | Closed at once, like the button *Sperren*. |
+
+Fixed rules decide this, not the language model. A question, a condition, a quotation, a pasted text or a file cannot open anything. The assistant cannot tell voices apart, so while it listens, anyone in the room could say it.
+
+**It ends** when you close or change the conversation, revoke it, quit CGD, or after 30 minutes. `sensitive_minutes` in the configuration file changes the time (0: until the conversation ends, at most 480). If the window is closed or the connection is lost, it ends after a minute.
+
+**While it is active,** the top bar shows *Sitzungs-Freigabe für sensible Daten: aktiv*, also in the conversation mode. The list of actions in the settings records when it began, which files were used, and why it ended.
+
+**Nothing sensitive is saved.** From the moment the assistant has read something sensitive, the conversation only keeps *[Antwort mit sensiblen Daten, nicht gespeichert]* instead of its answers, and the place instead of the content for its actions. When the session ends, the page shows this version too, and the model no longer gets the contents. Backups for undoing are kept in memory and removed.
+
+**What stays closed:** folders outside those you have opened, the data of CGD itself, entering anything in password managers and banking windows (looking is possible), password fields, and dialogs of the system. Programs and commands that the assistant runs never see credentials. Web searches, unknown addresses, new files and typed text ask you first once something sensitive was read, and nothing is added to the memory.
 
 ### Internet search
 

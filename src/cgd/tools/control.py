@@ -14,6 +14,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from cgd.domain.errors import Interrupted, ToolError
+from cgd.domain.grants import Grant
 from cgd.domain.models import Action, Control, Origin, Risk, ToolCall, ToolOutput
 from cgd.policy.control import is_own, refusal
 from cgd.policy.plugins import CONTROL, Plugins
@@ -164,6 +165,7 @@ class ControlTools:
         self._current_turn: int | None = None
         self._goes_on = False  # with something begun before; see `Steering.play`
         self._stops: Callable[[], bool] = lambda: False
+        self._grant: Grant | None = None  # for the action that is being carried out
         self._chosen: App | None = None  # brought to the front, but does not tell its name
         self._futile = 0  # inputs in a row without any visible effect
         self._last_use = float("-inf")
@@ -342,6 +344,8 @@ class ControlTools:
             raise
         finally:
             title = without_secrets(action.title)
+            if action.is_sensitive:
+                title = re.sub(r"„[^“]*“", "„…“", title)
             self._log.add(title, action.control.app or "unbekannt", outcome)
 
     def _carry_out(
@@ -352,6 +356,7 @@ class ControlTools:
             _quit(app)
             return ToolOutput(_closed(app))
         self._stops = stops
+        self._grant = action.grant.on_screen if action.grant else None
         # Whatever the user did before the first own input is no interruption. What they did
         # afterwards is, unless they have just clicked to permit this.
         self._goes_on = action.turn_id == self._turn and not action.approved
@@ -497,7 +502,7 @@ class ControlTools:
             )
         if not app and window != wanted.window:
             raise ToolError("Das Fenster hat gewechselt. Sieh erst neu hin.")
-        if reason := refusal(replace(wanted, window=window)):
+        if reason := refusal(replace(wanted, window=window), self._grant):
             raise ToolError(reason)
 
     def _events(self, arguments: Steps, app: App | None, can_paste: bool) -> list[list[Any]]:
@@ -587,7 +592,7 @@ class ControlTools:
         self._view = None
         if reason := self._hidden(app, window, plugin):
             return ToolOutput(f"{done}\n{reason}", Origin.SCREEN)
-        view = read(self._steering.frame())
+        view = read(self._steering.frame(), self._grant)
         if self._focus()[:2] != (app, window):
             return ToolOutput(f"{done}\nDas Fenster wechselt gerade. Sieh neu hin.", Origin.SCREEN)
         self._view = view
@@ -596,13 +601,14 @@ class ControlTools:
             f"{done}\nIm Vordergrund: {front}\n"
             f"Texte auf dem Bildschirm mit Nummer und Position (x, y):\n{view.describe()}"
         )
-        return ToolOutput(text, Origin.SCREEN, images=(view.jpeg(),))
+        is_sensitive = view.is_sensitive or refusal(Control("look", app, window)) is not None
+        return ToolOutput(text, Origin.SCREEN, images=(view.jpeg(),), is_sensitive=is_sensitive)
 
     def _hidden(self, app: str, window: str, plugin: str) -> str | None:
         if plugin and not self._plugins.is_on(plugin):
             name = self._plugins.state(plugin).name
             return f"Der Bildschirm wird nicht gezeigt: Das Plugin „{name}“ ist ausgeschaltet."
-        return refusal(Control("look", app, window))
+        return refusal(Control("look", app, window), self._grant)
 
     def _end_later(self) -> None:
         if self._timer:

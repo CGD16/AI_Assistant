@@ -2,6 +2,7 @@ from collections.abc import AsyncGenerator, Callable, Sequence
 from datetime import datetime
 from typing import Protocol
 
+from cgd.domain.grants import Grant
 from cgd.domain.models import (
     Action,
     ChatRequest,
@@ -37,6 +38,16 @@ class Policy(Protocol):
         """Deterministic and without a model: this is what limits the assistant."""
         ...
 
+    def without_secrets(self, text: str) -> str:
+        """What may be saved of a text while sensitive data are open."""
+        ...
+
+
+class Journal(Protocol):
+    def add(self, action: str, app: str, outcome: str) -> None:
+        """Record for the user what was done. Must not contain anything confidential."""
+        ...
+
 
 class Plugins(Protocol):
     """What the user has opened for the assistant. Only a click of the user changes it."""
@@ -54,8 +65,11 @@ class Toolbox(Protocol):
     @property
     def schemas(self) -> tuple[ToolSchema, ...]: ...
 
-    def prepare(self, call: ToolCall) -> Action:
-        """Validate a call and describe its effect without changing anything."""
+    def prepare(self, call: ToolCall, grant: Grant | None = None) -> Action:
+        """Validate a call and describe its effect without changing anything.
+
+        Says nothing about protected files that the grant does not open.
+        """
         ...
 
     def execute(
@@ -67,7 +81,7 @@ class Toolbox(Protocol):
         """
         ...
 
-    def undo(self, data: str) -> str: ...
+    def undo(self, data: str, grant: Grant | None = None) -> str: ...
 
     def forget(self, data: str) -> None:
         """Remove what was kept for undoing a change. The change itself stays."""

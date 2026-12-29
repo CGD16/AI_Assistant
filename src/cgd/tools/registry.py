@@ -2,13 +2,16 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from inspect import cleandoc
+from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
 
 from cgd.domain.errors import ToolError
+from cgd.domain.grants import Grant
 from cgd.domain.models import Action, ToolCall, ToolOutput, ToolSchema
-from cgd.policy.secrets import REMOVED, without_keys
+from cgd.policy.files import is_secret
+from cgd.policy.secrets import REMOVED, without_keys, without_secrets
 from cgd.tools.arguments import Arguments
 from cgd.tools.control import STEPS, ControlTools
 from cgd.tools.desktop import DesktopTools, OpenApp, OpenFile, OpenUrl
@@ -86,7 +89,10 @@ class ToolRegistry:
     def schemas(self) -> tuple[ToolSchema, ...]:
         return self._schemas
 
-    def prepare(self, call: ToolCall) -> Action:
+    def prepare(self, call: ToolCall, grant: Grant | None = None) -> Action:
+        return replace(self._prepare(call, grant), grant=grant)
+
+    def _prepare(self, call: ToolCall, grant: Grant | None) -> Action:
         arguments = self._arguments(call)
         if isinstance(arguments, WebSearch | FetchUrl):
             return self._web.prepare(call, arguments)
@@ -106,9 +112,9 @@ class ToolRegistry:
                 case RunCommand() | SystemStatus():
                     return self._system.prepare(call, arguments)
                 case OpenApp() | OpenFile() | OpenUrl():
-                    return self._desktop.prepare(call, arguments)
+                    return self._desktop.opened(grant).prepare(call, arguments)
                 case _:
-                    return self._files.prepare(call, arguments)
+                    return self._files.opened(grant).prepare(call, arguments)
 
     def execute(
         self, action: Action, save_undo: Callable[[str], None], cancelled: Callable[[], bool]
@@ -118,7 +124,10 @@ class ToolRegistry:
             name = action.title.partition(": ")[2]
             output = replace(output, text=f"{output.text} {self._control.opened(name)}")
         # Files and programs may contain keys, which the model must neither see nor pass on.
-        return replace(output, text=without_keys(output.text))
+        if not _shows_secrets(action):
+            return replace(output, text=without_keys(output.text))
+        is_sensitive = output.is_sensitive or _is_sensitive(action, output.text)
+        return replace(output, is_sensitive=is_sensitive)
 
     def _execute(
         self, action: Action, save_undo: Callable[[str], None], cancelled: Callable[[], bool]
@@ -139,13 +148,13 @@ class ToolRegistry:
                 case OpenApp() | OpenFile() | OpenUrl():
                     return ToolOutput(self._desktop.execute(action, arguments))
                 case _:
-                    return self._files.execute(action, arguments, save_undo)
+                    return self._files.opened(action.grant).execute(action, arguments, save_undo)
 
-    def undo(self, data: str) -> str:
+    def undo(self, data: str, grant: Grant | None = None) -> str:
         if data.startswith(UNDO):
             return self._memory.undo(data)
         with _os_errors():
-            return self._files.undo(data)
+            return self._files.opened(grant).undo(data)
 
     def forget(self, data: str) -> None:
         if data.startswith(UNDO):
@@ -164,6 +173,24 @@ class ToolRegistry:
                 f"{'.'.join(map(str, p['loc'])) or 'Eingabe'}: {p['msg']}" for p in e.errors()
             )
             raise ToolError(f"Ungültige Angaben: {problems}") from e
+
+
+def _shows_secrets(action: Action) -> bool:
+    """Whether the user has opened what this result may contain. Never for programs that run."""
+    if (grant := action.grant) is None:
+        return False
+    if action.control:
+        return grant.on_screen is not None
+    if action.call.name not in ("read_file", "search_files", "write_file", "edit_file"):
+        return False
+    return grant.logins and all(grant.covers(p.name) for p in (*action.reads, *action.writes))
+
+
+def _is_sensitive(action: Action, text: str) -> bool:
+    if any(map(is_secret, action.reads)) or without_secrets(text) != text:
+        return True
+    hits = text.splitlines() if action.call.name == "search_files" else []
+    return any(is_secret(Path(hit.partition(":")[0])) for hit in hits)
 
 
 class _os_errors:  # noqa: N801

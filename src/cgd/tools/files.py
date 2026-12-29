@@ -1,5 +1,6 @@
 """File tools. Whether a call is permitted is decided elsewhere, see `cgd.policy`."""
 
+import copy
 import difflib
 import hashlib
 import json
@@ -18,6 +19,7 @@ from uuid import uuid4
 from pydantic import Field
 
 from cgd.domain.errors import ToolError
+from cgd.domain.grants import Grant
 from cgd.domain.models import Action, Origin, Risk, ToolCall, ToolOutput
 from cgd.policy.files import FileScope, display, resolve
 from cgd.tools.arguments import Arguments
@@ -34,6 +36,8 @@ MAX_ENTRIES = 200
 MAX_HITS = 40
 SEARCH_SECONDS = 10
 SKIPPED_DIRS = frozenset({"node_modules", ".venv", "venv", "__pycache__", ".cache", ".tox"})
+
+WITHHELD = "geschützte Einträge ausgeblendet"
 
 SaveUndo = Callable[[str], None]
 PathText = Annotated[str, Field(min_length=1, max_length=4096)]
@@ -113,12 +117,26 @@ class MovePath(Arguments):
 
 
 class FileTools:
-    def __init__(self, scope: FileScope, backup_dir: Path, trash_dir: Path | None = None):
+    def __init__(
+        self,
+        scope: FileScope,
+        backup_dir: Path,
+        trash_dir: Path | None = None,
+        volatile_dir: Path | None = None,
+    ):
+        """`volatile_dir` is in memory and takes the backups of sensitive files, if there is one."""
         self._scope = scope
         data = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share"
         self._trash = trash_dir or Path(data) / "Trash"
         self._backups = backup_dir
+        self._volatile = volatile_dir
         self._documents = DocumentReader()
+
+    def opened(self, grant: Grant | None) -> "FileTools":
+        """The same tools, for the protected files that the user has opened as well."""
+        tools = copy.copy(self)
+        tools._scope = self._scope.opened(grant)
+        return tools
 
     # Preparing: validate and describe, change nothing
 
@@ -207,7 +225,11 @@ class FileTools:
 
     def _prepare_edit(self, call: ToolCall, path: Path, arguments: EditFile) -> Action:
         if reason := self._scope.refusal(path, write=True):
-            raise ToolError(reason)
+            if not self._scope.is_protected(path):
+                raise ToolError(reason)
+            # The policy says so, and that the user can open it.
+            title = f"Datei ändern: {display(path)}"
+            return Action(call, Risk.REVERSIBLE, title, writes=(path,), replaces=True)
         return self._prepare_write(call, path, _edited(_read_text(path), arguments))
 
     def _prepare_delete(self, call: ToolCall, paths: list[Path]) -> Action:
@@ -243,7 +265,8 @@ class FileTools:
             _require_unmoved(action)
             return self._read(action.reads[0], arguments)
         text = self._execute(action, arguments, save_undo)
-        return ToolOutput(text, Origin.NONE if action.writes else Origin.PRIVATE)
+        origin = Origin.NONE if action.writes else Origin.PRIVATE
+        return ToolOutput(text, origin, is_withheld=not action.writes and WITHHELD in text)
 
     def _execute(self, action: Action, arguments: Arguments, save_undo: SaveUndo) -> str:
         _require_unmoved(action)
@@ -303,7 +326,7 @@ class FileTools:
         if len(lines) > MAX_ENTRIES:
             result += f"\n… und {len(lines) - MAX_ENTRIES} weitere Einträge"
         if hidden:
-            result += f"\n({hidden} geschützte Einträge ausgeblendet)"
+            result += f"\n({hidden} {WITHHELD})"
         return result
 
     def _search(self, root: Path, query: str, *, contents: bool) -> str:
@@ -313,7 +336,8 @@ class FileTools:
         needle = query.casefold()
         hits: list[str] = []
         note = ""
-        for path in self._search_order(root, contents=contents):
+        protected: list[Path] = []
+        for path in self._search_order(root, protected, contents=contents):
             if time.monotonic() > deadline:
                 note = "\n(Zeitlimit erreicht, die Suche ist unvollständig. Suche in Unterordnern.)"
                 break
@@ -326,12 +350,16 @@ class FileTools:
                     hits.append(f"{name}/" if path.is_dir() else str(name))
             elif path.is_file():
                 hits.extend(f"{name}:{hit}" for hit in self._matching_lines(path, needle))
-        return ("\n".join(hits[:MAX_HITS]) or "Keine Treffer.") + note
+        hidden = [p for p in protected if contents or needle in p.name.casefold()]
+        if hidden:
+            kind = "nicht durchsucht" if contents else "passen zum Namen, es gibt sie also"
+            note += f"\n({len(hidden)} {WITHHELD}, {kind})"
+        return ("\n".join(hits[:MAX_HITS]) or "Keine offenen Treffer.") + note
 
-    def _search_order(self, root: Path, *, contents: bool) -> Iterator[Path]:
+    def _search_order(self, root: Path, protected: list[Path], *, contents: bool) -> Iterator[Path]:
         """Documents last, because opening them takes much longer than reading text."""
         documents: list[Path] = []
-        for path in self._walk(root):
+        for path in self._walk(root, protected):
             if contents and path.suffix.lower() in SEARCHABLE:
                 documents.append(path)
             else:
@@ -354,8 +382,11 @@ class FileTools:
                 if found == 5:
                     return
 
-    def _walk(self, root: Path) -> Iterator[Path]:
-        """Everything below `root` that may be read. Symbolic links are not followed."""
+    def _walk(self, root: Path, protected: list[Path]) -> Iterator[Path]:
+        """Everything below `root` that may be read. Symbolic links are not followed.
+
+        Files that only a grant would open are added to `protected`.
+        """
         pending = [root]
         while pending:
             directory = pending.pop()
@@ -364,7 +395,11 @@ class FileTools:
             except OSError:
                 continue
             for path in entries:
-                if path.is_symlink() or self._scope.refusal(path):
+                if path.is_symlink():
+                    continue
+                if self._scope.refusal(path):
+                    if path.is_file() and self._scope.is_protected(path):
+                        protected.append(path)
                     continue
                 if path.is_dir():
                     if path.name in SKIPPED_DIRS:
@@ -379,12 +414,12 @@ class FileTools:
         with _temporary(path) as temporary:
             temporary.write_bytes(data)
             if not action.expected:
-                self._place(temporary, path, written, save_undo)
+                self._place(temporary, path, written, save_undo, action.is_sensitive)
                 return f"{display(path)} wurde angelegt ({_size(len(data))})."
-            backup = self._new_backup()
-            shutil.copy2(path, backup)
             shutil.copymode(path, temporary)
-            save_undo(_undo("replaced", path=path, backup=backup, content=written))
+            if backup := self._new_backup(action.is_sensitive):
+                shutil.copy2(path, backup)
+                save_undo(_undo("replaced", path=path, backup=backup, content=written))
             temporary.replace(path)
         return f"{display(path)} wurde geändert ({_size(len(data))})."
 
@@ -397,7 +432,7 @@ class FileTools:
         _require_state(source, action.expected)
         with _temporary(target) as temporary:
             shutil.copy2(source, temporary)
-            self._place(temporary, target, _content(temporary), save_undo)
+            self._place(temporary, target, _content(temporary), save_undo, action.is_sensitive)
         return f"{display(source)} wurde nach {display(target)} kopiert."
 
     def _move(self, action: Action, save_undo: SaveUndo) -> str:
@@ -457,15 +492,24 @@ class FileTools:
             info.unlink(missing_ok=True)
         return f"Wiederhergestellt: {', '.join(display(path) for path, _, _ in targets)}"
 
-    def _place(self, temporary: Path, target: Path, content: str, save_undo: SaveUndo) -> None:
+    def _place(
+        self, temporary: Path, target: Path, content: str, save_undo: SaveUndo, is_sensitive: bool
+    ) -> None:
         _require_new(target)
-        save_undo(_undo("created", path=target, content=content, folders=_missing_parents(target)))
+        folders = _missing_parents(target)
+        save_undo(
+            _undo("created", path=target, content=content, folders=folders, sensitive=is_sensitive)
+        )
         target.parent.mkdir(parents=True, exist_ok=True)
         _rename(temporary, target)
 
-    def _new_backup(self) -> Path:
-        self._backups.mkdir(parents=True, exist_ok=True, mode=0o700)
-        return self._backups / uuid4().hex
+    def _new_backup(self, is_sensitive: bool = False) -> Path | None:
+        """Sensitive files get no copy on the disk, so without memory for it there is none."""
+        folder = self._volatile if is_sensitive else self._backups
+        if folder is None:
+            return None
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        return folder / uuid4().hex
 
     # Undoing. Nothing that was changed afterwards is overwritten or removed.
 
@@ -476,7 +520,10 @@ class FileTools:
                 path = self._changeable(record["path"])
                 _require_content(path, record["content"])
                 # Kept as a backup, because undoing must not destroy anything either.
-                shutil.move(path, self._new_backup())
+                if backup := self._new_backup(record.get("sensitive", False)):
+                    shutil.move(path, backup)
+                else:
+                    path.unlink()
                 _remove_empty(record["folders"])
                 return f"{display(path)} wurde wieder entfernt."
             case "replaced":
@@ -504,14 +551,16 @@ class FileTools:
                     raise ToolError(f"{display(path)} gibt es nicht mehr.")
                 if tree_state(path) != record["state"]:
                     raise ToolError(f"{display(path)} wurde inzwischen geändert und bleibt so.")
-                shutil.move(path, self._new_backup())
+                backup = self._new_backup()
+                assert backup
+                shutil.move(path, backup)
                 return f"{display(path)} wurde wieder entfernt."
             case _:
                 raise ToolError("Diese Änderung lässt sich nicht rückgängig machen.")
 
     def forget(self, data: str) -> None:
         backup = json.loads(data).get("backup")
-        if backup and Path(backup).parent == self._backups:
+        if backup and Path(backup).parent in (self._backups, self._volatile):
             Path(backup).unlink(missing_ok=True)
 
     def _changeable(self, text: str) -> Path:

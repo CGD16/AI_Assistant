@@ -3,6 +3,7 @@
 import argparse
 import logging
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -12,6 +13,7 @@ import webbrowser
 from collections.abc import Generator
 from contextlib import contextmanager
 from importlib.resources import files
+from pathlib import Path
 
 import uvicorn
 from pydantic import ValidationError
@@ -103,6 +105,7 @@ def serve(
         control = ControlTools(
             Gnome(settings.data_dir / "control-token"), plugins, actions, settings.control_pause_s
         )
+        volatile = _volatile_dir()
         orchestrator = Orchestrator(
             ModelGateway(model, settings),
             store,
@@ -110,7 +113,7 @@ def serve(
             system_prompt(settings, scope),
             prompt("summarise"),
             ToolRegistry(
-                FileTools(scope, settings.data_dir / "undo"),
+                FileTools(scope, settings.data_dir / "undo", volatile_dir=volatile),
                 WebTools(settings.searxng_url),
                 Sandbox(scope, settings.data_dir / "runs"),
                 DesktopTools(scope),
@@ -121,6 +124,7 @@ def serve(
             AssistantPolicy(scope, plugins),
             store,
             plugins,
+            actions,
         )
         auth = Auth(load_or_create_token(settings.data_dir / "token"), settings.port)
         app = create_app(
@@ -151,8 +155,18 @@ def serve(
     except KeyboardInterrupt:
         pass
     finally:
+        _volatile_dir()  # empties it
         store.close()
         listener.close()
+
+
+def _volatile_dir() -> Path | None:
+    """An empty folder in memory for backups of sensitive files, which must not reach the disk."""
+    if not (runtime := os.environ.get("XDG_RUNTIME_DIR")):
+        return None
+    folder = Path(runtime) / "cgd-undo"
+    shutil.rmtree(folder, ignore_errors=True)
+    return folder
 
 
 def _listen(port: int) -> socket.socket:

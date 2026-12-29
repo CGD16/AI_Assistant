@@ -407,5 +407,7 @@ def _handle(
             orchestrator.decide(send, event.step_id, event.decision, secret)
         case p.WindowFocus():
             control.set_own_focus(send, event.has_focus)
+        case p.RevokeGrant():
+            orchestrator.revoke(send)
         case p.UndoStep():
             orchestrator.undo(send, event.step_id)

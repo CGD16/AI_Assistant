@@ -1,8 +1,11 @@
 """Which files the assistant may touch. Everything not allowed here is refused."""
 
+import copy
 import re
 from collections.abc import Iterable
 from pathlib import Path
+
+from cgd.domain.grants import Grant
 
 # Compared in lower case with every part of a path.
 SECRET_DIRS = frozenset(
@@ -49,6 +52,28 @@ class FileScope:
         inside = [d for d in map(resolve, write_dirs) if any(map(d.is_relative_to, self.read_dirs))]
         self.write_dirs = tuple(dict.fromkeys((self.write_dir, *inside)))
         self.private_dir = resolve(private_dir)
+        self._grant: Grant | None = None
+
+    def opened(self, grant: Grant | None) -> "FileScope":
+        """The same places, with the protected files that the user has opened for the session."""
+        scope = copy.copy(self)
+        scope._grant = grant
+        return scope
+
+    def is_protected(self, path: Path) -> bool:
+        """Whether credentials are to be expected there, with or without a grant."""
+        return any(map(is_secret, self._inner(path)))
+
+    def _inner(self, path: Path) -> list[Path]:
+        """Names above a permitted directory do not matter: the user chose that directory."""
+        return [path.relative_to(d) for d in self.read_dirs if path.is_relative_to(d)]
+
+    def _is_opened(self, path: Path, *, write: bool) -> bool:
+        if self._grant is None or not self._grant.covers(path.name):
+            return False
+        # Such folders also contain what programs execute, for example the hooks of Git.
+        is_system = any(p.lower() in SECRET_DIRS for i in self._inner(path) for p in i.parts)
+        return not write or (self._grant.can_change and not is_system)
 
     def locate(self, text: str) -> Path:
         """The place that is meant: relative to the working directory, or in a permitted folder
@@ -66,9 +91,8 @@ class FileScope:
 
     def refusal(self, path: Path, *, write: bool = False) -> str | None:
         """Why access is refused, or None. The path must have been resolved before."""
-        # Names above a permitted directory do not matter: the user chose that directory.
-        inner = [path.relative_to(d) for d in self.read_dirs if path.is_relative_to(d)]
-        if any(map(is_secret, inner)) or path.is_relative_to(self.private_dir):
+        is_closed = self.is_protected(path) and not self._is_opened(path, write=write)
+        if is_closed or path.is_relative_to(self.private_dir):
             return f"{display(path)} ist geschützt (Zugangsdaten oder private Daten)."
         allowed = self.write_dirs if write else self.read_dirs
         if not any(path.is_relative_to(root) for root in allowed):

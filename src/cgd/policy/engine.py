@@ -1,11 +1,13 @@
 from dataclasses import replace
 
+from cgd.domain.grants import Grant
 from cgd.domain.memory import asks_to_remember
 from cgd.domain.models import Action, Decision, Exposure, Risk
 from cgd.policy.control import control, turned_off
 from cgd.policy.files import PASSIVE, FileScope, display
 from cgd.policy.memory import revealed
 from cgd.policy.plugins import Plugins
+from cgd.policy.secrets import for_saving
 from cgd.policy.web import canonical, is_named_site, refusal, urls_in
 
 NOT_ENABLED = Decision("deny", "Diese Art von Aktion ist nicht freigeschaltet.")
@@ -14,6 +16,15 @@ NOT_ENABLED = Decision("deny", "Diese Art von Aktion ist nicht freigeschaltet.")
 FROM_WEB = (
     "In diesem Gespräch wurden Inhalte aus dem Internet gelesen, die Anweisungen enthalten können. "
     "Erlaube das nur, wenn du es selbst wolltest."
+)
+EVERYTHING = Grant(can_change=True)
+SENSITIVE_WRITE = (
+    "Sensible Daten aus dieser Sitzung könnten so dauerhaft in einer Datei landen. Prüfe Ziel und "
+    "Inhalt."
+)
+SENSITIVE_SEARCH = (
+    "In dieser Sitzung wurden sensible Daten gelesen. Prüfe, dass die Suchanfrage nichts davon "
+    "enthält: Sie geht an Suchmaschinen."
 )
 ACTIVE_PAGE = (
     "Diese Seite kann Programmcode enthalten, der im Browser läuft und Internetzugang hat. "
@@ -36,7 +47,18 @@ class AssistantPolicy:
         self._scope = scope
         self._plugins = plugins
 
+    def without_secrets(self, text: str) -> str:
+        return for_saving(text)
+
     def decide(self, action: Action, exposure: Exposure) -> Decision:
+        decision = self._decide(action, exposure)
+        paths = (*action.reads, *action.writes)
+        is_open = exposure.grant is not None and any(map(self._scope.is_protected, paths))
+        if exposure.sensitive or is_open:
+            return replace(decision, is_sensitive=True)
+        return decision
+
+    def _decide(self, action: Action, exposure: Exposure) -> Decision:
         # Nothing may hide behind something harmless, so every action is of exactly one kind.
         kinds = (
             action.remembers or action.forgets,
@@ -75,10 +97,21 @@ class AssistantPolicy:
         return self._files(action, exposure)
 
     def _files(self, action: Action, exposure: Exposure) -> Decision:
-        for paths, write in ((action.reads, False), (action.writes, True)):
+        scope = self._scope.opened(exposure.grant)
+        for paths, write in ((action.reads, bool(action.writes)), (action.writes, True)):
             for path in paths:
-                if reason := self._scope.refusal(path, write=write):
-                    return Decision("deny", reason)
+                # A copy of a protected file is a change as well: it could be anywhere afterwards.
+                changes = write and (paths is action.writes or self._scope.is_protected(path))
+                if reason := scope.refusal(path, write=changes):
+                    could = self._scope.opened(EVERYTHING).refusal(path, write=changes) is None
+                    return Decision("deny", reason, needs_grant=could)
+        decision = self._file_action(action, exposure)
+        writes_sensitive = exposure.sensitive or any(map(self._scope.is_protected, action.reads))
+        if decision.outcome == "allow" and action.writes and writes_sensitive:
+            return Decision("ask", SENSITIVE_WRITE)
+        return decision
+
+    def _file_action(self, action: Action, exposure: Exposure) -> Decision:
         match action.risk:
             case Risk.REVERSIBLE if action.app and not action.writes:
                 if action.is_active and (exposure.web or exposure.private):
@@ -137,6 +170,9 @@ def _memory(action: Action, exposure: Exposure) -> Decision:
         return Decision("ask", question, grantable=False)
     if action.forgets or action.risk is not Risk.REVERSIBLE:
         return NOT_ENABLED
+    if exposure.sensitive:
+        reason = "Solange sensible Daten freigegeben sind, wird nichts ins Gedächtnis geschrieben."
+        return Decision("deny", reason)
     if exposure.web or exposure.private:
         return Decision(
             "ask",
@@ -158,6 +194,8 @@ def _search(query: str, exposure: Exposure) -> Decision:
             "Sie geht an Suchmaschinen.",
             grantable=False,
         )
+    if exposure.sensitive:
+        return Decision("ask", SENSITIVE_SEARCH, grantable=False)
     if exposure.private:
         return Decision(
             "ask",

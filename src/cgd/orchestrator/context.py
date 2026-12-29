@@ -43,7 +43,9 @@ def build_context(
     asked_at: datetime,
     limit: int,
     facts: Sequence[Fact] = (),
+    note: str = "",
 ) -> Context:
+    """`note` is what the program itself says about this question."""
     # Both contain user text, so they must not gain the authority of the system prompt. The
     # memory comes first, because it changes less often than anything that follows.
     head = _memory(facts) + (
@@ -54,7 +56,7 @@ def build_context(
         if summary
         else ()
     )
-    free = limit - cost(head) - cost((asked := _question(question, asked_at),))
+    free = limit - cost(head) - cost((asked := _question(question, asked_at, note),))
     if free < 0:
         raise RequestError("Die Nachricht ist zu lang. Bitte teile sie auf.")
     relevant = _relevant(turns, summary)
@@ -139,11 +141,11 @@ def brief(step: Step) -> str:
     return step.result.partition("\n")[0] if step.origin is Origin.SCREEN else step.result
 
 
-def _question(text: str, asked_at: datetime) -> Message:
+def _question(text: str, asked_at: datetime, note: str = "") -> Message:
     """The time is part of the message, because a changing system prompt would defeat the cache."""
     at = asked_at.astimezone()
     sent = f"{WEEKDAYS[at.weekday()]}, {at:%d.%m.%Y, %H:%M} Uhr"
-    return Message("user", f"{text}\n\n(Gesendet: {sent})")
+    return Message("user", f"{text}\n\n(Gesendet: {sent})" + (f"\n{note}" if note else ""))
 
 
 def _messages(turn: Turn) -> list[Message]:

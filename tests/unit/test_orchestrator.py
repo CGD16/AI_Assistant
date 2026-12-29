@@ -115,7 +115,7 @@ def run(
         scope = FileScope([], config.write_dir, config.data_dir)
         plugins = Plugins(config.data_dir / "plugins.json")
         tools = ToolRegistry(
-            FileTools(scope, config.data_dir / "undo"),
+            FileTools(scope, config.data_dir / "undo", volatile_dir=config.data_dir / "memory"),
             WebTools(config.searxng_url),
             Sandbox(scope, config.data_dir / "runs"),
             DesktopTools(scope),
@@ -133,6 +133,7 @@ def run(
             AssistantPolicy(scope, plugins),
             store,
             plugins,
+            ActionLog(config.data_dir / "log"),
         )
         try:
             await scenario(orchestrator)

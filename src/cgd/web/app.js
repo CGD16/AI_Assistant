@@ -433,7 +433,21 @@ function finishTask(event) {
   }
 }
 
+/** Visible as long as sensitive data are open, so that it is clear why they may be read aloud. */
+function showGrant(grant) {
+  $("grant").hidden = !grant;
+  if (!grant) return void ($("grant").firstElementChild.textContent = "");
+  const time = grant.until && new Date(grant.until).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+  $("grant").firstElementChild.textContent =
+    `Sitzungs-Freigabe für sensible Daten: aktiv${time ? ` bis ${time}` : ""}`;
+  $("grant").title = `CGD darf in diesem Gespräch: ${grant.label}. Gespeichert wird davon nichts.`;
+}
+$("grant").querySelector("button").addEventListener("click", () => {
+  if (isOpen()) send({ type: "grant.revoke" });
+});
+
 function showSnapshot(event) {
+  showGrant(event.grant);
   speaker.stop();
   nextQuestion = null;
   sessionId = event.session_id;
@@ -548,6 +562,10 @@ function receive(event) {
     } break;
     case "task.step": stepChanged(event); break;
     case "task.finished": if (mine) finishTask(event); break;
+    case "grant.changed":
+      if (!event.grant) speaker.stop(); // it could be reading something out
+      showGrant(event.grant);
+      break;
     case "sessions.changed": refreshSessions(); break;
     case "error":
       unsent = null;

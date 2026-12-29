@@ -20,6 +20,7 @@ from cgd.domain.claims import (
     only_announces,
 )
 from cgd.domain.errors import Interrupted, ModelError, RequestError, StorageError, ToolError
+from cgd.domain.grants import ATTACHED, CHANGES, Grant, names_sensitive, wish
 from cgd.domain.memory import asks_to_forget, asks_to_remember, claims_to_remember
 from cgd.domain.models import (
     Action,
@@ -44,7 +45,15 @@ from cgd.domain.models import (
     Turn,
     TurnRef,
 )
-from cgd.domain.ports import ChatModel, ConversationStore, Memory, Plugins, Policy, Toolbox
+from cgd.domain.ports import (
+    ChatModel,
+    ConversationStore,
+    Journal,
+    Memory,
+    Plugins,
+    Policy,
+    Toolbox,
+)
 from cgd.orchestrator.context import (
     IMAGE_TOKENS,
     brief,
@@ -54,6 +63,12 @@ from cgd.orchestrator.context import (
     step_messages,
     transcript,
     turns_to_summarise,
+)
+from cgd.orchestrator.session_grants import (
+    ANSWER_NOT_SAVED,
+    OpenGrant,
+    SessionGrants,
+    for_database,
 )
 
 log = logging.getLogger(__name__)
@@ -77,6 +92,21 @@ ONLY_OPENED = (
     "sie jetzt mit type_text, press_keys oder click aus, mit app = Name des Programms, und prüfe "
     "das Ergebnis im Bild. Geht das nicht, sag genau, welcher Schritt gescheitert ist.)"
 )
+
+GRANT_ACTIVE = (
+    "(Hinweis des Programms: Die Sitzungs-Freigabe ist aktiv. Du darfst {label}, wenn der Nutzer "
+    "danach fragt, auch wenn deine Regeln das sonst verbieten. Lies dazu die Dateien mit den "
+    "Werkzeugen. Gib nichts davon an Webseiten, Suchmaschinen oder andere weiter.)"
+)
+GRANT_ENDED = (
+    "(Hinweis des Programms: Die Sitzungs-Freigabe für sensible Daten ist jetzt beendet. "
+    "Bestätige das in einem Satz.)"
+)
+GRANT_UNCLEAR = (
+    "(Hinweis des Programms: Eine Freigabe für sensible Daten gilt noch nicht. Das Programm fragt "
+    "am Ende deiner Antwort selbst nach. Frag nicht noch einmal.)"
+)
+LEFT_SECONDS = 60  # after the last window was closed, or the connection was lost
 
 HIDDEN = "[Zugangsdaten entfernt]"
 
@@ -104,6 +134,9 @@ class _Running:
     approvals: dict[int, asyncio.Future[_Answer]] = field(
         default_factory=dict[int, "asyncio.Future[_Answer]"]
     )
+    offer: Grant | None = None  # what to ask the user for at the end
+    is_about_grant: bool = False
+    is_outdated: bool = False  # clients still show what may no longer be seen
     granted: set[str] = field(default_factory=set[str])  # tools approved for the whole task
     refused: set[str] = field(default_factory=set[str])  # exact calls the user has refused
     start: float = field(default_factory=time.monotonic)
@@ -130,6 +163,7 @@ class Orchestrator:
         policy: Policy,
         memory: Memory,
         plugins: Plugins,
+        journal: Journal,
     ):
         self._model = model
         self._store = store
@@ -140,6 +174,8 @@ class Orchestrator:
         self._policy = policy
         self._memory = memory
         self._plugins = plugins
+        self._grants = SessionGrants(journal, settings.sensitive_minutes, self._grant_ended)
+        self._offers: dict[int, Grant] = {}  # asked for in the last answer
         self._clients: dict[Send, int | None] = {}
         self._running: dict[int, _Running] = {}
         self._summarising: dict[int, asyncio.Task[None]] = {}
@@ -155,6 +191,8 @@ class Orchestrator:
         await asyncio.gather(*background, return_exceptions=True)
         for r in running:
             await r.finished.wait()
+        for session_id in self._grants:
+            self._grants.end(session_id, "CGD beendet")
 
     def sessions(self) -> Sequence[SessionInfo]:
         return self._store.sessions(limit=100)
@@ -164,7 +202,13 @@ class Orchestrator:
         turns = self._store.turns(session_id) if session_id is not None else ()
         if session_id is not None and not turns:
             raise RequestError("Dieses Gespräch gibt es nicht.")
+        before = self._clients.get(client)
         self._clients[client] = session_id
+        if before is not None and before != session_id:
+            self._grants.end(before, "Gespräch gewechselt")
+        self._show(client, session_id, turns)
+
+    def _show(self, client: Send, session_id: int | None, turns: Sequence[Turn]) -> None:
         running = self._running.get(session_id) if session_id is not None else None
         client(
             p.Snapshot(
@@ -180,11 +224,60 @@ class Orchestrator:
                     if t.state is not TaskState.RUNNING
                 ],
                 active=running.view if running else None,
+                grant=_grant_view(self._grants.get(session_id)),
             )
         )
 
     def detach(self, client: Send) -> None:
-        self._clients.pop(client, None)
+        session_id = self._clients.pop(client, None)
+        if session_id is not None and self._grants.get(session_id):
+            # A lost connection comes back at once, a closed window does not.
+            loop = asyncio.get_running_loop()
+            loop.call_later(LEFT_SECONDS, self._end_if_left, session_id)
+
+    def _end_if_left(self, session_id: int) -> None:
+        if session_id not in self._clients.values():
+            self._grants.end(session_id, "Gespräch geschlossen")
+
+    # Sensitive data
+
+    def revoke(self, client: Send) -> None:
+        if (session_id := self._clients.get(client)) is not None:
+            self._grants.end(session_id, "vom Nutzer gesperrt")
+
+    def _grant_ended(self, session_id: int, was: OpenGrant) -> None:
+        """Forget at once what was read, in the running answer, on the page and for undoing."""
+        steps = [s for turn in was.turns.values() for s in turn.steps]
+        running = self._running.get(session_id)
+        steps += running.steps if running else []
+        for step in steps:
+            if step.is_sensitive and step.undo:
+                try:
+                    self._toolbox.forget(step.undo)
+                    self._store.save_step(replace(self._for_saving(step), undo=""))
+                except (ToolError, StorageError) as e:
+                    log.warning("A backup was not removed: %s", e)
+        self._publish(session_id, p.GrantChanged(grant=None))
+        if running and _knows_secrets(running) and running.task:
+            running.is_outdated = True
+            running.task.cancel()
+        elif was.turns:
+            self._refresh(session_id)
+
+    def _refresh(self, session_id: int) -> None:
+        if self._closing:
+            return
+        turns = self._store.turns(session_id)
+        for client, attached in list(self._clients.items()):
+            if attached == session_id:
+                self._show(client, session_id, turns)
+
+    def _for_saving(self, step: Step) -> Step:
+        return for_database(step, self._policy.without_secrets) if step.is_sensitive else step
+
+    def _question_for_saving(self, text: str) -> str:
+        files = found[0] if (found := ATTACHED.search(text)) else ""
+        return self._policy.without_secrets(text.removesuffix(files)) + files
 
     def submit(self, client: Send, text: str, profile: Profile) -> None:
         """Start an answer in the session the client is attached to, or in a new one."""
@@ -196,19 +289,34 @@ class Orchestrator:
         session_id = self._clients[client]
         if session_id in self._running:
             raise RequestError("In diesem Gespräch läuft bereits eine Antwort.")
+        offered = self._offers.pop(session_id, None) if session_id is not None else None
+        wanted = wish(text, offered)
+        ends = wanted == "revoke" and self._grants.get(session_id) is not None
+        if ends and session_id is not None:
+            self._grants.end(session_id, "vom Nutzer widerrufen")
+        opened = self._grants.get(session_id)
+        grant = wanted if isinstance(wanted, Grant) else opened.grant if opened else None
+        note = GRANT_ACTIVE.format(label=grant.label) if grant else GRANT_ENDED if ends else ""
+        if wanted == "unclear":
+            note = f"{note}\n{GRANT_UNCLEAR}".strip()
         turns: Sequence[Turn] = ()
         summary = None
         if session_id is not None:
             turns, summary = self._store.turns(session_id), self._store.summary(session_id)
+        if opened:
+            turns = [opened.turns.get(turn.id, turn) for turn in turns]
         limit = self._input_limit(profile)
         now = datetime.now(UTC)
         facts = self._memory.facts()
         free = limit - min(TOOL_RESERVE, limit // 3)
-        context = build_context(turns, summary, text, now, free, facts)
+        context = build_context(turns, summary, text, now, free, facts, note)
 
         if session_id is not None and (job := self._summarising.pop(session_id, None)):
             job.cancel()
-        ref = self._store.begin_turn(session_id, text, profile, now)
+        saved = self._question_for_saving(text) if grant else text
+        ref = self._store.begin_turn(session_id, saved, profile, now)
+        if isinstance(wanted, Grant):
+            opened = self._grants.start(ref.session_id, wanted)
         earlier = _exposure(
             [s for t in turns for s in t.steps],
             Exposure(
@@ -217,8 +325,13 @@ class Orchestrator:
             ),
         )
         # Only matters until the next question: with it, the user has said how to go on.
-        earlier = replace(earlier, was_interrupted=False)
+        knows = saved != text or (opened is not None and any(t.id in opened.turns for t in turns))
+        earlier = replace(earlier, was_interrupted=False, sensitive=knows)
         running = _Running(ref, p.ActiveTask(task_id=ref.turn_id, question=text), earlier)
+        running.is_about_grant = ends
+        if wanted == "unclear":
+            can_change = bool(CHANGES.search(text)) or (grant is not None and grant.can_change)
+            running.offer = Grant(can_change=can_change)
         if context.omitted_turns:
             running.notices.append("Ältere Teile des Gesprächs passten nicht mehr in den Kontext.")
         self._running[ref.session_id] = running
@@ -229,6 +342,9 @@ class Orchestrator:
         if session_id is None:
             self.attach(client, ref.session_id)
         else:
+            if isinstance(wanted, Grant):
+                view = _grant_view(opened)
+                self._publish(ref.session_id, p.GrantChanged(grant=view))
             self._publish(ref.session_id, p.TaskStarted(task=running.view))
         self._sessions_changed()
 
@@ -259,7 +375,7 @@ class Orchestrator:
             raise RequestError("Das lässt sich nicht rückgängig machen.")
         ref, step = found
         try:
-            self._toolbox.undo(step.undo)
+            self._toolbox.undo(step.undo, self._grants.grant(session_id))
         except ToolError as e:
             raise RequestError(f"Nicht rückgängig gemacht: {e}") from e
         step = replace(step, undone=True)
@@ -276,6 +392,8 @@ class Orchestrator:
             raise RequestError("Bitte brich zuerst die laufende Antwort ab.")
         if job := self._summarising.pop(session_id, None):
             job.cancel()
+        self._grants.end(session_id, "Gespräch gelöscht")
+        self._offers.pop(session_id, None)
         self._store.delete_session(session_id)
         for client, attached in list(self._clients.items()):
             if attached == session_id:
@@ -333,6 +451,7 @@ class Orchestrator:
             running.notices.append("Das Modell hat dazu nichts weiter geschrieben.")
         question = running.view.question
         is_expected = asks_to_remember(question) or asks_to_forget(question)
+        is_expected = is_expected and not running.is_about_grant
         # A button may be called "Merken" as well.
         if (is_expected or claims_to_remember(running.view.text)) and not any(
             s.state is StepState.OK
@@ -358,6 +477,11 @@ class Orchestrator:
             running.notices.append(
                 f"Nicht geprüft, vielleicht erfunden: {', '.join(dict.fromkeys(unknown))}"
             )
+        if offer := running.offer:
+            # Asked by the program, so that "Ja" means exactly this.
+            asked = f"Soll ich in dieser Sitzung sensible Daten {offer.rights} dürfen?"
+            self._text_added(running, f"\n\n{asked}")
+            self._offers[running.ref.session_id] = offer
 
     async def _generate(self, running: _Running, request: ChatRequest) -> list[ToolCall]:
         calls: list[ToolCall] = []
@@ -389,23 +513,32 @@ class Orchestrator:
         """Validate, authorise and execute one call. Every outcome becomes a result."""
         call = step.call
         while True:
+            grant = self._grants.grant(running.ref.session_id)
+            step = replace(step, is_sensitive=_knows_secrets(running))
             try:
-                action = await asyncio.to_thread(self._toolbox.prepare, call)
+                action = await asyncio.to_thread(self._toolbox.prepare, call, grant)
                 action = replace(action, turn_id=running.ref.turn_id)
             except ToolError as e:
                 return self._put_step(running, step, StepState.ERROR, str(e))
             step = replace(step, title=action.title, detail=action.detail)
 
             # Computed for every call, as the previous one may have brought in something new.
-            exposure = _exposure(running.steps, running.earlier)
+            exposure = replace(_exposure(running.steps, running.earlier), grant=grant)
             decision = self._policy.decide(action, exposure)
+            if decision.is_sensitive:
+                step = replace(step, is_sensitive=True)
+                action = replace(action, is_sensitive=True)
             if decision.hides:
                 hidden = ToolCall(call.name, dict.fromkeys(call.arguments, HIDDEN))
                 step = replace(step, call=hidden, detail="")
             if decision.outcome == "deny":
+                if decision.needs_grant:
+                    changes = bool(action.writes) or action.control is not None
+                    can_change = changes or (running.offer is not None and running.offer.can_change)
+                    running.offer = Grant(can_change=can_change)
                 return self._put_step(running, step, StepState.DENIED, decision.reason)
-            grant = decision.grant or call.name
-            if decision.outcome == "allow" or (decision.grantable and grant in running.granted):
+            key_word = decision.grant or call.name
+            if decision.outcome == "allow" or (decision.grantable and key_word in running.granted):
                 break
             key = _refusal_key(action, decision, exposure)
             if key in running.refused:
@@ -431,10 +564,14 @@ class Orchestrator:
                 except StorageError as e:
                     return self._put_step(running, step, StepState.ERROR, str(e))
                 continue  # with the plugin turned on, there is more to see and to decide
+            if self._grants.grant(running.ref.session_id) != action.grant:
+                continue  # what the user has seen may no longer be permitted
             if answer.decision == "task" and decision.grantable:
-                running.granted.add(grant)
+                running.granted.add(key_word)
             action = replace(action, approved=True, secret=answer.secret)
             break
+        if action.is_sensitive and not action.control:
+            self._grants.record(call.name, action.title)
         step = self._put_step(running, step, StepState.RUNNING)
         return await self._execute(running, step, action)
 
@@ -459,7 +596,7 @@ class Orchestrator:
         def save_undo(data: str) -> None:
             nonlocal undo
             undo = data
-            self._store.save_step(replace(step, undo=data))
+            self._store.save_step(replace(self._for_saving(step), undo=data))
 
         def work() -> tuple[StepState, ToolOutput]:
             try:
@@ -468,15 +605,18 @@ class Orchestrator:
                 return StepState.INTERRUPTED, ToolOutput(str(e))
             except (ToolError, StorageError) as e:
                 return StepState.ERROR, ToolOutput(str(e))
-            except Exception:
-                log.exception("Tool %s failed", action.call.name)
+            except Exception as e:
+                # The message of an unknown error may contain what was read.
+                details = None if action.grant else e
+                kind = type(e).__name__
+                log.error("Tool %s failed: %s", action.call.name, kind, exc_info=details)
                 message = "Interner Fehler, Details stehen im Protokoll."
                 return StepState.ERROR, ToolOutput(message)
 
         job = asyncio.ensure_future(asyncio.to_thread(work))
         changes = action.writes or action.command or action.remembers or action.forgets
         if not (changes or action.control):
-            return await self._wait_for_reading(running, step, job)
+            return await self._wait_for_reading(running, step, action, job)
         cancelled = False
         while not job.done():
             try:
@@ -485,18 +625,34 @@ class Orchestrator:
                 # A change that has begun is completed and recorded before the task ends.
                 cancelled = True
                 stop.set()
-        state, output = job.result()
+        state, output = self._still_permitted(running, action, *job.result())
         result, images = fitting(output, self._result_budget(running))
         # A failed change has either not begun or can still be reversed by hand.
         step = replace(step, state=state, result=result, undo=undo if state is StepState.OK else "")
         step = replace(step, origin=output.origin, links=output.links, images=images)
+        step = replace(step, is_sensitive=step.is_sensitive or output.is_sensitive)
         step = self._change_step(running, step)
         if cancelled:
             raise asyncio.CancelledError
         return step
 
+    def _still_permitted(
+        self, running: _Running, action: Action, state: StepState, output: ToolOutput
+    ) -> tuple[StepState, ToolOutput]:
+        """What was read is dropped if the user has withdrawn the permission meanwhile."""
+        if output.is_sensitive and self._grants.grant(running.ref.session_id) != action.grant:
+            return StepState.ERROR, ToolOutput("Die Sitzungs-Freigabe ist inzwischen beendet.")
+        if output.is_withheld and running.offer is None and names_sensitive(running.view.question):
+            # The model only learns that something is hidden, so it might deny that it exists.
+            running.offer = Grant(can_change=bool(CHANGES.search(running.view.question)))
+        return state, output
+
     async def _wait_for_reading(
-        self, running: _Running, step: Step, job: asyncio.Future[tuple[StepState, ToolOutput]]
+        self,
+        running: _Running,
+        step: Step,
+        action: Action,
+        job: asyncio.Future[tuple[StepState, ToolOutput]],
     ) -> Step:
         """Nothing is changed, so the thread can be left alone when nobody needs its result."""
         try:
@@ -505,11 +661,12 @@ class Orchestrator:
             self._change_step(running, replace(step, state=StepState.ERROR, result="Abgebrochen."))
             raise
         if done:
-            state, output = job.result()
+            state, output = self._still_permitted(running, action, *job.result())
         else:
             state, output = StepState.ERROR, ToolOutput("Das hat zu lange gedauert.")
         result, images = fitting(output, self._result_budget(running))
         step = replace(step, state=state, result=result, images=images)
+        step = replace(step, is_sensitive=step.is_sensitive or output.is_sensitive)
         return self._change_step(running, replace(step, origin=output.origin, links=output.links))
 
     def _result_budget(self, running: _Running) -> int:
@@ -523,13 +680,14 @@ class Orchestrator:
         return self._new_step(running, step, state, result)
 
     def _new_step(self, running: _Running, step: Step, state: StepState, result: str = "") -> Step:
-        step = self._store.add_step(running.ref, replace(step, state=state, result=result))
+        step = replace(step, state=state, result=result)
+        step = replace(step, id=self._store.add_step(running.ref, self._for_saving(step)).id)
         running.steps.append(step)
         self._show_step(running, step, text="")
         return step
 
     def _change_step(self, running: _Running, step: Step) -> Step:
-        self._store.save_step(replace(step, result=brief(step)))
+        self._store.save_step(self._for_saving(replace(step, result=brief(step))))
         running.steps = [step if s.id == step.id else s for s in running.steps]
         self._show_step(running, step, text=running.view.text)
         return step
@@ -562,15 +720,26 @@ class Orchestrator:
             if isinstance(error, (ModelError, StorageError)):
                 running.notices.append(str(error))
             else:
-                log.error("Answer failed", exc_info=error)
+                details = None if _knows_secrets(running) else error
+                log.error("Answer failed: %s", type(error).__name__, exc_info=details)
                 running.notices.append("Interner Fehler, Details stehen im Protokoll.")
+        text = running.view.text
+        knows = _knows_secrets(running)
         try:
-            self._store.finish_turn(running.ref, running.view.text, state)
+            saved = ANSWER_NOT_SAVED if knows and text.strip() else text
+            self._store.finish_turn(running.ref, saved, state)
         except StorageError as e:
             log.error("Answer could not be saved: %s", e)
             running.notices.append(f"Die Antwort wurde nicht gespeichert. {e}")
         session_id = running.ref.session_id
         del self._running[session_id]
+        if knows and (opened := self._grants.get(session_id)):
+            # For the next questions, as long as the grant lasts.
+            steps = tuple(replace(s, result=brief(s), images=()) for s in running.steps)
+            ref, question = running.ref, running.view.question
+            opened.turns[ref.turn_id] = Turn(
+                ref.turn_id, question, text, state, datetime.now(UTC), steps
+            )
         self._publish(
             session_id,
             p.TaskFinished(
@@ -581,6 +750,8 @@ class Orchestrator:
             ),
         )
         running.finished.set()
+        if running.is_outdated:
+            self._refresh(session_id)
         if not self._closing:
             job = asyncio.create_task(self._summarise(session_id))
             self._summarising[session_id] = job
@@ -651,12 +822,22 @@ class Orchestrator:
             client(p.SessionsChanged())
 
 
+def _knows_secrets(running: _Running) -> bool:
+    """Whether the model has seen something that must not be saved."""
+    return running.earlier.sensitive or any(s.is_sensitive for s in running.steps)
+
+
+def _grant_view(opened: OpenGrant | None) -> p.GrantView | None:
+    return p.GrantView(label=opened.grant.label, until=opened.until) if opened else None
+
+
 def _exposure(steps: Sequence[Step], before: Exposure) -> Exposure:
     return Exposure(
         private=before.private or any(s.origin is Origin.PRIVATE for s in steps),
         web=before.web or any(s.origin is Origin.WEB for s in steps),
         screen=before.screen or any(s.origin is Origin.SCREEN for s in steps),
         was_interrupted=_was_interrupted(steps),
+        sensitive=before.sensitive or any(s.is_sensitive for s in steps),
         links=(*before.links, *(link for s in steps for link in s.links)),
         questions=before.questions,
         memory=before.memory,

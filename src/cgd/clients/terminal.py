@@ -40,6 +40,7 @@ class Terminal:
     def __init__(self, service: Service):
         self._service = service
         self._session_id: int | None = None
+        self._grant: p.GrantView | None = None
 
     def run(self) -> None:
         status = self._service.status()
@@ -157,6 +158,13 @@ class Terminal:
             if step.state is not StepState.OK:
                 print(dim(f"  {_printable(step.result)}"))
 
+    def _show_grant(self, grant: p.GrantView | None) -> None:
+        if grant == self._grant:
+            return
+        self._grant = grant
+        state = f"aktiv, {grant.label}" if grant else "beendet"
+        print(dim(f"[Sitzungs-Freigabe für sensible Daten: {state}]"))
+
     def _undo(self) -> None:
         if self._session_id is None:
             print("In diesem Gespräch wurde noch nichts geändert.")
@@ -193,6 +201,8 @@ class Terminal:
                     event = p.server_event.validate_json(socket.recv(timeout=0.1))
                 except TimeoutError:
                     continue
+                if isinstance(event, p.GrantChanged | p.Snapshot):
+                    self._show_grant(event.grant)
                 match event:
                     # The first snapshot answers the attach; a new session sends a second one.
                     case p.Snapshot(active=p.ActiveTask() as task) if task.question == text:

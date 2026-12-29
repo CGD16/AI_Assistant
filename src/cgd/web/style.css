@@ -87,6 +87,9 @@ textarea { width: 100%; resize: none; max-height: 40vh; padding: .7rem .9rem; bo
 #listening.on { color: var(--bad); }
 #listening.called { color: var(--accent); font-weight: 600; }
 #quiet { padding: .2rem .75rem; white-space: nowrap; }
+#grant { display: flex; gap: .5rem; align-items: center; padding: .15rem .2rem .15rem .7rem; border: 1px solid var(--bad); border-radius: 999px; font-size: .8rem; }
+#grant[hidden] { display: none; }
+#grant button { padding: .1rem .6rem; border-radius: 999px; font-size: .8rem; }
 #send { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 
 @media (max-width: 760px) {

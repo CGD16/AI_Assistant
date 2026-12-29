@@ -5,6 +5,8 @@ from enum import IntEnum, StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
+from cgd.domain.grants import Grant
+
 
 class Profile(StrEnum):
     """Why the model is called. Sampling parameters are configured per profile."""
@@ -136,6 +138,8 @@ class Action:
     # Added by the orchestrator:
     turn_id: int | None = None  # the turn it belongs to
     approved: bool = False  # the user has just clicked to permit it
+    grant: Grant | None = None  # what the user has opened for this session
+    is_sensitive: bool = False  # touches what is protected, or comes after having seen it
     secret: str = field(default="", repr=False)  # entered by the user for this action only
 
 
@@ -154,6 +158,8 @@ class ToolOutput:
     origin: Origin = Origin.NONE
     links: tuple[str, ...] = ()  # addresses found by the search engine
     images: tuple[bytes, ...] = ()
+    is_sensitive: bool = False  # contains what only the grant for the session has opened
+    is_withheld: bool = False  # something protected was left out
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,6 +173,8 @@ class Exposure:
     memory: tuple[str, ...] = ()  # what the user asked to remember
     screen: bool = False
     was_interrupted: bool = False  # by the user, who has not agreed to going on yet
+    grant: Grant | None = None  # for sensitive data, only in this session
+    sensitive: bool = False  # the model knows something that only the grant has opened
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +185,8 @@ class Decision:
     grant: str = ""  # tools with the same word here are approved together
     plugin: str = ""  # must be turned on by the user first
     hides: bool = False  # the call contains a secret and must not be saved
+    needs_grant: bool = False  # a grant for the session would permit it
+    is_sensitive: bool = False  # neither the call nor its result may be saved
 
 
 class StepState(StrEnum):
@@ -212,6 +222,7 @@ class Step:
     needs_secret: bool = False  # the user has to enter something
     # Not saved either: the model only sees images while it answers this question.
     images: tuple[bytes, ...] = ()
+    is_sensitive: bool = False  # what is saved leaves out the contents
 
 
 @dataclass(frozen=True, slots=True)

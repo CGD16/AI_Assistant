@@ -55,6 +55,12 @@ class UndoStep(Wire):
     step_id: int
 
 
+class RevokeGrant(Wire):
+    """Close sensitive data again. Opening them takes a statement of the user in a message."""
+
+    type: Literal["grant.revoke"] = "grant.revoke"
+
+
 class WindowFocus(Wire):
     """Whether the user's keyboard is in this window. The assistant must never operate it."""
 
@@ -63,7 +69,7 @@ class WindowFocus(Wire):
 
 
 ClientEvent = Annotated[
-    Attach | InputText | CancelTask | DecideApproval | UndoStep | WindowFocus,
+    Attach | InputText | CancelTask | DecideApproval | UndoStep | WindowFocus | RevokeGrant,
     Field(discriminator="type"),
 ]
 client_event: TypeAdapter[ClientEvent] = TypeAdapter(ClientEvent)
@@ -102,11 +108,24 @@ class ActiveTask(Wire):
     thinking: Literal["no", "running", "limit"] = "no"
 
 
+class GrantView(Wire):
+    """The user has opened sensitive data for this session."""
+
+    label: str
+    until: datetime | None  # None: until the session ends
+
+
 class Snapshot(Wire):
     type: Literal["session.snapshot"] = "session.snapshot"
     session_id: int | None
     turns: list[TurnView]  # finished turns only
     active: ActiveTask | None
+    grant: GrantView | None = None
+
+
+class GrantChanged(Wire):
+    type: Literal["grant.changed"] = "grant.changed"
+    grant: GrantView | None
 
 
 class TaskStarted(Wire):
@@ -165,6 +184,7 @@ ServerEvent = Annotated[
     | StepChanged
     | TaskFinished
     | SessionsChanged
+    | GrantChanged
     | ErrorEvent,
     Field(discriminator="type"),
 ]

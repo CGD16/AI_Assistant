@@ -1,26 +1,37 @@
 """When the assistant may look at the screen, use mouse and keyboard, and close programs."""
 
 import re
+from dataclasses import replace
 
+from cgd.domain.grants import Grant
 from cgd.domain.models import Action, Control, Decision, Exposure
 from cgd.policy.plugins import CONTROL, PLUGINS, Plugins
 from cgd.policy.secrets import is_secret_text
 
 # Programs in which everything is a secret, and windows in which the user grants permissions.
-FORBIDDEN_APPS = re.compile(
+SYSTEM_DIALOGS = re.compile(
+    r"gnome-shell|polkit|pinentry|xdg-desktop-portal|gcr-prompter", re.IGNORECASE
+)
+VAULTS = re.compile(
     r"""
-    gnome-shell | polkit | pinentry | keyring | seahorse | passwörter\ und\ schlüssel | kwallet
+    keyring | seahorse | passwörter\ und\ schlüssel | kwallet
     | keepass | bitwarden | 1password | lastpass | dashlane | enpass | proton\ ?pass | keeper
-    | secrets$ | authenticator | xdg-desktop-portal | ausweisapp | gcr-prompter
+    | secrets$ | authenticator | ausweisapp
     """,
     re.VERBOSE | re.IGNORECASE,
 )
-FORBIDDEN_WINDOWS = re.compile(
+LOGIN_WINDOWS = re.compile(
     r"""
     about:logins | password-manager | passwor[dt](?:s|-?manager|verwaltung)\b | passwörter
-    | zugangsdaten | schlüsselbund | \b(?:online|direkt|internet)?-?banking\b | sparkasse
+    | zugangsdaten | schlüsselbund | \.env\b
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
+MONEY_WINDOWS = re.compile(
+    r"""
+    \b(?:online|direkt|internet)?-?banking\b | sparkasse
     | volksbank | commerzbank | deutsche\ bank | \bING\b | paypal | ausweis | reisepass
-    | kreditkarte | \.env\b
+    | kreditkarte
     """,
     re.VERBOSE | re.IGNORECASE,
 )
@@ -53,6 +64,10 @@ HARMLESS_SYSTEM_KEYS = frozenset(
 SENDING = frozenset({"browser", "mail", "calendar", "apps"})
 
 INTERRUPTED = "Du hast Maus oder Tastatur selbst benutzt. Soll CGD hier weitermachen?"
+SENSITIVE_TEXT = (
+    "Der Text kann sensible Daten aus dieser Sitzung enthalten. Prüfe Text und Programm: Manche "
+    "Programme speichern ihn oder geben ihn weiter."
+)
 UNKNOWN_APP = (
     "CGD kann nicht erkennen, welches Programm im Vordergrund ist. Prüfe selbst, dass dort nichts "
     "Vertrauliches offen ist. Abhilfe: unter „Einstellungen → Plugins“ das Erkennen der Fenster "
@@ -62,13 +77,20 @@ UNKNOWN_APP = (
 
 def control(action: Action, wanted: Control, exposure: Exposure, plugins: Plugins) -> Decision:
     if wanted.kind == "text" and is_secret_text(wanted.text):
-        reason = "Der Text sieht nach Zugangs- oder Finanzdaten aus. So etwas tippt CGD nie."
-        return Decision("deny", reason, hides=True)
+        if exposure.grant is None or not exposure.grant.can_change:
+            reason = "Der Text sieht nach Zugangs- oder Finanzdaten aus. Das ist gesperrt."
+            return Decision("deny", reason, hides=True, needs_grant=True)
+        is_secret = True
+    else:
+        is_secret = False
     for plugin in (CONTROL if wanted.needs_input else "", action.plugin):
         if plugin and not plugins.is_on(plugin):
             return turned_off(plugin)
-    if reason := refusal(wanted):
-        return Decision("deny", reason)
+    if reason := refusal(wanted, exposure.grant):
+        could = refusal(wanted, Grant(can_change=True)) is None
+        return Decision("deny", reason, needs_grant=could)
+    if wanted.kind == "text" and (is_secret or (exposure.sensitive and not wanted.stays_local)):
+        return replace(_ask_once(SENSITIVE_TEXT), is_sensitive=True)
     decision = _decide(action, wanted, exposure)
     if exposure.was_interrupted:
         return _ask_once(f"{INTERRUPTED} {decision.reason}".strip())
@@ -130,16 +152,18 @@ def is_own(app: str, window: str) -> bool:
     return bool(OWN_WINDOW.search(window) or OWN_WINDOW.search(app))
 
 
-def refusal(wanted: Control) -> str | None:
-    """What never happens, whatever the user has turned on."""
+def refusal(wanted: Control, grant: Grant | None = None) -> str | None:
+    """What never happens, whatever the user has turned on.
+
+    With a grant for the session, confidential windows may be looked at, but never operated.
+    """
     if is_own(wanted.app, wanted.window) and wanted.kind not in ("close", "switch", "look"):
         return (
             "Im Vordergrund ist CGD selbst. Das eigene Fenster bedient CGD nie, damit es sich "
             "nichts selbst erlauben kann. Wechsle zuerst mit switch_to_app zum gewünschten "
             "Programm."
         )
-    is_forbidden = FORBIDDEN_APPS.search(wanted.app) or FORBIDDEN_WINDOWS.search(wanted.window)
-    if is_forbidden and wanted.kind not in ("close", "secret"):
+    if _is_forbidden(wanted, grant) and wanted.kind not in ("close", "secret"):
         return (
             "Das ist ein Fenster mit Zugangsdaten, Bank- oder Ausweisdaten oder einer Freigabe des "
             "Systems. Das sieht und bedient CGD nicht."
@@ -154,6 +178,17 @@ def refusal(wanted: Control) -> str | None:
         if SYSTEM_KEYS.fullmatch(keys) and keys not in HARMLESS_SYSTEM_KEYS:
             return f"{keys} ist gesperrt, weil es Programme startet oder die Sitzung beendet."
     return None
+
+
+def _is_forbidden(wanted: Control, grant: Grant | None) -> bool:
+    open_ = grant.on_screen if grant and wanted.kind in ("look", "scroll", "switch") else None
+    if SYSTEM_DIALOGS.search(wanted.app):
+        return True
+    if (VAULTS.search(wanted.app) or LOGIN_WINDOWS.search(wanted.window)) and not (
+        open_ and open_.logins
+    ):
+        return True
+    return bool(MONEY_WINDOWS.search(wanted.window)) and not (open_ and open_.finances)
 
 
 def turned_off(plugin: str) -> Decision:

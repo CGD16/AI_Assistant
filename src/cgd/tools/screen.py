@@ -10,6 +10,7 @@ from itertools import groupby
 from PIL import Image, ImageChops, ImageDraw, ImageOps, ImageStat
 
 from cgd.domain.errors import ToolError
+from cgd.domain.grants import Grant
 from cgd.policy.secrets import without_secrets
 from cgd.tools.extract import MAX_PIXELS
 
@@ -44,6 +45,7 @@ class Item:
 class View:
     image: Image.Image  # credentials are painted over
     items: tuple[Item, ...]
+    is_sensitive: bool = False  # something is visible only because of a grant
 
     @property
     def size(self) -> tuple[int, int]:
@@ -87,20 +89,22 @@ class View:
         return data.getvalue()
 
 
-def read(png: bytes) -> View:
+def read(png: bytes, grant: Grant | None = None) -> View:
     image = decode(png)
     items: list[Item] = []
+    is_sensitive = False
     painter = ImageDraw.Draw(image)
     for words in _lines(*_recognise(image)):
         text = " ".join(word.text for word in words)
-        if (safe := without_secrets(text)) != text:
+        is_sensitive |= without_secrets(text) != without_secrets(text, grant)
+        if (safe := without_secrets(text, grant)) != text:
             # Rather too much than too little: the whole line disappears.
             box = _around(words)
             painter.rectangle((box.left - 4, box.top - 4, box.right + 4, box.bottom + 4), "black")
         if any(c.isalnum() for c in safe):
             box = _around(words)
             items.append(Item(safe[:120], box.left, box.top, box.right, box.bottom))
-    return View(image, tuple(items[:MAX_ITEMS]))
+    return View(image, tuple(items[:MAX_ITEMS]), is_sensitive)
 
 
 def decode(png: bytes) -> Image.Image:

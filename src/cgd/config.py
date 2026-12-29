@@ -75,6 +75,8 @@ class Settings(BaseSettings):
     conversation_pause_s: float = Field(default=1.3, ge=1, le=10)  # same, in conversation mode
     # How long mouse and keyboard must be untouched before the assistant uses them.
     control_pause_s: float = Field(default=3, ge=2, le=30)
+    # How long sensitive data stay open after the user has said so. 0: until the session ends.
+    sensitive_minutes: float = Field(default=30, ge=0, le=480)
     port: int = Field(default=8765, ge=1024, le=65535)
     connect_timeout_s: float = 5
     first_token_timeout_s: float = 60

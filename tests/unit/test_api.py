@@ -80,7 +80,16 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         control,
     )
     orchestrator = Orchestrator(
-        model, store, settings, "s", "s", tools, AssistantPolicy(scope, plugins), store, plugins
+        model,
+        store,
+        settings,
+        "s",
+        "s",
+        tools,
+        AssistantPolicy(scope, plugins),
+        store,
+        plugins,
+        actions,
     )
     app = create_app(
         settings,
