@@ -824,7 +824,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Remembering and forgetting on request | Works |
 | Searching past conversations and documents | Open, Phase 4 |
 | Plugins with switches and rights | Works |
-| Operating programs with mouse and keyboard, closing them | New, automated tests use a stand-in for GNOME; clicks on scaled screens corrected, not yet confirmed on a real one |
+| Operating programs with mouse and keyboard, closing them | Works; clicks confirmed on a real 4K screen at 133 %, automated tests use a stand-in for GNOME |
 | Knowing and operating several windows | New, not yet tested in a real GNOME session |
 | Opening sensitive data for one session | New |
 | Loading the model onto the GPU on start | New |
