@@ -353,15 +353,12 @@ def chooses(bench: Bench) -> list[str]:
     """Lets the search of the overview bring up programs, and notes them."""
     chosen: list[str] = []
 
-    def search(events: list[list[Any]]) -> None:
-        if ["overview", False] in events:
-            typed = [chr(e[1]) for e in events if e[0] == "key" and e[2] and e[1] < 0x100]
-            name = "".join(typed)
-            chosen.append(name)
-            bench.desktop.app = next(a.id for a in APPS if a.name == name)
-            bench.tools.set_own_focus("window", False)
+    def choose(name: str, is_new: bool) -> None:
+        chosen.append(name)
+        bench.desktop.app = next(a.id for a in APPS if a.name == name)
+        bench.tools.set_own_focus("window", False)
 
-    bench.desktop.on_play = search
+    bench.desktop.on_choose = choose
     return chosen
 
 
@@ -388,21 +385,20 @@ def test_a_question_in_the_window_of_cgd_does_not_forget_the_program(
 
 
 def test_a_calculation_starts_the_calculator_and_is_really_entered(
-    bench: Bench, running: list[str], monkeypatch: pytest.MonkeyPatch
+    bench: Bench, running: list[str]
 ):
-    started: list[str] = []
-
-    def start(app: App) -> None:
-        started.append(app.name)
-        bench.desktop.app = app.id
-
-    monkeypatch.setattr(control, "start", start)
+    chosen = chooses(bench)
     decision = bench.decide("type_text", text="3+5", app="Rechner", then_press="enter")
     assert decision.outcome == "allow"  # Enter only calculates there
-    bench.desktop.on_play = lambda events: setattr(bench.desktop, "texts", ["3+5 = 8", "8"])
+
+    def calculate(events: list[list[Any]]) -> None:
+        if ["key", ord("3"), 1] in events:
+            bench.desktop.texts = ["3+5 = 8", "8"]
+
+    bench.desktop.on_play = calculate
     text = bench.run("type_text", text="3+5", app="Rechner", then_press="enter")
-    assert started == ["Rechner"]
-    assert bench.pressed() == [0xFF1B, ord("3"), ord("+"), ord("5"), 0xFF0D]  # emptied first
+    assert chosen == ["Rechner"]
+    assert bench.pressed()[-5:] == [0xFF1B, ord("3"), ord("+"), ord("5"), 0xFF0D]  # emptied first
     assert "Prüfe am Bild" in text and "8" in text
 
 

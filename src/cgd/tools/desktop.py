@@ -6,7 +6,7 @@ import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field
 
@@ -56,13 +56,21 @@ PLUGINS = (
 
 
 class OpenApp(Arguments):
-    """Start an installed desktop application by its name, for example Firefox.
+    """Open an installed desktop application by its name, for example Firefox.
 
+    If it is already open, its window comes to the front instead of a second one being opened.
     This includes system applications such as settings, calculator, calendar or terminal. Also
     accepts "Browser", "Editor" and "Dateimanager" for the usual application of that kind.
     """
 
     name: Annotated[str, Field(min_length=1, max_length=100)]
+    new: Annotated[
+        Literal["", "tab", "window"],
+        Field(
+            description="tab: an empty tab in the window that is open. window: another window, "
+            "only if the user has asked for a new window"
+        ),
+    ] = ""
 
 
 class OpenFile(Arguments):
@@ -176,6 +184,14 @@ def _usual(kind: str) -> App:
     if not apps:
         raise ToolError("Dafür ist kein passendes Programm installiert.")
     return next((a for name in EDITORS for a in apps if a.file.stem == name), apps[0])
+
+
+def usual_browser() -> App | None:
+    """The one in which web pages open."""
+    try:
+        return _usual("WebBrowser")
+    except ToolError:
+        return None
 
 
 def _default_browser() -> str:

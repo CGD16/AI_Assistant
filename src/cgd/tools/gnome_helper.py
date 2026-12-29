@@ -653,11 +653,23 @@ class Desktop:
 
     # Switching without the extension
 
-    def _overview(self, opens: bool) -> None:
+    def _overview(self, wish: bool | str) -> None:
         """Open the overview, or wait until it has closed because a program was chosen in it.
 
         Nothing is typed before it is really open: that would end up in the program in front.
+        "stays" goes on in the open overview, and "close" leaves it if it is still open.
         """
+        if wish == "stays":
+            if not self.read(*OVERVIEW):
+                raise Stopped("user", "source=gnome-overview phase=overview_closed")
+            self._is_searching = True
+            return
+        if wish == "close":
+            self._is_searching = False
+            if self.read(*OVERVIEW):
+                self._press_super()
+            return
+        opens = bool(wish)
         self.activity.settles_until = float("inf")
         self._is_searching = False
         try:
@@ -668,17 +680,21 @@ class Desktop:
 
     def _toggle_overview(self, opens: bool) -> None:
         if opens and not self.read(*OVERVIEW):
-            for state in (1, 0):
-                self._send(["key", SUPER, state])
+            self._press_super()
         end = time.monotonic() + OVERVIEW_SECONDS
         while bool(self.read(*OVERVIEW)) != opens:
             if time.monotonic() > end:
                 if opens:
-                    raise Problem("Die Übersicht von GNOME hat sich nicht geöffnet.")
-                for state in (1, 0):  # closes it again
-                    self._send(["key", SUPER, state])
-                raise Problem("Die Suche von GNOME hat das Programm nicht gefunden.")
+                    message = "Die Übersicht von GNOME hat sich nicht geöffnet."
+                    raise Problem(message, "OVERVIEW_FAILED")
+                self._press_super()  # closes it again
+                message = "Die Suche von GNOME hat das Programm nicht gefunden."
+                raise Problem(message, "SEARCH_NO_MATCH")
             self.listen(0.05)
+
+    def _press_super(self) -> None:
+        for state in (1, 0):
+            self._send(["key", SUPER, state])
 
     def _paste(self, text: str, shortcut: list[int]) -> None:
         """Offer a text to the clipboard, and let the program in front take it from there."""

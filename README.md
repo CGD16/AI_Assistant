@@ -6,7 +6,7 @@ CGD is a personal AI assistant designed to go beyond traditional chatbot capabil
 
 The long-term vision is to develop an AI system that acts as an intelligent interface between the user and their digital environment.
 
-**Status:** Phases 2 and 3 are complete, Phase 1 almost, and Phases 4 and 7 have begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. It carries out everyday requests by itself and asks only before something that cannot be taken back, such as deleting or sending. If you turn it on, it also operates any other program with mouse and keyboard, across several windows, checks whether each click had an effect, and lets go as soon as you touch them yourself. Passwords and other sensitive data stay closed unless you open them for one conversation. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
+**Status:** Phases 2 and 3 are complete, Phase 1 almost, and Phases 4 and 7 have begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. It carries out everyday requests by itself and asks only before something that cannot be taken back, such as deleting or sending. If you turn it on, it also operates any other program with mouse and keyboard, across several windows, uses what is already open instead of opening it twice, checks whether each click had an effect, and lets go as soon as you touch them yourself. Passwords and other sensitive data stay closed unless you open them for one conversation. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
 
 ---
 
@@ -403,6 +403,7 @@ AI_Assistant/
 │   ├── storage/          # SQLite and migrations
 │   ├── api/              # HTTP and WebSocket server, sign-in
 │   ├── clients/          # app window, terminal
+│   ├── gnome_extension/  # tells CGD the open windows, only if you turn it on
 │   ├── web/              # interface shown in the app and the browser
 │   └── prompts/          # instructions for the model
 ├── deploy/searxng/       # container for the search engine
@@ -555,6 +556,7 @@ Say what you want in everyday language. CGD chooses the tools, a file name, a fi
 | "Recherchiere … und speichere mir eine Notiz" | searches, reads pages, saves a note with sources |
 | "Wie viel Speicherplatz habe ich noch?" | checks the state of the computer |
 | "Öffne Gmail und fass mir die erste Nachricht zusammen" | opens the page, clicks on the mail, and reads it once it is really open; needs [mouse and keyboard control](#operating-programs-with-mouse-and-keyboard) |
+| "Öffne Firefox" | brings the window to the front if Firefox is already open, otherwise starts it; the first needs mouse and keyboard control as well |
 | "Lösch alle Rechnungen in meinen Downloads" | shows the list and waits for your approval |
 
 - Python, JSON, TOML and shell files with syntax errors are not saved; the assistant has to correct them first. Libraries that a Python program needs but that are missing are pointed out. Whether a program does what you want is not guaranteed.
@@ -644,9 +646,9 @@ Older Office formats such as `.doc` and `.xls`, and page images of Office files,
 | | What happens |
 |---|---|
 | Run a program | At once: the assistant writes Python or Bash code, which runs in a sandbox. |
-| Start an application | At once, as if you had clicked its icon. "Browser" and "Editor" mean the usual ones. |
+| Open an application | At once. With [mouse and keyboard control](#operating-programs-with-mouse-and-keyboard) on, a window that is already open is used again. Without it, the application is started as if you had clicked its icon. "Browser" and "Editor" mean the usual ones. |
 | Open a file | At once: source code in the code editor, web pages in the browser, everything else in its default application. Programs are refused. A web page asks first if web pages were read in the conversation, because its scripts could send something away. |
-| Open a web page | At once. After web pages were read, an unknown address that could carry data asks. |
+| Open a web page | At once, usually as a new tab if the browser is already open. After web pages were read, an unknown address that could carry data asks. |
 | Run a shell command | At once if it only looks, such as `ls` or `grep`. Everything else asks and shows the command. |
 
 A shell command is for what no other tool can do. It has internet access and works on your real folders, so it cannot be undone. It sees the system and the folders listed above, but no other part of your home directory, and no credentials. It has no administrator rights and is stopped after 120 seconds.
@@ -673,7 +675,27 @@ With this plugin on, the assistant looks at the screen, clicks, scrolls, types, 
 
 Opening a program is only the first step. The assistant brings its window to the front, waits until it is active, enters the text, and compares the screen before and after. This works for calculations ("Öffne den Taschenrechner und rechne 3 + 5"), dictated text with umlauts and line breaks, tables, address bars and shortcuts. If a step fails, the answer names it and says what you can do. After three inputs in a row without any visible effect, it stops trying.
 
-This works in every application, not only in browsers: mail programs, file managers, editors, office programs, terminals. If something has to be opened or clicked, the assistant does it instead of telling you where to click. For example "Öffne die erste E-Mail und fass sie zusammen":
+#### Opening programs and using open windows again
+
+Before the assistant starts a program, it checks whether it is already open:
+
+| | What happens |
+|---|---|
+| Already open | Its window comes to the front. A browser usually opens web pages there as a new tab. "Mach einen neuen Tab auf" presses Ctrl+T, or Ctrl+Shift+T in a terminal. |
+| Not open | The assistant presses the Super key, types the name into the search of GNOME, chooses the result and waits for the window. If the search does not show the program, it is started directly. |
+| "Öffne ein **neues Fenster**" | A program that is open gets another window. The model is told to do this only if you ask for it. |
+
+- Before the assistant chooses a result, it reads the search and checks that the name is there. If the program is open and appears several times, it chooses nothing and says so. If the search is on a screen that is not shared, it cannot read it and checks only which window is in front afterwards.
+- After every failed search, the overview is closed again. After two for the same program, the assistant stops searching in this answer and names the reason. If you use mouse or keyboard yourself, it lets go and leaves the overview as it is.
+- Some programs do not tell whether they are in front. The answer then says so instead of claiming success.
+- Password managers are only started, never searched for or operated.
+- Opening takes a few seconds longer this way, because the search is read first.
+- The search of GNOME finds programs, not single windows or tabs. To reach a certain window, turn on *Mehrere Fenster erkennen*, described below. Then open windows are found without the search.
+- Many programs keep running in the background without a window. Without *Mehrere Fenster erkennen*, CGD takes them for open. The search then still opens their window, but the answer says that they were already open.
+
+#### Working in any application
+
+Mouse and keyboard work in every application, not only in browsers: mail programs, file managers, editors, office programs, terminals. If something has to be opened or clicked, the assistant does it instead of telling you where to click. For example "Öffne die erste E-Mail und fass sie zusammen":
 
 - **A click counts only if something has happened.** The assistant first moves the pointer, then compares the screen before and after the click, so that a line that only lights up under the pointer is no success. If a mail did not open, the step fails with `NO_STATE_CHANGE`.
 - **No endless repeating.** After a failed click, one other way is tried. Then this target is blocked as long as the screen looks the same, also if you say "weiter"; a new request lifts this. After six failed steps, the answer ends and names what did not work.
@@ -825,6 +847,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Searching past conversations and documents | Open, Phase 4 |
 | Plugins with switches and rights | Works |
 | Operating programs with mouse and keyboard, closing them | Works; clicks confirmed on a real 4K screen at 133 %, automated tests use a stand-in for GNOME |
+| Using open windows again, starting programs through the search of GNOME | New, tested with a stand-in for GNOME |
 | Knowing and operating several windows | New, not yet tested in a real GNOME session |
 | Opening sensitive data for one session | New |
 | Loading the model onto the GPU on start | New |

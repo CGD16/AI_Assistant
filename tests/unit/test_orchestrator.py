@@ -1234,7 +1234,12 @@ def test_shortcut_and_text_in_a_program_run_through_without_questions(
         assert states == {StepState.RUNNING, StepState.OK}
 
     desktop = FakeDesktop(["Seite"], "")
-    desktop.on_play = lambda events: desktop.texts.append("mehr")
+
+    def react(events: list[list[object]]) -> None:
+        if not any(event[0] == "overview" for event in events):
+            desktop.texts.append("mehr")
+
+    desktop.on_play = react
     run(store, model, scenario, desktop)
     assert [s.state for s in store.turns(1)[0].steps] == [StepState.OK] * 2
     assert ["key", ord("w"), 1] in desktop.played

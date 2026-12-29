@@ -29,6 +29,9 @@ class FakeDesktop:
         self.handled: list[tuple[str, list[dict[str, Any]]]] = []
         self.keeps_open = False  # a closed window asks whether to save
         self.on_play: Callable[[list[list[Any]]], None] = lambda events: None
+        self.searched: str | None = None  # what is typed in the overview, None: it is closed
+        self.results: list[str] | None = None  # in the first row there; None: what was typed
+        self.on_choose: Callable[[str, bool], None] = lambda name, is_new: None
 
     def status(self) -> dict[str, Any]:
         return {
@@ -121,7 +124,32 @@ class FakeDesktop:
             raise Interrupted(STOPPED["user"], "OVERRIDE_DETECTED", "source=test")
         self.played += events
         self.on_play(events)
+        if any(event[0] == "overview" for event in events) or self.searched is not None:
+            self._search(events)
         return []
+
+    def _search(self, events: list[list[Any]]) -> None:
+        """The overview of GNOME: finds programs by name, and closes when one is chosen."""
+        place, is_new = 0, ["key", 0xFFE3, 1] in events
+        for event in events:
+            match event:
+                case ["overview", True]:
+                    self.searched = ""
+                case ["overview", "close"]:
+                    self.searched = None
+                case ["key", code, 1] if self.searched is not None and code < 0x100:
+                    self.searched += chr(code)
+                case ["move", x, _]:
+                    place = int(x * 900 - 40) // 280
+                case ["overview", False]:
+                    name = self._found()[place]
+                    self.searched = None
+                    self.on_choose(name, is_new)
+                case _:
+                    pass
+
+    def _found(self) -> list[str]:
+        return [self.searched or ""] if self.results is None else self.results
 
     def is_untouched(self) -> bool:
         return not self.is_touched
@@ -129,7 +157,11 @@ class FakeDesktop:
     def frame(self) -> bytes:
         image = Image.new("RGB", (900, 500), "white")
         painter, font = ImageDraw.Draw(image), ImageFont.load_default(26)
-        for number, text in enumerate(self.texts):
+        if self.searched is not None:
+            painter.text((350, 20), self.searched, "black", font)
+            for number, text in enumerate(self._found()):
+                painter.text((60 + number * 280, 150), text, "black", font)
+        for number, text in enumerate(self.texts if self.searched is None else []):
             painter.text((60, 40 + number * 90), text, "black", font)
         data = io.BytesIO()
         image.save(data, "PNG")

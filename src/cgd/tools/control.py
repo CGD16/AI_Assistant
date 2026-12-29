@@ -5,9 +5,11 @@ import re
 import subprocess
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Generator, Hashable, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import replace
+from difflib import SequenceMatcher
 from itertools import count
 from pathlib import Path
 from typing import Annotated, Any, Literal, NamedTuple
@@ -24,7 +26,16 @@ from cgd.policy.secrets import without_secrets
 from cgd.tools import window_extension
 from cgd.tools.action_log import ActionLog
 from cgd.tools.arguments import Arguments
-from cgd.tools.desktop import App, application_of, find, identify, installed, start
+from cgd.tools.desktop import (
+    App,
+    OpenApp,
+    application_of,
+    find,
+    identify,
+    installed,
+    start,
+    usual_browser,
+)
 from cgd.tools.effects import Attempts, Fingerprint, fingerprint, has_reacted
 from cgd.tools.gnome import Steering
 from cgd.tools.screen import Item, View, decode, differs, has_changed, letters, read
@@ -39,6 +50,21 @@ CLOSE_SECONDS = 5
 OWN = "CGD"
 START_SECONDS = 8  # until the window of a program that was started is active
 SWITCH_SECONDS = 2.5
+SEARCHES = 2  # without success, for the same program within one answer
+SEARCH_SECONDS = 0.8  # before looking a second time for a slow result
+# In the overview, as parts of the height: the search field ends above, and programs are the first
+# results below.
+RESULTS_BEGIN, RESULTS_END = 0.14, 0.6
+ALIKE = 0.85  # a name may be read a little differently
+# Then a program that is not open can still be started directly.
+SEARCH_FAILED = frozenset(
+    {"OVERVIEW_FAILED", "SEARCH_NO_MATCH", "SEARCH_AMBIGUOUS", "SEARCH_LIMIT"}
+)
+# By kind or by name of the program.
+NEW_TAB = {
+    "WebBrowser": "ctrl+t", "FileManager": "ctrl+t", "org.gnome.TextEditor": "ctrl+t",
+    "TerminalEmulator": "ctrl+shift+t",
+}  # fmt: skip
 TYPED_AT_MOST = 80  # characters; longer texts are pasted if possible
 EURO = 0x20AC
 LOCAL_KINDS = frozenset({"Calculator", "Spreadsheet", "WordProcessor", "Presentation"})
@@ -216,6 +242,7 @@ Steps = (
     | ListWindows
     | FocusWindow
     | ArrangeWindows
+    | OpenApp
 )
 STEPS = (
     LookAtScreen, Click, Scroll, PressKeys, TypeText, EnterPassword, SwitchToApp, CloseApp,
@@ -287,6 +314,8 @@ class ControlTools:
         self._futile = 0  # inputs in a row without any visible effect
         self._print: Fingerprint | None = None  # of the screen as it was seen last
         self._attempts = Attempts()
+        self._searches = Counter[str]()  # without success, for each program in this turn
+        self._interrupted_turn: int | None = None
         self._must_look = False  # before going on with what was interrupted
         self._last_use = float("-inf")
         self._lock = threading.Lock()
@@ -333,6 +362,12 @@ class ControlTools:
                 app = find(arguments.name)
                 wanted = self._meant(Control("switch", app.name), self._window_of(app))
                 title = f"Wechseln zu: {wanted.place or app.name}"
+                return Action(call, Risk.REVERSIBLE, title, control=wanted, plugin=app.plugin)
+            case OpenApp():
+                app = find(arguments.name)
+                wanted = self._meant(Control("switch", app.name), self._window_of(app))
+                more = {"": "", "tab": ", neuer Tab", "window": ", neues Fenster"}[arguments.new]
+                title = f"Programm öffnen: {app.name}{more}"
                 return Action(call, Risk.REVERSIBLE, title, control=wanted, plugin=app.plugin)
             case ListWindows():
                 title = "Offene Fenster auflisten"
@@ -714,6 +749,7 @@ class ControlTools:
         assert action.control
         if action.turn_id != self._current_turn:
             self._futile = 0
+            self._searches.clear()
             self._must_look = action.resumes
             if not action.resumes:  # otherwise, what had no effect before has none now either
                 self._attempts.clear()
@@ -739,6 +775,7 @@ class ControlTools:
             return output
         except Interrupted as e:
             outcome, cause = "durch Nutzer unterbrochen", f"{e.code} {e.cause}".strip()
+            self._interrupted_turn = action.turn_id
             raise
         except ToolError as e:
             outcome, cause = "abgebrochen" if stops() else outcome, e.code
@@ -773,8 +810,17 @@ class ControlTools:
         # afterwards is, unless they have just clicked to permit this.
         self._goes_on = action.turn_id == self._turn and not action.approved
         needs_clipboard = isinstance(arguments, TypeText) and not _is_typeable(arguments.text)
+        named = wanted.app
         with _step("Zugriff auf Maus, Tastatur und Bildschirm"):
-            can_paste = self._steering.start(stops, needs_clipboard=needs_clipboard)
+            try:
+                can_paste = self._steering.start(stops, needs_clipboard=needs_clipboard)
+            except Interrupted:
+                raise
+            except ToolError as e:
+                if not isinstance(arguments, OpenApp) or stops() or self._has_window(find(named)):
+                    raise
+                start(find(named))
+                return ToolOutput(f"{named} wurde gestartet. Bedienen lässt es sich nicht: {e}")
         if needs_clipboard and not can_paste:
             raise ToolError(
                 "Der Text enthält Zeichen, die sich nur über die Zwischenablage eingeben lassen. "
@@ -800,6 +846,8 @@ class ControlTools:
         """In the front, input, check. An error says which of these steps has failed."""
         if isinstance(arguments, ArrangeWindows):
             return self._arrange(action, wanted, arguments)
+        if isinstance(arguments, OpenApp):
+            return self._open(wanted, arguments)
         if isinstance(arguments, CloseApp) and (output := self._close_windows(wanted)):
             return output
         named = getattr(arguments, "app", "") or (
@@ -1197,49 +1245,220 @@ class ControlTools:
             case _:
                 return []
 
-    def _bring_up(self, app: App) -> None:
-        """Start a program or bring it to the front, and wait until its window is active.
+    # Opening programs and switching to them
 
-        Without the extension, other programs may not switch windows, so this uses the search of
-        GNOME.
+    def can_open(self, arguments: OpenApp) -> bool:
+        """Whether to look for an open window first. Otherwise, the program is only started."""
+        if not self._plugins.is_on(CONTROL):
+            return False
+        # A password safe may be started, but CGD never operates its window.
+        return refusal(Control("switch", find(arguments.name).name)) is None
+
+    def _open(self, wanted: Control, arguments: OpenApp) -> ToolOutput:
+        app = find(arguments.name)
+        was_open = self._bring_up(app, new_window=arguments.new == "window")
+        self._view = self._print = None  # the numbers belong to what was in front before
+        is_sure = self._focus().app == app.name
+        front = (
+            "und ist jetzt im Vordergrund"
+            if is_sure
+            else "und wurde nach vorn geholt. Es verrät aber nicht, ob es wirklich vorn ist: Prüfe "
+            "das mit look_at_screen"
+        )
+        if not was_open:
+            state = f"{app.name} war nicht offen, wurde gestartet {front}."
+        elif arguments.new == "window":
+            state = f"{app.name} war schon offen, wurde um ein neues Fenster gebeten {front}."
+            if not self._inventory().is_complete:
+                state += " Ob es ein neues Fenster ist, verrät GNOME nicht."
+        else:
+            state = f"{app.name} war schon offen {front}. Ein neues Fenster gibt es nicht."
+        if was_open and arguments.new == "tab":
+            done, code = self._new_tab(app, wanted)
+            text = f"{state} {done} {not_entered(app.name)}"
+            return ToolOutput(text, code=code, is_failed=bool(code))
+        return ToolOutput(f"{state} {not_entered(app.name)}")
+
+    def _new_tab(self, app: App, wanted: Control) -> tuple[str, str]:
+        """What has happened, and a code if it did not work."""
+        kinds = (keys for kind, keys in NEW_TAB.items() if kind in app.kinds or kind == app.id)
+        if (keys := next(kinds, None)) is None:
+            return "Neue Tabs kennt CGD in diesem Programm nicht. Nimm das offene Fenster.", ""
+        name, title, *_ = self._focus()
+        if name != app.name and not (not name and self._chosen == app):
+            raise ToolError(CHANGED, "WINDOW_CHANGED")
+        if reason := refusal(replace(wanted, kind="keys", text=keys, window=title), self._grant):
+            raise ToolError(reason)
+        before, _ = self._picture()
+        with _step(f"Neuer Tab in {app.name}"):
+            self._play(_pressed(keys))
+        if self._reacts(before, LookAtScreen(), None):
+            return "Ein neuer Tab ist offen.", ""
+        return (
+            "Ein neuer Tab ist nicht zu sehen, der Bildschirm zeigt dasselbe wie vorher. "
+            "[NO_STATE_CHANGE]",
+            "NO_STATE_CHANGE",
+        )
+
+    def show_page(
+        self, action: Action, open_page: Callable[[], str], cancelled: Callable[[], bool]
+    ) -> str:
+        """Open a web page. An open browser takes it as a new tab, and then comes to the front."""
+        app = usual_browser() if self._plugins.is_on(CONTROL) else None
+        if app is None or not self._has_window(app):
+            return open_page()
+        done = (
+            f"{open_page()} {app.name} war schon offen und nimmt sie normalerweise als neuen Tab."
+        )
+        if action.turn_id is not None and action.turn_id == self._interrupted_turn:
+            return done  # the user has not agreed to going on with mouse and keyboard
+        wanted = Control("switch", app.name)
+        title = f"Wechseln zu: {app.name}"
+        switch = replace(action, title=title, url="", app=None, control=wanted, plugin=app.plugin)
+        try:
+            self.execute(switch, OpenApp(name=app.name), cancelled)
+        except Interrupted as e:
+            raise Interrupted(f"{done} {e}", e.code, e.cause) from e
+        except ToolError as e:
+            return f"{done} Nach vorn holen ging nicht: {e}"
+        return done
+
+    def _has_window(self, app: App) -> bool:
+        """Without the extension, a program that runs is taken for one with a window."""
+        found = self._inventory()
+        return bool(found.of(app.name)) if found.is_complete else is_running(app)
+
+    def _bring_up(self, app: App, *, new_window: bool = False) -> bool:
+        """Bring the window of a program to the front, or start it. Returns whether it was open.
+
+        An open window is always used again. If GNOME does not tell the windows, its search does the
+        same: it brings an open program to the front, and starts any other.
         """
-        if self._inventory().is_complete:
-            return self._open_window(app)
-        if not self._own_focus:
+        found = self._inventory()
+        if not (new_window or found.is_complete or self._own_focus):
             name = self._focus().app
             if name == app.name:
-                return
+                return True
             if not name and self._chosen == app and self._steering.is_untouched():
-                return  # CGD has put it there itself, and nobody has done anything since
-        is_new = not is_running(app)
-        if is_new:
-            start(app)
-            if self._comes_up(app, START_SECONDS):
-                return
-        with _step(f"{app.name} in den Vordergrund holen"):
-            search = [["overview", True], ["wait", 300], *_typed(app.name), ["wait", 900]]
-            self._play([*search, *_pressed("enter"), ["overview", False], ["wait", 300]])
-            if self._comes_up(app, SWITCH_SECONDS):
-                return
-            name = self._focus().app
-            if name:
-                state = "gestartet" if is_new else "geöffnet"
-                raise ToolError(
-                    f"{app.name} ist {state}, aber im Vordergrund ist noch {name}. Eingegeben "
-                    f"wurde nichts. Der Nutzer kann kurz in das Fenster von {app.name} klicken."
-                )
+                return True  # CGD has put it there itself, and nobody has done anything since
+        was_open = self._has_window(app)
+        if was_open and found.is_complete and not new_window:
+            self._raise(found.of(app.name)[0].id, app.name)
+            return True
+        with _step(f"{app.name} {'in den Vordergrund holen' if was_open else 'starten'}"):
+            try:
+                self._search(app, new_window=new_window and was_open)
+            except ToolError as e:
+                if e.code not in SEARCH_FAILED or was_open or self._stops():
+                    raise
+                start(app)  # nothing is open that this could open a second time
+            is_up = self._comes_up(app, SWITCH_SECONDS if was_open else START_SECONDS)
+            if new_window and was_open and found.is_complete:
+                self._wait_for_window(app, len(found.of(app.name)))
+            if not is_up:
+                self._check_front(app, was_open=was_open)
+        self._searches[app.id] = 0
+        return was_open
+
+    def _wait_for_window(self, app: App, before: int) -> None:
+        end = time.monotonic() + SWITCH_SECONDS
+        while len(self._inventory().of(app.name)) <= before:
+            if time.monotonic() > end or self._stops():
+                message = f"{app.name} hat kein neues Fenster geöffnet."
+                raise ToolError(message, "NO_STATE_CHANGE")
+            time.sleep(0.1)
+
+    def _check_front(self, app: App, *, was_open: bool) -> None:
+        """GNOME sometimes only announces a window instead of showing it."""
+        found = self._inventory()
+        if found.is_complete:
+            if not (windows := found.of(app.name)):
+                message = f"{app.name} hat kein Fenster geöffnet. Eingegeben wurde nichts."
+                raise ToolError(message, "WINDOW_MISSING")
+            return self._raise(windows[0].id, app.name)
+        if name := self._focus().app:
+            state = "geöffnet" if was_open else "gestartet"
+            raise ToolError(
+                f"{app.name} ist {state}, aber im Vordergrund ist noch {name}. Eingegeben "
+                f"wurde nichts. Der Nutzer kann kurz in das Fenster von {app.name} klicken.",
+                "FOCUS_FAILED",
+            )
         self._chosen = app
 
-    def _open_window(self, app: App) -> None:
-        """GNOME sometimes only announces a new window instead of showing it."""
-        if not (windows := self._inventory().of(app.name)):
-            start(app)
-            if self._comes_up(app, START_SECONDS):
-                return
-            windows = self._inventory().of(app.name)
-        if not windows:
-            raise ToolError(f"{app.name} hat kein Fenster geöffnet. Eingegeben wurde nichts.")
-        self._raise(windows[0].id, app.name)
+    def _search(self, app: App, *, new_window: bool) -> None:
+        """Choose a program in the search of GNOME, which opens with the Super key."""
+        if self._searches[app.id] >= SEARCHES:
+            raise ToolError(
+                f"In der Suche von GNOME wurde {app.name} schon {SEARCHES}-mal ohne Erfolg "
+                "gesucht. Versuch es in dieser Antwort nicht noch einmal, sondern sag dem Nutzer, "
+                "woran es lag.",
+                "SEARCH_LIMIT",
+            )
+        self._searches[app.id] += 1
+        try:
+            self._play([["overview", True], ["wait", 300], *_typed(app.name), ["wait", 900]])
+            place = self._find_result(app)
+            if place:
+                button = [["button", LEFT, 1], ["wait", 40], ["button", LEFT, 0]]
+                choose = [["move", *place], ["wait", 80], *button]
+            else:
+                choose = _pressed("enter")
+            if new_window:  # both ways, this key asks GNOME for another window
+                ctrl = MODIFIERS["ctrl"]
+                choose = [["key", ctrl, 1], *choose, ["key", ctrl, 0]]
+            self._play([["overview", "stays"], *choose, ["overview", False], ["wait", 300]])
+        except Interrupted:
+            raise  # what is on the screen now is up to the user
+        except ToolError:
+            self._leave_overview()
+            raise
+
+    def _find_result(self, app: App) -> tuple[float, float] | None:
+        """Where to click in the search, or None if Enter chooses the program.
+
+        The picture may show names of files. It is only compared here, never kept or passed on.
+        """
+        for is_last in (False, True):
+            image = decode(self._steering.frame())
+            top = image.crop((0, 0, image.width, int(image.height * RESULTS_END)))
+            items = read(top).items
+            border = image.height * RESULTS_BEGIN
+            is_readable = any(
+                i.centre[1] < border and _names(i.text, app.name) != "" for i in items
+            )
+            below = [i for i in items if i.centre[1] >= border]
+            hits = [i for i in below if _names(i.text, app.name) == "exact"] or [
+                i for i in below if _names(i.text, app.name)
+            ]
+            if hits:
+                break
+            if not is_readable:
+                return None  # on another screen, for example; what comes up is checked later
+            if is_last:
+                raise ToolError(
+                    f"Die Suche von GNOME zeigt {app.name} nicht an. Ausgewählt wurde nichts.",
+                    "SEARCH_NO_MATCH",
+                )
+            _sleep(SEARCH_SECONDS, self._stops)
+        hit = min(hits, key=lambda i: i.top)
+        row = [i for i in below if abs(i.centre[1] - hit.centre[1]) <= hit.bottom - hit.top]
+        if sum(i in hits for i in row) > 1:
+            raise ToolError(
+                f"Die Suche von GNOME zeigt {app.name} mehrmals an. Ausgewählt wurde nichts. Der "
+                "Nutzer muss sagen oder selbst anklicken, welches gemeint ist.",
+                "SEARCH_AMBIGUOUS",
+            )
+        if min(row, key=lambda i: i.left) == hit:
+            return None  # the first one is what Enter chooses
+        return hit.centre[0] / image.width, hit.centre[1] / image.height
+
+    def _leave_overview(self) -> None:
+        """Also after "Stopp", so that the next key of the user goes where they expect it."""
+        if self._plugins.is_on(CONTROL):
+            with suppress(ToolError):
+                self._steering.play(
+                    [["overview", "close"]], lambda: False, quiet=self._pause, goes_on=True
+                )
 
     def _comes_up(self, app: App, seconds: float) -> bool:
         """Wait for the window. Ends early if GNOME cannot tell which one is active."""
@@ -1252,16 +1471,6 @@ class ControlTools:
                 break
             time.sleep(0.1)
         return False
-
-    def opened(self, name: str) -> str:
-        """What the model has to know after a program was started."""
-        note = f"Eingegeben wurde noch nichts. Das geht mit type_text oder press_keys, app={name}."
-        if not self._plugins.is_on(CONTROL):
-            return note
-        self._stops = lambda: False
-        app = find(name)
-        is_active = self._comes_up(app, START_SECONDS)
-        return f"{'Sein Fenster ist im Vordergrund. ' if is_active else ''}{note}"
 
     def _look(self, done: str) -> ToolOutput:
         """What the screen shows now, unless something confidential is in front."""
@@ -1380,6 +1589,21 @@ class ControlTools:
             "anmelden. Auch andere Programme von dir können dann Fenstertitel lesen."
         )
         return Check(SEVERAL, False, hint, "extension")
+
+
+def not_entered(app: str) -> str:
+    """What the model has to know after a program was opened."""
+    return f"Eingegeben wurde noch nichts. Das geht mit type_text oder press_keys, app={app}."
+
+
+def _names(text: str, app: str) -> Literal["", "part", "exact"]:
+    """Whether a text in the search is the name of a program, which GNOME may cut off."""
+    found, name = letters(text), letters(app)
+    if found == name:
+        return "exact"
+    is_cut = len(found) > 4 and name.startswith(found)
+    is_alike = len(found) > 4 and SequenceMatcher(None, found, name).ratio() >= ALIKE
+    return "part" if is_cut or is_alike else ""
 
 
 def _moves(arguments: PressKeys) -> bool:

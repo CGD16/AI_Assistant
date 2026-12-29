@@ -13,7 +13,7 @@ from cgd.domain.models import Action, ToolCall, ToolOutput, ToolSchema
 from cgd.policy.files import is_secret
 from cgd.policy.secrets import REMOVED, without_keys, without_secrets
 from cgd.tools.arguments import Arguments
-from cgd.tools.control import STEPS, ControlTools
+from cgd.tools.control import STEPS, ControlTools, not_entered
 from cgd.tools.desktop import DesktopTools, OpenApp, OpenFile, OpenUrl
 from cgd.tools.files import (
     CopyFile,
@@ -111,6 +111,8 @@ class ToolRegistry:
                     return self._sandbox.prepare(call, arguments)
                 case RunCommand() | SystemStatus():
                     return self._system.prepare(call, arguments)
+                case OpenApp() if self._control.can_open(arguments):
+                    return self._control.prepare(call, arguments)
                 case OpenApp() | OpenFile() | OpenUrl():
                     return self._desktop.opened(grant).prepare(call, arguments)
                 case _:
@@ -120,9 +122,6 @@ class ToolRegistry:
         self, action: Action, save_undo: Callable[[str], None], cancelled: Callable[[], bool]
     ) -> ToolOutput:
         output = self._execute(action, save_undo, cancelled)
-        if action.call.name == "open_app":
-            name = action.title.partition(": ")[2]
-            output = replace(output, text=f"{output.text} {self._control.opened(name)}")
         # Files and programs may contain keys, which the model must neither see nor pass on.
         if not _shows_secrets(action):
             return replace(output, text=without_keys(output.text))
@@ -133,7 +132,7 @@ class ToolRegistry:
         self, action: Action, save_undo: Callable[[str], None], cancelled: Callable[[], bool]
     ) -> ToolOutput:
         arguments = self._arguments(action.call)
-        if isinstance(arguments, STEPS):
+        if isinstance(arguments, STEPS) or (isinstance(arguments, OpenApp) and action.control):
             return self._control.execute(action, arguments, cancelled)
         if isinstance(arguments, WebSearch | FetchUrl):
             return self._web.execute(action, arguments)
@@ -145,7 +144,17 @@ class ToolRegistry:
                     return self._sandbox.execute(action, arguments, save_undo, cancelled)
                 case RunCommand() | SystemStatus():
                     return self._system.execute(action, cancelled)
-                case OpenApp() | OpenFile() | OpenUrl():
+                case OpenUrl():
+                    return ToolOutput(
+                        self._control.show_page(
+                            action, lambda: self._desktop.execute(action, arguments), cancelled
+                        )
+                    )
+                case OpenApp():
+                    text = self._desktop.execute(action, arguments)
+                    name = action.title.partition(": ")[2]
+                    return ToolOutput(f"{text} {not_entered(name)}")
+                case OpenFile():
                     return ToolOutput(self._desktop.execute(action, arguments))
                 case _:
                     return self._files.opened(action.grant).execute(action, arguments, save_undo)

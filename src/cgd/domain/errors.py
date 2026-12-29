@@ -11,7 +11,8 @@ class ToolError(Exception):
 
     `code` names technical reasons, which are no decision of the user: FOCUS_UNKNOWN,
     OVERRIDE_DETECTED, PORTAL_DENIED, DISPATCH_FAILED (GNOME did not take the input),
-    INVALID_ARGUMENTS, NO_STATE_CHANGE, REPEAT_BLOCKED, RETRY_LIMIT and others.
+    INVALID_ARGUMENTS, NO_STATE_CHANGE, REPEAT_BLOCKED, RETRY_LIMIT, SEARCH_NO_MATCH,
+    SEARCH_AMBIGUOUS, SEARCH_LIMIT and others.
     `cause` is only for the list of actions.
     """
 

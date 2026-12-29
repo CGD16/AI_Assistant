@@ -353,11 +353,11 @@ def test_a_new_window_that_gnome_only_announces(desk: Desk, monkeypatch: pytest.
     monkeypatch.setattr(control, "START_SECONDS", 0.1)
     desk.desktop.add(EDITOR, "notiz.txt")
 
-    def start(app: App) -> None:
-        desk.desktop.add(app.id, "Neu")
+    def choose(name: str, is_new: bool) -> None:
+        desk.desktop.add("firefox", "Neu")
         desk.desktop.front(700)
 
-    monkeypatch.setattr(control, "start", start)
+    desk.desktop.on_choose = choose
     desk.run("switch_to_app", name="Firefox")
     assert desk.in_front() == "Neu"
 

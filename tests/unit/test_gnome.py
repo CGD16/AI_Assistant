@@ -263,6 +263,28 @@ def test_an_unknown_program_closes_the_overview_again(desk: Desk):
     assert desk.calls()[-1][3:] == [0xFFEB, 0]
 
 
+def test_the_search_goes_on_only_while_the_overview_is_still_open(desk: Desk):
+    desk.start()
+    desk.play(SEARCH, goes_on=False)
+    desk.play([["overview", "stays"], *ENTER])
+    count = len(desk.calls())
+    # The overview is closed now, so Enter would reach the program in front.
+    with pytest.raises(Interrupted) as stopped:
+        desk.play([["overview", "stays"], *ENTER])
+    assert "overview_closed" in stopped.value.cause and len(desk.calls()) == count
+
+
+def test_leaving_the_overview_closes_it_only_if_it_is_open(desk: Desk):
+    desk.start()
+    desk.play(SEARCH, goes_on=False)
+    desk.play([["overview", "close"]])
+    assert [call[3:] for call in desk.calls()[-2:]] == [[0xFFEB, 1], [0xFFEB, 0]]
+    count = len(desk.calls())
+    time.sleep(0.3)
+    desk.play([["overview", "close"]])
+    assert len(desk.calls()) == count
+
+
 def test_any_text_can_be_pasted(desk: Desk):
     (desk.folder / "clipboard").touch()
     assert desk.start()

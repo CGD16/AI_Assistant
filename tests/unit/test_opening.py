@@ -1,0 +1,368 @@
+"""Opening programs: what is open is used again, everything else starts through the search."""
+
+from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+from PIL import Image, ImageDraw, ImageFont
+
+from cgd.domain.errors import Interrupted, ToolError
+from cgd.domain.models import Action, Exposure, Origin, ToolCall, ToolOutput
+from cgd.policy.engine import AssistantPolicy
+from cgd.policy.files import FileScope
+from cgd.policy.plugins import CONTROL, Plugins
+from cgd.tools import control, desktop
+from cgd.tools.action_log import ActionLog
+from cgd.tools.control import ControlTools
+from cgd.tools.desktop import App, DesktopTools
+from cgd.tools.fake_desktop import FakeDesktop
+from cgd.tools.registry import ToolRegistry
+
+
+def app(file: str, name: str, kind: str) -> App:
+    names = frozenset({name.lower()})
+    return App(Path(f"/a/{file}.desktop"), name, names, frozenset({kind}), file, names)
+
+
+APPS = [
+    app("firefox", "Firefox Nightly", "WebBrowser"),
+    app("org.gnome.TextEditor", "Texteditor", "TextEditor"),
+    app("org.gnome.Calculator", "Rechner", "Calculator"),
+    app("org.keepassxc.KeePassXC", "KeePassXC", "Utility"),
+]
+CTRL, ENTER = 0xFFE3, 0xFF0D
+
+
+class Desk:
+    """The real chain of tools, on a desktop that only pretends."""
+
+    def __init__(self, root: Path):
+        self.desktop = FakeDesktop(["Startseite"], "org.gnome.TextEditor", "notiz.txt")
+        self.plugins = Plugins(root / "plugins.json")
+        self.plugins.turn(CONTROL, True)
+        self.log = ActionLog(root / "actions.jsonl")
+        self.control = ControlTools(self.desktop, self.plugins, self.log, 3)
+        scope = FileScope([], root, root / "data")
+        self.policy = AssistantPolicy(scope, self.plugins)
+        none = cast(Any, None)
+        self.tools = ToolRegistry(
+            none, none, none, DesktopTools(scope), none, none, self.control
+        )  # fmt: skip
+        self.running = ["Texteditor"]
+        self.launched: list[tuple[str, ...]] = []
+        self.chosen: list[tuple[str, bool]] = []
+        self.desktop.on_choose = self.choose
+        self.is_silent = False  # programs do not tell that they are in front
+
+    def choose(self, name: str, is_new: bool) -> None:
+        self.chosen.append((name, is_new))
+        self.running.append(name)
+        self.desktop.app = "" if self.is_silent else next(a.id for a in APPS if a.name == name)
+
+    def prepare(self, tool: str, /, **arguments: Any) -> Action:
+        action = self.tools.prepare(ToolCall(tool, arguments))
+        assert self.policy.decide(action, Exposure()).outcome == "allow"
+        return replace(action, turn_id=1)
+
+    def execute(self, action: Action, cancelled: Callable[[], bool] = lambda: False) -> ToolOutput:
+        return self.tools.execute(action, lambda _: None, cancelled)
+
+    def run(self, tool: str, /, **arguments: Any) -> str:
+        return self.execute(self.prepare(tool, **arguments)).text
+
+    def pressed(self) -> list[int]:
+        return [e[1] for e in self.desktop.played if e[0] == "key" and e[2] == 1 and e[1] > 0xFF]
+
+    def shortcut(self) -> str:
+        codes = [e[1] for e in self.desktop.played if e[0] == "key" and e[2] == 1]
+        return "+".join("ctrl" if code == CTRL else chr(code) for code in codes[-2:])
+
+
+@pytest.fixture
+def desk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Desk:
+    desk = Desk(tmp_path)
+
+    def installed(hidden: str = "") -> Any:
+        return iter(APPS)
+
+    def launch(*arguments: str) -> None:
+        desk.launched.append(arguments)
+        if arguments[0] == "launch":
+            started = next(a for a in APPS if str(a.file) == arguments[1])
+            desk.running.append(started.name)
+            desk.desktop.app = started.id
+
+    def runs(app: App) -> bool:
+        return app.name in desk.running
+
+    monkeypatch.setattr(desktop, "installed", installed)
+    monkeypatch.setattr(control, "installed", installed)
+    monkeypatch.setattr(desktop, "_gio", launch)
+    monkeypatch.setattr(desktop, "_default_browser", lambda: "firefox")
+    monkeypatch.setattr(control, "is_running", runs)
+    for name in ("SETTLE_SECONDS", "REACT_SECONDS", "HOVER_SECONDS", "SEARCH_SECONDS"):
+        monkeypatch.setattr(control, name, 0)
+    monkeypatch.setattr(control, "SWITCH_SECONDS", 0.2)
+    monkeypatch.setattr(control, "START_SECONDS", 0.2)
+    return desk
+
+
+# Without the extension, the search of GNOME finds what is open
+
+
+def test_what_is_not_open_starts_through_the_search(desk: Desk):
+    text = desk.run("open_app", name="Rechner")
+    assert "war nicht offen, wurde gestartet und ist jetzt im Vordergrund" in text
+    assert desk.chosen == [("Rechner", False)] and not desk.launched
+    assert desk.desktop.searched is None, "the overview is closed"
+    entry = desk.log.latest(1)[0]
+    assert (entry["action"], entry["outcome"]) == ("Programm öffnen: Rechner", "erledigt")
+
+
+def test_what_is_open_is_not_started_again(desk: Desk):
+    desk.running.append("Firefox Nightly")
+    text = desk.run("open_app", name="Firefox Nightly")
+    assert "war schon offen und ist jetzt im Vordergrund" in text
+    assert desk.chosen == [("Firefox Nightly", False)] and not desk.launched
+    desk.run("open_app", name="Firefox Nightly")
+    assert len(desk.chosen) == 1, "it is already in front"
+
+
+def test_only_text_is_returned_and_nothing_of_the_screen(desk: Desk):
+    output = desk.execute(desk.prepare("open_app", name="Rechner"))
+    assert output.origin is Origin.NONE and not output.images
+    assert "Startseite" not in output.text
+
+
+def test_a_new_tab_in_the_window_that_is_open(desk: Desk):
+    desk.running.append("Firefox Nightly")
+
+    def react(events: list[list[Any]]) -> None:
+        if events[0][0] == "key":
+            desk.desktop.texts = ["Neuer Tab"]
+
+    desk.desktop.on_play = react
+    text = desk.run("open_app", name="Firefox Nightly", new="tab")
+    assert "Ein neuer Tab ist offen" in text and desk.shortcut() == "ctrl+t"
+    assert desk.chosen == [("Firefox Nightly", False)]
+
+
+def test_a_new_tab_that_does_not_appear_is_no_success(desk: Desk):
+    desk.running.append("Firefox Nightly")
+    output = desk.execute(desk.prepare("open_app", name="Firefox Nightly", new="tab"))
+    assert output.is_failed and output.code == "NO_STATE_CHANGE"
+    assert desk.log.latest(1)[0]["outcome"] == "ohne Wirkung"
+
+
+def test_a_program_that_was_not_open_needs_no_new_tab(desk: Desk):
+    text = desk.run("open_app", name="Firefox Nightly", new="tab")
+    assert "wurde gestartet" in text and CTRL not in desk.pressed()
+
+
+def test_a_new_window_only_on_request(desk: Desk):
+    desk.running.append("Firefox Nightly")
+    text = desk.run("open_app", name="Firefox Nightly", new="window")
+    assert desk.chosen == [("Firefox Nightly", True)]
+    assert "um ein neues Fenster gebeten" in text and "verrät GNOME nicht" in text
+
+
+def test_a_program_that_does_not_tell_is_reported_as_such(desk: Desk):
+    desk.is_silent = True
+    text = desk.run("open_app", name="Firefox Nightly")
+    assert "verrät aber nicht, ob es wirklich vorn ist" in text
+
+
+def test_a_program_that_stays_behind_is_reported(desk: Desk):
+    desk.running.append("Firefox Nightly")
+    desk.desktop.on_choose = lambda name, is_new: None
+    with pytest.raises(ToolError, match="im Vordergrund ist noch Texteditor") as failed:
+        desk.run("open_app", name="Firefox Nightly")
+    assert failed.value.code == "FOCUS_FAILED"
+
+
+# What the search shows
+
+
+def test_another_result_than_the_first_is_clicked(desk: Desk):
+    desk.running.append("Firefox Nightly")
+    desk.desktop.results = ["Firefox", "Firefox Nightly"]
+    desk.run("open_app", name="Firefox Nightly")
+    assert desk.chosen == [("Firefox Nightly", False)] and ENTER not in desk.pressed()
+
+
+@pytest.mark.parametrize(
+    ("results", "code"),
+    [
+        (["Rechner"], "SEARCH_NO_MATCH"),
+        (["Firefox Nightly", "Firefox Nightly"], "SEARCH_AMBIGUOUS"),
+    ],
+)
+def test_nothing_is_chosen_unless_it_is_clear(desk: Desk, results: list[str], code: str):
+    desk.running.append("Firefox Nightly")
+    desk.desktop.results = results
+    for expected in (code, code, "SEARCH_LIMIT"):
+        with pytest.raises(ToolError) as failed:
+            desk.run("open_app", name="Firefox Nightly")
+        assert failed.value.code == expected
+        assert desk.desktop.searched is None, "the overview is closed again"
+    assert not desk.chosen and not desk.launched
+    assert desk.desktop.played.count(["overview", True]) == 2
+    # The next question of the user begins anew.
+    desk.desktop.results = None
+    desk.execute(replace(desk.prepare("open_app", name="Firefox Nightly"), turn_id=2))
+    assert desk.chosen
+
+
+def test_what_the_search_does_not_find_is_started_directly(desk: Desk):
+    desk.desktop.results = ["Kalender"]
+    text = desk.run("open_app", name="Rechner")
+    assert desk.launched == [("launch", "/a/org.gnome.Calculator.desktop")]
+    assert "wurde gestartet und ist jetzt im Vordergrund" in text and not desk.chosen
+
+
+def test_switching_back_and_forth_is_no_loop(desk: Desk):
+    desk.running.append("Firefox Nightly")
+    for _ in range(4):
+        desk.run("open_app", name="Firefox Nightly")
+        desk.run("open_app", name="Texteditor")
+    assert len(desk.chosen) == 8
+
+
+def test_stopping_closes_the_overview_and_starts_nothing(desk: Desk):
+    is_stopped = False
+
+    def stop(events: list[list[Any]]) -> None:
+        nonlocal is_stopped
+        if events[0] == ["overview", "stays"]:
+            is_stopped = True
+            raise ToolError("Abgebrochen.")
+
+    desk.desktop.on_play = stop
+    with pytest.raises(ToolError, match="Abgebrochen"):
+        desk.execute(desk.prepare("open_app", name="Rechner"), lambda: is_stopped)
+    assert desk.desktop.searched is None and not desk.launched and not desk.chosen
+
+
+def test_the_user_takes_over_in_the_overview(desk: Desk):
+    def interrupt(events: list[list[Any]]) -> None:
+        if events[0] == ["overview", "stays"]:
+            raise Interrupted("Durch Nutzer unterbrochen", "OVERRIDE_DETECTED", "source=test")
+
+    desk.desktop.on_play = interrupt
+    with pytest.raises(Interrupted):
+        desk.run("open_app", name="Rechner")
+    assert ["overview", "close"] not in desk.desktop.played, "nothing is pressed any more"
+    assert not desk.launched and not desk.chosen
+    assert desk.log.latest(1)[0]["outcome"] == "durch Nutzer unterbrochen"
+    # Afterwards, a page still opens, but without mouse and keyboard.
+    count = len(desk.desktop.played)
+    desk.running.append("Firefox Nightly")
+    desk.run("open_url", url="https://a.example")
+    assert len(desk.desktop.played) == count
+
+
+# With the extension
+
+
+def test_a_known_window_needs_no_search(desk: Desk):
+    desk.desktop.add("firefox", "Wetter", workspace=2)
+    desk.desktop.add("org.gnome.TextEditor", "notiz.txt")
+    text = desk.run("open_app", name="Firefox Nightly")
+    assert "war schon offen und ist jetzt im Vordergrund" in text
+    assert desk.desktop.focus()["title"] == "Wetter" and not desk.desktop.played
+
+
+def test_with_the_extension_a_new_window_is_verified(desk: Desk):
+    desk.desktop.add("firefox", "Wetter")
+    desk.desktop.on_choose = lambda name, is_new: None
+    with pytest.raises(ToolError, match="kein neues Fenster") as failed:
+        desk.run("open_app", name="Firefox Nightly", new="window")
+    assert failed.value.code == "NO_STATE_CHANGE"
+    desk.desktop.on_choose = lambda name, is_new: setattr(
+        desk, "n", desk.desktop.add("firefox", "Neu")
+    )
+    text = desk.run("open_app", name="Firefox Nightly", new="window")
+    assert "neues Fenster" in text and "verrät GNOME nicht" not in text
+
+
+# Web pages
+
+
+def test_a_page_opens_in_the_browser_that_is_open(desk: Desk):
+    desk.running.append("Firefox Nightly")
+    text = desk.run("open_url", url="https://a.example")
+    assert desk.launched == [("open", "https://a.example")]
+    assert "war schon offen" in text and "neuen Tab" in text
+    assert desk.chosen == [("Firefox Nightly", False)]
+    assert desk.log.latest(1)[0]["action"] == "Wechseln zu: Firefox Nightly"
+
+
+def test_a_page_starts_the_browser_only_once(desk: Desk):
+    desk.run("open_url", url="https://a.example")
+    assert desk.launched == [("open", "https://a.example")] and not desk.chosen
+
+
+def test_a_page_that_stays_behind_is_open_nevertheless(desk: Desk):
+    desk.running.append("Firefox Nightly")
+    desk.desktop.on_choose = lambda name, is_new: None
+    text = desk.run("open_url", url="https://a.example")
+    assert text.startswith("https://a.example wurde im Browser geöffnet")
+    assert "Nach vorn holen ging nicht" in text
+
+
+# Limits
+
+
+def test_without_mouse_and_keyboard_programs_only_start(desk: Desk):
+    desk.plugins.turn(CONTROL, False)
+    desk.run("open_app", name="Rechner")
+    desk.running.append("Firefox Nightly")
+    desk.run("open_url", url="https://a.example")
+    assert [call[0] for call in desk.launched] == ["launch", "open"]
+    assert not desk.desktop.played and not desk.desktop.is_started
+
+
+def test_a_password_safe_is_started_but_never_operated(desk: Desk):
+    desk.run("open_app", name="KeePassXC")
+    assert desk.launched and not desk.desktop.played
+
+
+def test_without_the_permission_of_gnome_the_program_still_starts(desk: Desk):
+    def refused(*_: Any, **__: Any) -> bool:
+        raise ToolError("GNOME hat das abgelehnt.", "PORTAL_DENIED")
+
+    desk.desktop.start = refused
+    text = desk.run("open_app", name="Rechner")
+    assert desk.launched and "Bedienen lässt es sich nicht" in text
+    desk.running.append("Firefox Nightly")
+    with pytest.raises(ToolError, match="abgelehnt"):
+        desk.run("open_app", name="Firefox Nightly")
+    assert len(desk.launched) == 1, "an open program gets no second window"
+
+
+# Reading the real overview, which is dark and large
+
+
+@pytest.mark.parametrize("name", ["Firefox Nightly", "Texteditor", "Rechner"])
+@pytest.mark.parametrize("size", [(3840, 2160), (1920, 1080)])
+def test_results_are_read_from_a_dark_overview(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, name: str, size: tuple[int, int]
+):
+    width, height = size
+    font = ImageFont.load_default(height // 90)
+    image = Image.new("RGB", size, "#282828")
+    painter = ImageDraw.Draw(image)
+
+    def label(x: float, y: float, text: str) -> None:
+        painter.text((int(x * width), int(y * height)), text, "#f0f0f0", font, anchor="mm")
+
+    label(0.5, 0.065, name)
+    label(0.44, 0.22, "Dateien")
+    label(0.56, 0.22, name)
+    label(0.5, 0.45, f"{name}.txt")
+    monkeypatch.setattr(control, "decode", lambda _: image)  # pyright: ignore
+    wanted = next(a for a in APPS if a.name == name)
+    place = desk.control._find_result(wanted)  # pyright: ignore[reportPrivateUsage]
+    assert place and abs(place[0] - 0.56) < 0.01 and abs(place[1] - 0.22) < 0.01
