@@ -27,7 +27,7 @@ NEGATED = re.compile(r"\b(?:nicht|nichts|kein\w*|noch|nie)\b", re.IGNORECASE)
 LOOKING = frozenset(
     {
         "list_directory", "read_file", "search_files", "web_search", "fetch_url", "system_status",
-        "remember", "forget", "look_at_screen",
+        "remember", "forget", "look_at_screen", "list_windows",
     }
 )  # fmt: skip
 
@@ -42,7 +42,7 @@ INPUT = re.compile(
     re.IGNORECASE,
 )
 # Afterwards, a program is only open.
-OPENING = frozenset({"open_app", "switch_to_app"})
+OPENING = frozenset({"open_app", "switch_to_app", "focus_window"})
 
 
 def asks_for_input(question: str) -> bool:

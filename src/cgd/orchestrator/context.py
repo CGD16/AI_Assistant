@@ -12,6 +12,7 @@ from itertools import groupby
 from cgd.domain.errors import RequestError
 from cgd.domain.models import Fact, Message, Origin, Step, StepState, Summary, TaskState, Turn
 
+LIST_WINDOWS = "list_windows"
 IMAGE_TOKENS = 2000  # images are reduced to a size that needs at most this much
 INCOMPLETE = " [Antwort hier abgebrochen]"
 WEEKDAYS = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
@@ -120,7 +121,10 @@ def _newest_within(turns: Sequence[Turn], budget: int) -> Sequence[Turn]:
 def step_messages(steps: Sequence[Step]) -> list[Message]:
     """How the model sees its tool calls, both while it works and in later turns."""
     messages: list[Message] = []
-    views = [step for step in steps if step.origin is Origin.SCREEN]
+    seen = [step for step in steps if step.origin is Origin.SCREEN]
+    views = [step for step in seen if step.call.name != LIST_WINDOWS]
+    # A list does not replace the picture before it, but every picture comes with a new list.
+    current = [*views[-1:], *(step for step in seen[-1:] if step.call.name == LIST_WINDOWS)]
     for _, group in groupby(steps, key=lambda step: step.round):
         calls = list(group)
         messages.append(Message("assistant", calls[0].text_before, tuple(s.call for s in calls)))
@@ -128,7 +132,7 @@ def step_messages(steps: Sequence[Step]) -> list[Message]:
             prefix = "" if step.state is StepState.OK else f"[{LABELS[step.state]}] "
             suffix = "\n[Der Nutzer hat das später rückgängig gemacht.]" if step.undone else ""
             # What the screen showed earlier is outdated and would lead to wrong clicks.
-            is_outdated = step.origin is Origin.SCREEN and step is not views[-1]
+            is_outdated = step.origin is Origin.SCREEN and not any(step is one for one in current)
             result = brief(step) if is_outdated else step.result
             images = () if is_outdated else step.images
             content = prefix + result + suffix

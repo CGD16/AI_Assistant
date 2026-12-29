@@ -25,9 +25,10 @@ from cgd.policy.plugins import PLUGINS, Plugins
 from cgd.speech.listening import NameListener
 from cgd.speech.recognition import MAX_SECONDS, SAMPLE_RATE, SpeechRecognizer
 from cgd.speech.synthesis import MAX_CHARACTERS, SpeechSynthesizer
+from cgd.tools import window_extension
 from cgd.tools.action_log import ActionLog
 from cgd.tools.attachments import Attachments
-from cgd.tools.control import WINDOWS, ControlTools, show_windows
+from cgd.tools.control import ControlTools, show_windows
 from cgd.tools.memory import MemoryTools
 
 log = logging.getLogger(__name__)
@@ -197,14 +198,21 @@ def create_app(
         """What the mouse and keyboard control needs, and what is missing."""
         checks = await asyncio.to_thread(control.checks)
         return [
-            p.CheckView(name=name, is_met=is_met, hint=hint, can_fix=name == WINDOWS and not is_met)
-            for name, is_met, hint in checks
+            p.CheckView(name=name, is_met=is_met, hint=hint, fix=fix)
+            for name, is_met, hint, fix in checks
         ]
 
     @app.post("/api/control/windows", dependencies=only_user)
     async def recognise_windows() -> list[p.CheckView]:
         with _problems():
             await asyncio.to_thread(show_windows)
+        return await control_checks()
+
+    @app.post("/api/control/extension", dependencies=only_user)
+    async def recognise_all_windows() -> list[p.CheckView]:
+        """Only for the user: the extension lets every program of theirs read the titles."""
+        with _problems():
+            await asyncio.to_thread(window_extension.install)
         return await control_checks()
 
     @app.get("/api/status", dependencies=protected)

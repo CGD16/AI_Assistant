@@ -25,7 +25,7 @@ class ActionLog:
         entry = {
             "time": datetime.now().astimezone().isoformat(timespec="seconds"),
             "action": action[:200],
-            "app": app[:80],
+            "app": app[:300],
             "outcome": outcome,
         }
         if source:

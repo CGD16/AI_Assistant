@@ -286,7 +286,7 @@ class CheckView(Wire):
     name: str
     is_met: bool
     hint: str
-    can_fix: bool = False  # with a click, through POST /api/control/windows
+    fix: Literal["", "windows", "extension"] = ""  # with a click: POST /api/control/{fix}
 
 
 class Status(Wire):

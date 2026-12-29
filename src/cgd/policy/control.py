@@ -113,7 +113,7 @@ def control(action: Action, wanted: Control, exposure: Exposure, plugins: Plugin
     if wanted.kind == "text" and (is_secret or (exposure.sensitive and not wanted.stays_local)):
         return replace(_ask_once(SENSITIVE_TEXT), is_sensitive=True)
     decision = _decide(action, wanted, exposure)
-    if exposure.was_interrupted:
+    if exposure.was_interrupted and wanted.kind != "list":  # which touches nothing
         reason = f"{INTERRUPTED} {decision.reason}".strip()
         return replace(decision, outcome="ask", reason=reason, grantable=False)
     return decision
@@ -129,6 +129,8 @@ def _decide(action: Action, wanted: Control, exposure: Exposure) -> Decision:
             "Es geht direkt in das Passwortfeld, die KI sieht es nicht, und es wird nicht "
             "gespeichert. Prüfe, dass das Fenster das richtige ist."
         )
+    if wanted.kind in ("list", "arrange"):
+        return Decision("allow")
     if wanted.kind in ("click", "keys", "text") and (question := _final(action, wanted, exposure)):
         return question
     if wanted.app or wanted.assumed:
@@ -205,6 +207,9 @@ def refusal(wanted: Control, grant: Grant | None = None) -> str | None:
 
     With a grant for the session, confidential windows may be looked at, but never operated.
     """
+    for app, title in wanted.windows:
+        if reason := refusal(Control("switch", app, title), grant):
+            return reason
     if is_own(wanted.app, wanted.window) and wanted.kind not in ("close", "switch", "look"):
         return (
             "Im Vordergrund ist CGD selbst. Das eigene Fenster bedient CGD nie, damit es sich "

@@ -978,11 +978,11 @@ async function showChecks() {
   listChecks(await api("/api/control"));
 }
 
-async function fixCheck(button) {
+async function fixCheck(button, fix) {
   button.disabled = true;
   let problem = "Keine Verbindung zum Dienst.";
   try {
-    const response = await fetch("/api/control/windows", { method: "POST" });
+    const response = await fetch(`/api/control/${fix}`, { method: "POST" });
     const answer = await response.json();
     problem = response.ok ? "" : answer.detail;
     if (response.ok) listChecks(answer);
@@ -997,10 +997,10 @@ function listChecks(checks) {
     const item = el("li", check.is_met ? "met" : "missing");
     item.append(el("strong", "", `${check.is_met ? "✓" : "✗"} ${check.name}`),
       el("span", "", check.hint));
-    if (check.can_fix) {
+    if (check.fix) {
       const fix = el("button", "", "Einschalten");
       fix.type = "button";
-      fix.addEventListener("click", () => fixCheck(fix));
+      fix.addEventListener("click", () => fixCheck(fix, check.fix));
       item.append(fix);
     }
     return item;

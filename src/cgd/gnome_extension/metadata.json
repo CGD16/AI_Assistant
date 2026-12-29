@@ -1,0 +1,7 @@
+{
+  "uuid": "cgd-windows@cgd16.github.io",
+  "name": "CGD Windows",
+  "description": "Lets the assistant CGD see which windows are open, and switch, arrange and close them. It only reads names, titles and positions, never what is inside a window.",
+  "url": "https://cgd16.github.io/cgd_assistent/",
+  "shell-version": ["49", "50", "51"]
+}

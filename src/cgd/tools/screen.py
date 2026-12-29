@@ -89,8 +89,8 @@ class View:
         return data.getvalue()
 
 
-def read(png: bytes, grant: Grant | None = None) -> View:
-    image = decode(png)
+def read(picture: Image.Image, grant: Grant | None = None) -> View:
+    image = picture.copy()
     items: list[Item] = []
     is_sensitive = False
     painter = ImageDraw.Draw(image)
@@ -111,9 +111,8 @@ def decode(png: bytes) -> Image.Image:
     return Image.open(io.BytesIO(png)).convert("RGB")
 
 
-def has_changed(view: View, png: bytes, x: int, y: int) -> bool:
+def has_changed(view: View, now: Image.Image, x: int, y: int) -> bool:
     """Whether something else is at this place now than when the model looked at it."""
-    now = decode(png)
     if now.size != view.size:
         return True
     dx, dy = SURROUNDINGS
@@ -122,9 +121,8 @@ def has_changed(view: View, png: bytes, x: int, y: int) -> bool:
     return ImageStat.Stat(difference).mean[0] > MAX_DIFFERENCE
 
 
-def differs(before: bytes, view: View) -> bool:
+def differs(old: Image.Image, view: View) -> bool:
     """Whether anything visible has changed since a picture was taken."""
-    old = decode(before)
     if old.size != view.size:
         return True
     difference = ImageChops.difference(old, view.image).convert("L")

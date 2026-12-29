@@ -5,12 +5,14 @@ import re
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
+from itertools import count
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NamedTuple
 
+from PIL import Image
 from pydantic import Field
 
 from cgd.domain.errors import Interrupted, ToolError
@@ -19,11 +21,13 @@ from cgd.domain.models import Action, Control, Origin, Risk, ToolCall, ToolOutpu
 from cgd.policy.control import is_own, refusal
 from cgd.policy.plugins import CONTROL, Plugins
 from cgd.policy.secrets import without_secrets
+from cgd.tools import window_extension
 from cgd.tools.action_log import ActionLog
 from cgd.tools.arguments import Arguments
-from cgd.tools.desktop import App, application_of, find, identify, start
+from cgd.tools.desktop import App, application_of, find, identify, installed, start
 from cgd.tools.gnome import Steering
-from cgd.tools.screen import View, differs, has_changed, read
+from cgd.tools.screen import View, decode, differs, has_changed, read
+from cgd.tools.windows import Inventory, Layout, Window, arranged, inventory
 
 LEFT, RIGHT = 0x110, 0x111
 VERTICAL = 0
@@ -42,6 +46,15 @@ NOT_TELLING = (
     "Abhilfe: unter „Einstellungen → Plugins“ bei „Fenster und Passwortfelder erkennen“ auf "
     "„Einschalten“ klicken und das Programm neu starten."
 )
+SEVERAL = "Mehrere Fenster erkennen"
+ONLY_PROGRAMS = (
+    "Einzelne Fenster lassen sich hier nicht ansteuern, weil GNOME sie nur einer Erweiterung "
+    "verrät. Nimm stattdessen app mit dem Namen des Programms. Der Nutzer kann unter "
+    "„Einstellungen → Plugins“ bei „Mehrere Fenster erkennen“ auf „Einschalten“ klicken."
+)
+LISTED = 12  # windows that are named with every view of the screen
+TITLE = 70  # characters of a title that are shown
+WINDOWS_AT_ONCE = 6
 IDLE_SECONDS = 120  # afterwards, the remote control is ended
 OWN_CLICK_SECONDS = 2.0  # so long, a click in the window of CGD could be its own
 
@@ -62,18 +75,54 @@ OTHER_NAMES = {
 }  # fmt: skip
 
 
-class LookAtScreen(Arguments):
+class InWindow(Arguments):
+    window: Annotated[
+        int | None,
+        Field(ge=1, description="Number from list_windows. This window comes to the front first"),
+    ] = None
+    go_back: Annotated[
+        bool, Field(description="Afterwards, return to the window that was in front before")
+    ] = False
+
+
+class LookAtScreen(InWindow):
     """Look at the user's screen: a picture and every text on it, with number and position.
 
     Call this before you click. Clicks, keys and typing also show the screen afterwards.
     """
 
 
-class Click(Arguments):
+class ListWindows(Arguments):
+    """List all open windows with number, application, title and workspace.
+
+    Works in the background and changes nothing. Use it when several windows are involved, or to
+    find a window that is covered, minimized or on another workspace.
+    """
+
+
+class FocusWindow(Arguments):
+    """Bring one certain window to the front, by its number from list_windows."""
+
+    window: Annotated[int, Field(ge=1)]
+
+
+class ArrangeWindows(Arguments):
+    """Place windows next to each other or in another way on the current workspace.
+
+    The order of the numbers is from left to right and from top to bottom. "left" and "right" put
+    a single window into that half of the screen.
+    """
+
+    windows: Annotated[list[int], Field(min_length=1, max_length=WINDOWS_AT_ONCE)]
+    layout: Layout
+
+
+class Click(InWindow):
     """Click with the mouse on something you have seen on the screen.
 
     Give the number of a text from the list, or, for anything else, its position in the picture
-    from 0 to 1000 (x from left to right, y from top to bottom).
+    from 0 to 1000 (x from left to right, y from top to bottom). To click in a certain window, call
+    look_at_screen with window first.
     """
 
     number: Annotated[int | None, Field(ge=1)] = None
@@ -86,8 +135,8 @@ class Click(Arguments):
     double: bool = False
 
 
-class Scroll(Arguments):
-    """Scroll the page or list in the middle of the screen."""
+class Scroll(InWindow):
+    """Scroll the page or list in the middle of the window, or of the screen."""
 
     direction: Literal["down", "up"]
     steps: Annotated[int, Field(ge=1, le=30)] = 5
@@ -99,7 +148,7 @@ APP = Field(
 )
 
 
-class PressKeys(Arguments):
+class PressKeys(InWindow):
     """Press a key or a shortcut in an application, such as "ctrl+t", "ctrl+s", "tab", "escape".
 
     Useful: ctrl+n new document, ctrl+t new tab, ctrl+l address bar, ctrl+s save, ctrl+c copy,
@@ -111,7 +160,7 @@ class PressKeys(Arguments):
     times: Annotated[int, Field(ge=1, le=20)] = 1
 
 
-class TypeText(Arguments):
+class TypeText(InWindow):
     """Enter text, numbers or a formula into an application, all at once.
 
     Starts the application or brings it to the front, enters the text where the cursor is, and
@@ -141,17 +190,65 @@ class SwitchToApp(Arguments):
 
 
 class CloseApp(Arguments):
-    """Close an application normally, as with its close button. The user is asked first."""
+    """Close an application normally, as with its close button. The user is asked first.
 
-    name: Annotated[str, Field(min_length=1, max_length=100)]
+    With window instead of name, only this one window is closed.
+    """
+
+    name: Annotated[str, Field(max_length=100)] = ""
+    window: Annotated[int | None, Field(ge=1, description="Number from list_windows")] = None
 
 
 Steps = (
-    LookAtScreen | Click | Scroll | PressKeys | TypeText | EnterPassword | SwitchToApp | CloseApp
+    LookAtScreen
+    | Click
+    | Scroll
+    | PressKeys
+    | TypeText
+    | EnterPassword
+    | SwitchToApp
+    | CloseApp
+    | ListWindows
+    | FocusWindow
+    | ArrangeWindows
 )
 STEPS = (
     LookAtScreen, Click, Scroll, PressKeys, TypeText, EnterPassword, SwitchToApp, CloseApp,
+    ListWindows, FocusWindow, ArrangeWindows,
 )  # fmt: skip
+
+
+class Front(NamedTuple):
+    """The active window."""
+
+    app: str = ""  # as the user knows it; empty: unknown
+    title: str = ""
+    plugin: str = ""
+    is_password: bool = False  # the cursor is in a password field
+    window_id: int = 0
+    workspace: int = 0
+
+
+class Check(NamedTuple):
+    """Something that mouse and keyboard control needs."""
+
+    name: str
+    is_met: bool
+    hint: str
+    fix: Literal["", "windows", "extension"] = ""  # what a click of the user turns on
+
+
+LAYOUTS: dict[Layout, str] = {
+    "side_by_side": "Nebeneinander anordnen", "stacked": "Übereinander anordnen",
+    "grid": "Im Raster anordnen", "left": "In die linke Hälfte", "right": "In die rechte Hälfte",
+    "maximize": "Maximieren", "minimize": "Minimieren",
+}  # fmt: skip
+MARKS = re.compile(r"^(?:[\s*●•]|\(\d+\+?\))+|[\s*●•]+$")
+OFF_BY = 60  # pixels
+CHANGED = "Das Fenster hat gewechselt. Eingegeben wurde nichts. Sieh erst neu hin."
+ELSEWHERE = (
+    "Es liegt auf einem Bildschirm, den CGD nicht sieht. arrange_windows holt es auf den geteilten."
+)
 
 
 class ControlTools:
@@ -173,6 +270,10 @@ class ControlTools:
         self._lock = threading.Lock()
         self._timer: threading.Timer | None = None
         self._own_focus = set[object]()
+        self._seen = Inventory()  # the windows on the picture that belongs to the view
+        self._numbers: dict[int, int] = {}  # short ones for the model, never used again
+        self._next_number = count(1)
+        self._apps: dict[tuple[str, str, int], App | None] = {}  # looking them up is slow
         plugins.on_change(self._plugin_changed)
 
     def _plugin_changed(self, plugin: str, is_on: bool) -> None:
@@ -205,20 +306,66 @@ class ControlTools:
     def prepare(self, call: ToolCall, arguments: Steps) -> Action:
         match arguments:
             case CloseApp():
-                app = find(arguments.name)
-                if not is_running(app):
-                    raise ToolError(f"{app.name} läuft gerade nicht.")
-                needs_input = not _can_quit(app)
-                wanted = Control("close", app.name, needs_input=needs_input)
-                title = f"Programm schließen: {app.name}"
-                return Action(call, Risk.DESTRUCTIVE, title, control=wanted, plugin=app.plugin)
+                return self._prepare_closing(call, arguments)
             case SwitchToApp():
                 app = find(arguments.name)
-                wanted = Control("switch", app.name)
-                title = f"Wechseln zu: {app.name}"
+                wanted = self._meant(Control("switch", app.name), self._window_of(app))
+                title = f"Wechseln zu: {wanted.place or app.name}"
                 return Action(call, Risk.REVERSIBLE, title, control=wanted, plugin=app.plugin)
+            case ListWindows():
+                title = "Offene Fenster auflisten"
+                return Action(call, Risk.READ, title, control=Control("list"))
+            case FocusWindow():
+                if not self._plugins.is_on(CONTROL):
+                    title = "Zu einem Fenster wechseln"
+                    return Action(call, Risk.REVERSIBLE, title, control=Control("switch"))
+                window = self._numbered(arguments.window)
+                wanted = self._meant(Control("switch", window.app), window)
+                title = f"Wechseln zu: {wanted.place}"
+                return Action(call, Risk.REVERSIBLE, title, control=wanted, plugin=window.plugin)
+            case ArrangeWindows():
+                return self._prepare_arranging(call, arguments)
             case _:
                 return self._prepare_step(call, arguments)
+
+    def _prepare_closing(self, call: ToolCall, arguments: CloseApp) -> Action:
+        if arguments.window is not None:
+            if not self._plugins.is_on(CONTROL):
+                title = "Ein Fenster schließen"
+                return Action(call, Risk.DESTRUCTIVE, title, control=Control("close"))
+            window = self._numbered(arguments.window)
+            wanted = self._meant(Control("close", window.app), window)
+            title = f"Fenster schließen: {wanted.place}"
+            return Action(call, Risk.DESTRUCTIVE, title, control=wanted, plugin=window.plugin)
+        if not arguments.name.strip():
+            raise ToolError("Gib name oder window an.")
+        app = find(arguments.name)
+        if not is_running(app):
+            raise ToolError(f"{app.name} läuft gerade nicht.")
+        needs_input = not _can_quit(app)
+        title = f"Programm schließen: {app.name}"
+        if self._plugins.is_on(CONTROL) and len(windows := self._inventory().of(app.name)) > 1:
+            title += f" (alle {len(windows)} Fenster)"
+        wanted = Control("close", app.name, needs_input=needs_input)
+        return Action(call, Risk.DESTRUCTIVE, title, control=wanted, plugin=app.plugin)
+
+    def _prepare_arranging(self, call: ToolCall, arguments: ArrangeWindows) -> Action:
+        name = LAYOUTS[arguments.layout]
+        if not self._plugins.is_on(CONTROL):
+            return Action(call, Risk.REVERSIBLE, name, control=Control("arrange"))
+        numbers = list(dict.fromkeys(arguments.windows))
+        if arguments.layout in ("left", "right") and len(numbers) > 1:
+            raise ToolError("left und right gelten für ein einzelnes Fenster. Nimm side_by_side.")
+        found = self._inventory()
+        windows = [self._numbered(number, found) for number in numbers]
+        places = [self._place(w.app, w.title, w.plugin, w.workspace) for w in windows]
+        wanted = Control(
+            "arrange", windows=tuple((w.app, w.title) for w in windows), place=", ".join(places)
+        )
+        plugins = [w.plugin for w in windows]
+        plugin = next((p for p in plugins if not self._plugins.is_on(p)), plugins[0])
+        title = f"{name}: {wanted.place}"
+        return Action(call, Risk.REVERSIBLE, title, control=wanted, plugin=plugin)
 
     def _prepare_step(
         self,
@@ -227,23 +374,31 @@ class ControlTools:
     ) -> Action:
         kind, title, text, detail = self._describe(arguments)
         app, window, plugin, is_password = "", "", "", False
+        window_id = workspace = 0
         named = getattr(arguments, "app", "")
         target = find(named) if named else None
+        meant: Window | None = None
         if self._plugins.is_on(CONTROL):  # otherwise, not even the active window is looked at
-            app, window, plugin, is_password = self._focus()
+            app, window, plugin, is_password, window_id, workspace = self._focus()
+            meant = self._aimed_at(arguments, target)
             if isinstance(arguments, EnterPassword) and not is_password:
                 raise ToolError(
                     "Es ist kein Passwortfeld zu erkennen, in dem der Cursor steht. Bitte den "
                     "Nutzer, das Passwort selbst einzugeben."
                 )
-            if target and app != target.name:
+            if meant and meant.id != window_id:
+                app, window, plugin, is_password = meant.app, meant.title, meant.plugin, False
+                window_id, workspace = meant.id, meant.workspace
+            elif target and app != target.name:
                 # It does not matter what is in front now, except if the target does not tell.
                 is_unsure = not app and self._chosen == target
                 app, window, is_password = "" if is_unsure else target.name, "", False
+                window_id = workspace = 0
         if target:
             app = app if self._plugins.is_on(CONTROL) else target.name
             plugin = target.plugin
-        if name := app or (target.name if target else ""):
+        place = self._place(app, window, plugin, workspace) if app else ""
+        if name := place or (target.name if target else ""):
             title += f" in {name}"
         wanted = Control(
             kind,
@@ -254,6 +409,8 @@ class ControlTools:
             enters=isinstance(arguments, TypeText) and arguments.then_press == "enter",
             stays_local=bool(app) and _stays_local(target or identify(app, 0)),
             assumed=self._chosen.name if self._chosen and not app else "",
+            window_id=window_id,
+            place=place,
         )
         risk = Risk.READ if kind == "look" else Risk.REVERSIBLE
         return Action(call, risk, title, detail, control=wanted, plugin=plugin)
@@ -263,7 +420,7 @@ class ControlTools:
             case Click():
                 if not self._plugins.is_on(CONTROL):
                     return "click", "Mausklick", "", ""
-                _, _, label = self._place(arguments)
+                _, _, label = self._spot(arguments)
                 target = without_secrets(arguments.target)
                 name = {"left": "Klick", "right": "Rechtsklick"}[arguments.button]
                 name = "Doppelklick" if arguments.double else name
@@ -284,20 +441,197 @@ class ControlTools:
             case _:
                 return "look", "Bildschirm ansehen", "", ""
 
-    def _focus(self) -> tuple[str, str, str, bool]:
-        """Program, title, plugin, and whether the cursor is in a password field."""
+    def _focus(self) -> Front:
         if self._own_focus:
-            return OWN, OWN, "", False  # what was chosen comes back after an approval
+            return Front(OWN, OWN)  # what was chosen comes back after an approval
         found = self._steering.focus()
         if not found["app"]:
-            return "", "", self._chosen.plugin if self._chosen else "", False
-        app = identify(found["app"], found["pid"])
+            return Front(plugin=self._chosen.plugin if self._chosen else "")
+        app = None if found.get("is_desktop") else self._app(found)
         name = app.name if app else found["app"]
         if not is_own(name, found["title"]):
             self._chosen = None  # in front of CGD, the user only answers a question
-        return name, found["title"], app.plugin if app else "apps", found["is_password"]
+        return Front(
+            name, found["title"], app.plugin if app else "apps", found["is_password"],
+            found.get("id", 0), found.get("workspace", 0),
+        )  # fmt: skip
 
-    def _place(self, arguments: Click) -> tuple[int, int, str]:
+    def _app(self, found: Mapping[str, Any]) -> App | None:
+        """The program of a window, by what GNOME or the program itself says."""
+        key = found.get("app_id", ""), found["app"], found["pid"]
+        if key not in self._apps:
+            app = identify(key[0], 0) if key[0] else None
+            self._apps[key] = app or identify(key[1], key[2])
+        return self._apps[key]
+
+    # Windows
+
+    def _inventory(self) -> Inventory:
+        """All windows as they are now, or what is known without the extension."""
+
+        def window(found: Mapping[str, Any]) -> Window:
+            app = self._app(found)
+            left, top, width, height = found.get("box", (0, 0, 0, 0))
+            return Window(
+                found.get("id", 0),
+                app.name if app else found["app"],
+                found["title"],
+                app.plugin if app else "apps",
+                parent=found.get("parent", 0),
+                workspace=found.get("workspace", 0),
+                monitor=found.get("monitor", 0),
+                box=(left, top, width, height),
+                layer=found.get("layer", 0),
+                is_active=found["is_active"],
+                is_minimized=found.get("is_minimized", False),
+                is_shown=found.get("is_shown", False),
+            )
+
+        return inventory(self._steering.windows(), window)
+
+    def _number(self, window: Window) -> int:
+        if window.id not in self._numbers:
+            self._numbers[window.id] = next(self._next_number)
+        return self._numbers[window.id]
+
+    def _numbered(self, number: int, found: Inventory | None = None) -> Window:
+        found = found or self._inventory()
+        if not found.is_complete:
+            raise ToolError(ONLY_PROGRAMS, "MULTI_WINDOW_UNSUPPORTED")
+        for window in found.windows:
+            if self._numbers.get(window.id) == number:
+                return window
+        raise ToolError(
+            f"Das Fenster {number} gibt es nicht oder nicht mehr. Rufe list_windows auf.",
+            "WINDOW_GONE",
+        )
+
+    def _window_of(self, app: App) -> Window | None:
+        """The window of a program that the user has used last."""
+        if not self._plugins.is_on(CONTROL):
+            return None
+        found = self._inventory()
+        return next(iter(found.of(app.name)), None) if found.is_complete else None
+
+    def _aimed_at(self, arguments: Steps, app: App | None) -> Window | None:
+        """The window that a call means, if it is not simply the one in front."""
+        number = getattr(arguments, "window", None)
+        window = self._numbered(number) if number is not None else None
+        if window and app and window.app != app.name:
+            raise ToolError(f"Das Fenster {number} gehört zu {window.app}, nicht zu {app.name}.")
+        if isinstance(arguments, Click):
+            x, y, _ = self._spot(arguments)
+            hit = self._hit(self._seen, x, y)
+            if window and (hit is None or hit.id != window.id):
+                raise ToolError(
+                    f"An dieser Stelle ist das Fenster {number} auf dem letzten Bild nicht. Rufe "
+                    f"zuerst look_at_screen mit window={number} auf."
+                )
+            return hit
+        return window or (self._window_of(app) if app else None)
+
+    def _hit(self, windows: Inventory, x: int, y: int) -> Window | None:
+        """The window at a place of the picture. It need not be the one in front."""
+        if self._view is None:
+            return None
+        width, height = self._view.size
+        return windows.at((x + 0.5) / width, (y + 0.5) / height)
+
+    def _meant(self, wanted: Control, window: Window | None) -> Control:
+        if window is None:
+            return wanted
+        place = self._place(window.app, window.title, window.plugin, window.workspace)
+        return replace(wanted, window=window.title, window_id=window.id, place=place)
+
+    def _place(self, app: str, title: str, plugin: str, workspace: int) -> str:
+        """Program, title and workspace, as the user sees them in questions and in the list."""
+        # Without a grant: what is confidential does not belong into a list that is kept.
+        text = app if self._is_private(app, title, plugin, None) else f"{app}{_quoted(title)}"
+        return f"{text} (Arbeitsfläche {workspace})" if workspace else text
+
+    def _is_private(self, app: str, title: str, plugin: str, grant: Grant | None) -> bool:
+        is_off = bool(plugin) and not self._plugins.is_on(plugin)
+        return is_off or refusal(Control("look", app, title), grant) is not None
+
+    def _hides(self, window: Window) -> bool:
+        return self._is_private(window.app, window.title, window.plugin, self._grant)
+
+    def _opened_by_grant(self, found: Inventory) -> bool:
+        """Whether a title is only told because the user has opened such data."""
+        return any(
+            not self._hides(w) and refusal(Control("look", w.app, w.title)) is not None
+            for w in found.windows
+        )
+
+    def _list(self) -> ToolOutput:
+        found = self._inventory()
+        shown = [w for w in found.windows if not self._hides(w)]
+        hidden = len(found.windows) - len(shown)
+        if not found.is_complete:
+            return self._list_programs(shown)
+        lines = [
+            f"{len(found.windows)} Fenster erkannt (multi_window_supported: true).",
+            f"Aktive Arbeitsfläche: {found.workspace} von {found.workspaces}",
+        ]
+        for window in shown:
+            left, top, width, height = window.box
+            state = (
+                "im Vordergrund"
+                if window.is_active
+                else "minimiert"
+                if window.is_minimized
+                else "auf einer anderen Arbeitsfläche"
+                if not window.is_shown
+                else "verdeckt"
+                if found.is_covered(window)
+                else "sichtbar"
+            )
+            lines.append(
+                f"[{self._number(window)}] {window.app}{_quoted(window.title)}, "
+                f"Arbeitsfläche {window.workspace}, Bildschirm {window.monitor}, {state}, "
+                f"{width}×{height} bei ({left}, {top})"
+            )
+        if hidden:
+            lines.append(f"Nicht gezeigt: {_hidden_windows(hidden)}.")
+        is_sensitive = self._opened_by_grant(found)
+        return ToolOutput("\n".join(lines), Origin.SCREEN, is_sensitive=is_sensitive)
+
+    def _list_programs(self, told: Sequence[Window]) -> ToolOutput:
+        """The best that is possible without the extension."""
+        lines = ["GNOME verrät nicht alle Fenster (multi_window_supported: false)."]
+        for window in told:
+            state = ", im Vordergrund" if window.is_active else ""
+            lines.append(f"- {window.app}{_quoted(window.title)}{state}")
+        names = {w.app for w in told}
+        units = {application_of(unit) for unit in _units()}
+        others = sorted({a.name for a in installed() if a.id in units} - names, key=str.casefold)
+        if others:
+            lines.append(f"Laufen auch, sagen aber nichts über ihre Fenster: {', '.join(others)}")
+        return ToolOutput("\n".join([*lines, ONLY_PROGRAMS]), Origin.SCREEN)
+
+    def _overview(self, found: Inventory) -> str:
+        """The open windows in short, so that the model always knows the current state."""
+        shown = [w for w in found.windows if not self._hides(w)]
+        if not found.is_complete or len(shown) < 2:
+            return ""
+        lines = [
+            f"[{self._number(w)}] {w.app}{_quoted(w.title)}"
+            + ("" if w.is_shown else f" (Arbeitsfläche {w.workspace})")
+            for w in shown[:LISTED]
+        ]
+        more = f" und {len(shown) - LISTED} weitere" if len(shown) > LISTED else ""
+        return f"Offene Fenster für window: {'; '.join(lines)}{more}\n"
+
+    def _picture(self) -> tuple[Image.Image, Inventory]:
+        """The shared screen, on which confidential windows are painted over."""
+        before = self._inventory()
+        image = decode(self._steering.frame())
+        after = self._inventory()  # one of them could just have been moved or opened
+        for found in (before, after):
+            found.cover(image, self._hides)
+        return image, after
+
+    def _spot(self, arguments: Click) -> tuple[int, int, str]:
         """Position in the picture, and the text that is there."""
         if (view := self._view) is None:
             raise ToolError("Rufe zuerst look_at_screen auf, um zu sehen, wohin du klickst.")
@@ -349,7 +683,12 @@ class ControlTools:
             title = without_secrets(action.title)
             if action.is_sensitive:
                 title = re.sub(r"„[^“]*“", "„…“", title)
-            app = action.control.app or action.control.assumed or "unbekannt"
+            wanted = action.control
+            app = wanted.place or wanted.app or wanted.assumed or "unbekannt"
+            if action.is_sensitive:
+                app = re.sub(r"„[^“]*“", "„…“", app)
+            if wanted.kind == "list":
+                app = "CGD"
             for ignored in self._ignored:
                 self._log.add("Aktivität ohne Eingriff", app, "ignoriert", cause=ignored)
             self._log.add(title, app, outcome, cause=cause)
@@ -357,6 +696,9 @@ class ControlTools:
     def _carry_out(
         self, action: Action, wanted: Control, arguments: Steps, stops: Callable[[], bool]
     ) -> ToolOutput:
+        if isinstance(arguments, ListWindows):
+            self._grant = action.grant.on_screen if action.grant else None
+            return self._list()
         if not wanted.needs_input:
             app = find(wanted.app)
             _quit(app)
@@ -378,7 +720,9 @@ class ControlTools:
             )
         self._end_later()
         try:
-            return self._operate(action, wanted, arguments, can_paste)
+            before = self._focus().window_id if getattr(arguments, "go_back", False) else 0
+            output = self._operate(action, wanted, arguments, can_paste)
+            return self._go_back(before, output) if before else output
         except Interrupted:
             self._turn = None
             raise
@@ -389,22 +733,33 @@ class ControlTools:
         self, action: Action, wanted: Control, arguments: Steps, can_paste: bool
     ) -> ToolOutput:
         """In the front, input, check. An error says which of these steps has failed."""
+        if isinstance(arguments, ArrangeWindows):
+            return self._arrange(action, wanted, arguments)
+        if isinstance(arguments, CloseApp) and (output := self._close_windows(wanted)):
+            return output
         named = getattr(arguments, "app", "") or (
             wanted.app if isinstance(arguments, SwitchToApp | CloseApp) else ""
         )
         app = find(named) if named else None
-        if app:
+        number = getattr(arguments, "window", None)
+        is_named = app is not None or (number is not None and not isinstance(arguments, Click))
+        if wanted.window_id and (is_named or action.approved):
+            self._raise(wanted.window_id, wanted.app)
+        elif app:
             self._bring_up(app)
         elif action.approved:
             self._return(wanted)  # the click was in the window of CGD
+        if app is None and is_named:
+            app = identify(wanted.app, 0)
         match arguments:
             case LookAtScreen():
                 return self._look(f"{action.title}: erledigt.")
-            case SwitchToApp():
-                return self._look(f"{wanted.app} ist im Vordergrund. Eingegeben wurde noch nichts.")
+            case SwitchToApp() | FocusWindow():
+                name = wanted.place or wanted.app
+                return self._look(f"{name} ist im Vordergrund. Eingegeben wurde noch nichts.")
             case CloseApp():
                 assert app
-                if self._focus()[0] != app.name:
+                if self._focus().app != app.name:
                     raise ToolError(
                         f"CGD kann nicht sicher erkennen, ob {app.name} im Vordergrund ist, "
                         f"und schließt deshalb nichts. {NOT_TELLING}",
@@ -419,7 +774,8 @@ class ControlTools:
                         "Das Passwort enthält Zeichen, die CGD nicht zuverlässig tippen kann. "
                         "Eingegeben wurde nichts. Der Nutzer muss es selbst in das Feld eingeben."
                     )
-                if self._focus()[:2] != (wanted.app, wanted.window) or not self._focus()[3]:
+                front = self._focus()
+                if front[:2] != (wanted.app, wanted.window) or not front.is_password:
                     raise ToolError("Das Passwortfeld ist nicht mehr im Vordergrund.")
                 self._play(_typed(action.secret))
                 return ToolOutput(
@@ -435,24 +791,24 @@ class ControlTools:
                 "Schritt ohne Wirkung blieb und was er selbst tun kann."
             )
         with _step("Prüfen, wohin die Eingabe geht"):
-            self._same_place(wanted, app)
-        before = self._steering.frame()
+            self._check_place(action, wanted, arguments, app, is_named=is_named)
+        before, _ = self._picture()
         if isinstance(arguments, Click):
-            x, y, _ = self._place(arguments)
+            x, y, _ = self._spot(arguments)
             if self._view and has_changed(self._view, before, x, y):
                 return self._look(
                     "Noch nicht geklickt: An dieser Stelle ist inzwischen etwas anderes. So sieht "
                     "es jetzt aus."
                 )
         with _step(f"Eingabe in {app.name}" if app else "Eingabe"):
-            self._play(self._events(arguments, app, can_paste))
+            self._play(self._events(arguments, app, wanted.window_id, can_paste))
         _sleep(SETTLE_SECONDS, self._stops)
         output = self._look("")
         text = arguments.text if isinstance(arguments, TypeText) else ""
         effect = self._effect(before, text, is_shortcut=isinstance(arguments, PressKeys))
         return replace(output, text=f"{action.title}: {effect}{output.text}")
 
-    def _effect(self, before: bytes, text: str, *, is_shortcut: bool) -> str:
+    def _effect(self, before: Image.Image, text: str, *, is_shortcut: bool) -> str:
         """What can be said about the success of an input."""
         if self._view is None:
             return "ausgeführt."
@@ -473,6 +829,98 @@ class ControlTools:
             )
         return "ausgeführt. Prüfe am Bild, ob das Ergebnis stimmt."
 
+    def _arrange(self, action: Action, wanted: Control, arguments: ArrangeWindows) -> ToolOutput:
+        found = self._inventory()
+        windows = [self._numbered(n, found) for n in dict.fromkeys(arguments.windows)]
+        now = tuple((w.app, w.title) for w in windows)
+        if reason := refusal(replace(wanted, windows=now), self._grant):
+            raise ToolError(reason)
+        places = arranged(arguments.layout, len(windows), found.work_area)
+        tasks = [
+            {"id": window.id, "state": state, "box": box}
+            for window, (state, box) in zip(windows, places, strict=True)
+        ]
+        with _step("Fenster anordnen"):
+            self._handle("place", tasks)
+        if arguments.layout != "minimize":
+            self._raise(windows[0].id, windows[0].app)
+        after = self._inventory()
+        off = [
+            window.app
+            for window, (state, box) in zip(windows, places, strict=True)
+            if state == "normal"
+            and (is_now := after.get(window.id))
+            and any(abs(a - b) > OFF_BY for a, b in zip(is_now.box, box, strict=True))
+        ]
+        note = f" Nicht genau passend, weil das Programm es nicht zulässt: {', '.join(off)}."
+        return self._look(f"{action.title}: erledigt.{note if off else ''}")
+
+    def _close_windows(self, wanted: Control) -> ToolOutput | None:
+        """Without bringing them to the front. None if GNOME does not tell the windows."""
+        found = self._inventory()
+        if not found.is_complete:
+            return None
+        if wanted.window_id:
+            window = found.get(wanted.window_id)
+            if window is None:
+                raise ToolError("Dieses Fenster ist schon geschlossen.", "WINDOW_GONE")
+            if not _same_title(window.title, wanted.window):
+                raise ToolError(CHANGED, "WINDOW_CHANGED")
+            windows, name = [window], wanted.place
+        else:
+            windows, name = found.of(wanted.app), wanted.app
+            if not windows:
+                raise ToolError(f"{wanted.app} hat kein offenes Fenster, das CGD schließen könnte.")
+        with _step("Schließen"):
+            self._handle("close", [{"id": w.id} for w in windows])
+        deadline = time.monotonic() + CLOSE_SECONDS
+        while any(map(self._inventory().get, (w.id for w in windows))):
+            if time.monotonic() > deadline or self._stops():
+                return ToolOutput(
+                    f"{name} wurde zum Schließen aufgefordert, ist aber noch offen. Vielleicht "
+                    "fragt das Programm, ob etwas gespeichert werden soll. Der Nutzer entscheidet "
+                    "dort selbst. Sag nicht, dass es geschlossen ist."
+                )
+            time.sleep(0.25)
+        return ToolOutput(f"{name} wurde geschlossen.")
+
+    def _raise(self, window_id: int, name: str) -> None:
+        """Bring one certain window to the front, also from another workspace."""
+        if not self._own_focus and self._focus().window_id == window_id:
+            return
+        with _step(f"{name} in den Vordergrund holen"):
+            self._handle("activate", [{"id": window_id}])
+            deadline = time.monotonic() + SWITCH_SECONDS
+            while self._own_focus and time.monotonic() < deadline:
+                time.sleep(0.05)  # the window of CGD tells it a moment later
+
+    def _go_back(self, window_id: int, output: ToolOutput) -> ToolOutput:
+        if self._focus().window_id == window_id:
+            return output
+        before = self._inventory().get(window_id)
+        if before is None:
+            return replace(output, text=f"{output.text}\nDas vorherige Fenster gibt es nicht mehr.")
+        done = output.text.partition("\n")[0]
+        try:
+            self._raise(window_id, before.app)
+        except Interrupted as e:
+            raise Interrupted(f"{done} Nur das Zurückwechseln fehlt. {e}", e.code, e.cause) from e
+        except ToolError as e:
+            return replace(output, text=f"{output.text}\nDas Zurückwechseln ging nicht: {e}")
+        self._view = None  # the numbers on the picture belong to a window that is covered now
+        name = "das vorherige Fenster" if self._hides(before) else before.app
+        note = f"Danach ist wieder {name} im Vordergrund. Sieh vor einem Klick neu hin."
+        return replace(output, text=f"{output.text}\n{note}")
+
+    def _handle(
+        self, task: Literal["activate", "place", "close"], windows: list[dict[str, Any]]
+    ) -> None:
+        goes_on, self._goes_on = self._goes_on, True
+        self._ignored += self._steering.handle(
+            task, windows, self._stops, quiet=self._pause, goes_on=goes_on
+        )
+        self._turn = self._current_turn
+
     def _play(self, events: list[list[Any]]) -> None:
         self._last_use = time.monotonic() + len(events)  # for as long as it lasts
         try:
@@ -486,7 +934,7 @@ class ControlTools:
 
     def _return(self, wanted: Control) -> None:
         """After the user has clicked in the window of CGD, which is in front since then."""
-        if not self._own_focus and self._focus()[0] == wanted.app:
+        if not self._own_focus and self._focus().app == wanted.app:
             return
         app = identify(wanted.app, 0) if wanted.app != OWN else None
         if app := app or self._chosen:
@@ -495,9 +943,31 @@ class ControlTools:
             with _step("Zurück zum vorherigen Fenster"):
                 self._play([*_pressed("alt+tab"), ["wait", 600]])
 
-    def _same_place(self, wanted: Control, app: App | None) -> None:
-        """What the user has permitted must not end up in another program or in a password field."""
-        name, window, _, is_password = self._focus()
+    def _check_place(
+        self,
+        action: Action,
+        wanted: Control,
+        arguments: Steps,
+        app: App | None,
+        *,
+        is_named: bool,
+    ) -> None:
+        """What the user has permitted must not end up in another window or in a password field."""
+        if isinstance(arguments, Click) and wanted.window_id:
+            x, y, _ = self._spot(arguments)
+            hit = self._hit(self._inventory(), x, y)
+            if (
+                hit is None
+                or hit.id != wanted.window_id
+                or not _same_title(hit.title, wanted.window)
+            ):
+                raise ToolError(CHANGED, "WINDOW_CHANGED")
+            if self._focus().app == "gnome-shell":
+                raise ToolError("Vor den Fenstern ist ein Dialog von GNOME. Geklickt wurde nichts.")
+            if reason := refusal(replace(wanted, window=hit.title), self._grant):
+                raise ToolError(reason)
+            return
+        name, window, plugin, is_password, window_id, _ = self._focus()
         if app and wanted.app and not name:
             raise ToolError(
                 f"{app.name} ist offen, verrät aber nicht, ob es im Vordergrund ist und ob der "
@@ -509,15 +979,26 @@ class ControlTools:
                 f"Inzwischen ist {name or 'ein anderes Fenster'} im Vordergrund. Eingegeben wurde "
                 "nichts. Sieh erst neu hin."
             )
-        if not app and window != wanted.window:
-            raise ToolError("Das Fenster hat gewechselt. Sieh erst neu hin.")
+        if wanted.window_id and window_id != wanted.window_id:
+            # For example a question of the program, or another window with the same name.
+            raise ToolError(
+                f"Im Vordergrund ist ein anderes Fenster von {name}, vielleicht ein Dialog. "
+                "Eingegeben wurde nichts. Sieh erst neu hin.",
+                "WINDOW_CHANGED",
+            )
+        # The title of a terminal changes with every command.
+        was_approved = action.approved and wanted.window and plugin != "terminal"
+        if (not is_named or was_approved) and not _same_title(window, wanted.window):
+            raise ToolError(CHANGED, "WINDOW_CHANGED")
         if reason := refusal(replace(wanted, window=window), self._grant):
             raise ToolError(reason)
 
-    def _events(self, arguments: Steps, app: App | None, can_paste: bool) -> list[list[Any]]:
+    def _events(
+        self, arguments: Steps, app: App | None, window_id: int, can_paste: bool
+    ) -> list[list[Any]]:
         match arguments:
             case Click():
-                x, y, _ = self._place(arguments)
+                x, y, _ = self._spot(arguments)
                 assert self._view
                 width, height = self._view.size
                 button = {"left": LEFT, "right": RIGHT}[arguments.button]
@@ -526,12 +1007,17 @@ class ControlTools:
                 return [["move", x / width, y / height], ["wait", 80], *click, *again]
             case Scroll():
                 step = 1 if arguments.direction == "down" else -1
-                return [["move", 0.5, 0.5], *([["scroll", VERTICAL, step]] * arguments.steps)]
+                found = self._inventory()
+                window = found.get(window_id)
+                centre = found.centre(window) if window else (0.5, 0.5)
+                if centre is None:
+                    raise ToolError(ELSEWHERE)
+                return [["move", *centre], *([["scroll", VERTICAL, step]] * arguments.steps)]
             case PressKeys():
                 keys = _pressed(canonical(arguments.keys))
                 return [event for _ in range(arguments.times) for event in (*keys, ["wait", 40])]
             case TypeText():
-                is_terminal = self._focus()[2] == "terminal"
+                is_terminal = self._focus().plugin == "terminal"
                 then = [["wait", 150], *_pressed(arguments.then_press)]
                 text = arguments.text.replace("\r\n", "\n").replace("\r", "\n")
                 is_simple = _is_typeable(text) and "\n" not in text and len(text) <= TYPED_AT_MOST
@@ -550,10 +1036,13 @@ class ControlTools:
     def _bring_up(self, app: App) -> None:
         """Start a program or bring it to the front, and wait until its window is active.
 
-        Other programs may not switch windows directly, so this uses the search of GNOME.
+        Without the extension, other programs may not switch windows, so this uses the search of
+        GNOME.
         """
+        if self._inventory().is_complete:
+            return self._open_window(app)
         if not self._own_focus:
-            name = self._focus()[0]
+            name = self._focus().app
             if name == app.name:
                 return
             if not name and self._chosen == app and self._steering.is_untouched():
@@ -568,7 +1057,7 @@ class ControlTools:
             self._play([*search, *_pressed("enter"), ["overview", False], ["wait", 300]])
             if self._comes_up(app, SWITCH_SECONDS):
                 return
-            name = self._focus()[0]
+            name = self._focus().app
             if name:
                 state = "gestartet" if is_new else "geöffnet"
                 raise ToolError(
@@ -577,11 +1066,22 @@ class ControlTools:
                 )
         self._chosen = app
 
+    def _open_window(self, app: App) -> None:
+        """GNOME sometimes only announces a new window instead of showing it."""
+        if not (windows := self._inventory().of(app.name)):
+            start(app)
+            if self._comes_up(app, START_SECONDS):
+                return
+            windows = self._inventory().of(app.name)
+        if not windows:
+            raise ToolError(f"{app.name} hat kein Fenster geöffnet. Eingegeben wurde nichts.")
+        self._raise(windows[0].id, app.name)
+
     def _comes_up(self, app: App, seconds: float) -> bool:
         """Wait for the window. Ends early if GNOME cannot tell which one is active."""
         begin = time.monotonic()
         while (waited := time.monotonic() - begin) < seconds and not self._stops():
-            name = self._focus()[0]
+            name = self._focus().app
             if name == app.name:
                 return not self._own_focus
             if not name and waited > seconds / 2:
@@ -601,20 +1101,27 @@ class ControlTools:
 
     def _look(self, done: str) -> ToolOutput:
         """What the screen shows now, unless something confidential is in front."""
-        app, window, plugin, _ = self._focus()
+        app, window, plugin, _, window_id, workspace = self._focus()
         self._view = None
         if reason := self._hidden(app, window, plugin):
             return ToolOutput(f"{done}\n{reason}", Origin.SCREEN)
-        view = read(self._steering.frame(), self._grant)
+        image, found = self._picture()
+        view = read(image, self._grant)
         if self._focus()[:2] != (app, window):
             return ToolOutput(f"{done}\nDas Fenster wechselt gerade. Sieh neu hin.", Origin.SCREEN)
-        self._view = view
-        front = f"{app}, Fenster „{without_secrets(window)}“" if app else "nicht erkennbar"
+        self._view, self._seen = view, found
+        front = f"{app}, Fenster{_quoted(window)[2:]}" if app else "nicht erkennbar"
+        front += f", Arbeitsfläche {workspace}" if workspace else ""
+        if (active := found.get(window_id)) and found.region and found.centre(active) is None:
+            front += f". {ELSEWHERE}"
+        private = sum(map(self._hides, found.shown))
+        covered = f"Geschwärzt: {_hidden_windows(private)}\n" if private else ""
         text = (
-            f"{done}\nIm Vordergrund: {front}\n"
+            f"{done}\nIm Vordergrund: {front}\n{covered}{self._overview(found)}"
             f"Texte auf dem Bildschirm mit Nummer und Position (x, y):\n{view.describe()}"
         )
         is_sensitive = view.is_sensitive or refusal(Control("look", app, window)) is not None
+        is_sensitive |= self._opened_by_grant(found)
         return ToolOutput(text, Origin.SCREEN, images=(view.jpeg(),), is_sensitive=is_sensitive)
 
     def _hidden(self, app: str, window: str, plugin: str) -> str | None:
@@ -637,16 +1144,16 @@ class ControlTools:
 
     # What the settings show
 
-    def checks(self) -> list[tuple[str, bool, str]]:
-        """What mouse and keyboard control needs: name, whether it is there, and what to do."""
+    def checks(self) -> list[Check]:
+        """What mouse and keyboard control needs, and what to do if it is missing."""
         try:
             found = self._steering.status()
         except ToolError as e:
             hint = f"{e} Installieren: sudo dnf install python3-gobject"
-            return [("Verbindung zu GNOME", False, hint)]
+            return [Check("Verbindung zu GNOME", False, hint)]
         has_portal = found.get("portal", 0) >= 1 and found.get("has_devices", False)
         return [
-            (
+            Check(
                 "RemoteDesktop-Portal für Maus und Tastatur",
                 has_portal,
                 "GNOME bietet die Fernsteuerung an. ydotool, udev-Regeln oder Adminrechte sind "
@@ -654,7 +1161,7 @@ class ControlTools:
                 if has_portal
                 else "Installieren: sudo dnf install xdg-desktop-portal-gnome, dann neu anmelden.",
             ),
-            (
+            Check(
                 "Bildschirm lesen",
                 bool(found.get("has_screen") and found.get("has_frames")) and has_ocr(),
                 "Bildschirmaufnahme und Texterkennung sind da."
@@ -662,7 +1169,7 @@ class ControlTools:
                 else "Installieren: sudo dnf install pipewire-gstreamer tesseract "
                 "tesseract-langpack-deu",
             ),
-            (
+            Check(
                 "Freigabe durch dich",
                 bool(found.get("has_permission")),
                 "Erteilt. GNOME zeigt während der Steuerung oben ein Symbol, mit dem du sie "
@@ -672,14 +1179,14 @@ class ControlTools:
                 "schalte „Fernzugriff zulassen“ ein, am besten auch „Zugriff auf die "
                 "Zwischenablage erlauben“.",
             ),
-            (
+            Check(
                 "Eingabewächter",
                 bool(found.get("sees_user")),
                 "Bemerkt, dass du Maus oder Tastatur benutzt, aber nicht, was du tippst."
                 if found.get("sees_user")
                 else "GNOME meldet keine Aktivität. Ohne den Wächter steuert CGD nichts.",
             ),
-            (
+            Check(
                 WINDOWS,
                 bool(found.get("sees_windows")),
                 "Die Schnittstelle für Bedienungshilfen ist an."
@@ -688,8 +1195,24 @@ class ControlTools:
                 "vorn ist. CGD erkennt dann keine Passwortfelder und schließt manche Programme "
                 "nicht. "
                 "Nach dem Einschalten musst du die Programme neu starten.",
+                "" if found.get("sees_windows") else "windows",
             ),
+            self._check_windows(bool(found.get("lists_windows"))),
         ]
+
+    def _check_windows(self, is_met: bool) -> Check:
+        if is_met:
+            hint = "CGD kennt alle offenen Fenster, auch auf anderen Arbeitsflächen."
+            return Check(SEVERAL, True, hint)
+        if window_extension.is_installed():
+            hint = "Eingerichtet. Melde dich einmal ab und wieder an, dann lädt GNOME es."
+            return Check(SEVERAL, False, hint)
+        hint = (
+            "Aus: CGD kann nur zu Programmen wechseln, nicht zu einzelnen Fenstern. Einschalten "
+            "fügt GNOME eine kleine Erweiterung hinzu. Danach musst du dich einmal ab- und wieder "
+            "anmelden. Auch andere Programme von dir können dann Fenstertitel lesen."
+        )
+        return Check(SEVERAL, False, hint, "extension")
 
 
 def show_windows() -> None:
@@ -702,6 +1225,25 @@ def show_windows() -> None:
         raise ToolError("Die Einstellung von GNOME ließ sich nicht ändern.") from e
     if done.returncode:
         raise ToolError("Die Einstellung von GNOME ließ sich nicht ändern.")
+
+
+def _quoted(title: str) -> str:
+    """The title of a window, which a web page can choose, so that it cannot pretend anything."""
+    title = without_secrets(title)
+    title = "".join(c if c.isprintable() and c not in '„“”"' else " " for c in title)
+    title = " ".join(title.split())
+    if len(title) > TITLE:
+        title = f"{title[: TITLE - 1].rstrip()}…"
+    return f" – „{title}“" if title else ""
+
+
+def _hidden_windows(number: int) -> str:
+    return f"{number} Fenster (vertraulich oder das Plugin dafür ist aus)"
+
+
+def _same_title(now: str, before: str) -> bool:
+    """Apart from counters of new messages and the sign for unsaved changes."""
+    return MARKS.sub("", now) == MARKS.sub("", before)
 
 
 def canonical(keys: str) -> str:

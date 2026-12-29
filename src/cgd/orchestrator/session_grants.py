@@ -31,7 +31,7 @@ SAYS_LITTLE = frozenset(
 CONTROLS = frozenset(
     {
         "look_at_screen", "click", "scroll", "press_keys", "type_text", "enter_password",
-        "switch_to_app", "close_app",
+        "switch_to_app", "close_app", "list_windows", "focus_window", "arrange_windows",
     }
 )  # fmt: skip
 # Then the result is only a remark of the program.

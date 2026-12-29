@@ -31,6 +31,8 @@ TEXT_TYPES = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"]
 KEYBOARD, POINTER = 1, 2
 SUPER = 0xFFEB
 OVERVIEW = ("org.gnome.Shell", "/org/gnome/Shell", "org.gnome.Shell", "OverviewActive")
+# The extension of CGD, which runs in the shell itself. Without it, GNOME lists no windows.
+WINDOWS = ("org.gnome.Shell", "/io/github/cgd16/Windows", "io.github.cgd16.Windows")
 MONITOR = 1
 HIDDEN_CURSOR = 1
 UNTIL_REVOKED = 2
@@ -51,9 +53,13 @@ HOLD = 1.0
 # After CGD has switched windows itself, more is needed to count as the user, for this long.
 SETTLING = 1.5
 SETTLING_REPORTS, SETTLING_SPAN = 3, 0.15
+ACTIVE = ("id", "parent", "app_id", "app", "pid", "title", "workspace")
 SAMPLING = 0.015  # how often a thread asks GNOME for the last activity
 SAME_CAUSE = 0.1  # between a change of the session and the activity it causes
 OVERVIEW_SECONDS = 4
+ACTIVATE_SECONDS = 2
+MOVED = 0.35  # until a window has reached its place, also with animations
+TOLERANCE = 40  # pixels that a window may be off, such as a terminal that keeps whole lines
 PASTE_SECONDS = 3
 # After so many own events, it listens for the user that long. Own events hide those of the user
 # that happen at the same moment, so there must be enough time without any.
@@ -192,6 +198,7 @@ class Desktop:
         self.session = ""
         self.stream = 0
         self.size = (0, 0)
+        self.place_of_stream: list[int] | None = None  # not every version tells it
         self.token = ""
         self.activity = Activity()
         self.last_user = 0.0  # when the user was last noticed
@@ -330,6 +337,8 @@ class Desktop:
             raise
         self.stream, properties = results["streams"][0]
         self.size = tuple(properties.get("size", (0, 0)))
+        position = properties.get("position")
+        self.place_of_stream = list(position) if position else None
         self.token = results.get("restore_token", "")
         self.has_clipboard = bool(results.get("clipboard_enabled", False))
         self.position = None
@@ -467,13 +476,7 @@ class Desktop:
         If this goes on with something begun before, the user must not have done anything since.
         Otherwise, for example after a click on "Erlauben", it waits until they have finished.
         """
-        self._check_session()
-        self.ignored, self._quiet, self._is_searching = [], quiet, False
-        if goes_on:
-            self.check_user("between_inputs", quiet)
-        else:
-            self.wait_for_user(quiet, patience)
-        self.activity.judged = time.monotonic()
+        self._begin(quiet, patience, goes_on)
         held: list[list[Any]] = []
         count = 0
         try:
@@ -507,6 +510,124 @@ class Desktop:
                 if self.session:
                     self._send(event)
         return {"ignored": self.ignored}
+
+    def _begin(self, quiet: float, patience: float, goes_on: bool) -> None:
+        self._check_session()
+        self.ignored, self._quiet, self._is_searching = [], quiet, False
+        if goes_on:
+            self.check_user("between_inputs", quiet)
+        else:
+            self.wait_for_user(quiet, patience)
+        self.activity.judged = time.monotonic()
+
+    # Windows
+
+    def _windows(self) -> dict[str, Any] | None:
+        """All windows, or None without the extension."""
+        try:
+            return json.loads(self.call(*WINDOWS, "List")[0])
+        except self.glib.Error:
+            return None
+
+    def windows(self) -> dict[str, Any]:
+        """What is known about the open windows. Without the extension, not all are found."""
+        if found := self._windows():
+            position = self.place_of_stream
+            stream = {"position": position, "size": self.size} if self.session else None
+            return {"multi_window_supported": True, "stream": stream, **found}
+        return {"multi_window_supported": False, "windows": self._told_windows()}
+
+    def handle(
+        self, task: str, windows: list[dict[str, Any]], quiet: float, patience: float, goes_on: bool
+    ) -> dict[str, Any]:
+        """Activate, place or close windows one after the other, until the user does something."""
+        self._begin(quiet, patience, goes_on)
+        for window in windows:
+            self.listen(0.02)
+            self._change(task, window)
+        if task == "activate":
+            self._wait_until_active(windows[-1]["id"])
+        self.listen(MOVED)
+        if task == "place" and (missed := self._missed(windows)):
+            for window in missed:  # programs may answer late, for example after being maximized
+                self.listen(0.02)
+                self._change(task, window)
+            self.listen(MOVED)
+        return {"ignored": self.ignored}
+
+    def _change(self, task: str, window: dict[str, Any]) -> None:
+        variant, number = self.glib.Variant, window["id"]
+        try:
+            match task:
+                case "activate":
+                    self.call(*WINDOWS, "Activate", variant("(t)", (number,)))
+                case "place":
+                    values = (number, window["state"], tuple(window["box"]))
+                    self.call(*WINDOWS, "Place", variant("(ts(iiii))", values))
+                case "close":
+                    self.call(*WINDOWS, "Close", variant("(t)", (number,)))
+                case _:
+                    raise ValueError(task)
+        except self.glib.Error as e:
+            message = "Dieses Fenster gibt es nicht mehr."
+            raise Problem(message, "WINDOW_GONE") from e
+
+    def _wait_until_active(self, number: int) -> None:
+        end = time.monotonic() + ACTIVATE_SECONDS
+        while True:
+            found = self._windows() or {"windows": []}
+            # A dialog of the window gets the focus instead of it.
+            if any(w["is_active"] and number in (w["id"], w["parent"]) for w in found["windows"]):
+                return
+            if time.monotonic() > end:
+                message = "GNOME hat das Fenster nicht in den Vordergrund geholt."
+                raise Problem(message, "FOCUS_FAILED")
+            self.listen(0.05)
+
+    def _missed(self, windows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Windows that are not where they should be."""
+        places = {w["id"]: w["box"] for w in (self._windows() or {"windows": []})["windows"]}
+        return [
+            w
+            for w in windows
+            if w["state"] == "normal"
+            and w["id"] in places
+            and any(abs(a - b) > TOLERANCE for a, b in zip(places[w["id"]], w["box"], strict=True))
+        ]
+
+    def _has_accessibility(self) -> bool:
+        """Without this service, the library would end the whole program."""
+        bus = ("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Status", "IsEnabled")
+        return self.read(*bus) is not None
+
+    def _told_windows(self) -> list[dict[str, Any]]:
+        """What programs tell through the accessibility interface: neither all nor where."""
+        gi: Any = import_module("gi")
+        found: list[dict[str, Any]] = []
+        if not self._has_accessibility():
+            return found
+        try:
+            gi.require_version("Atspi", "2.0")
+            atspi: Any = import_module("gi.repository.Atspi")
+            for app in _children(atspi.get_desktop(0)):
+                name = app.get_name() or ""
+                if name == "gnome-shell":
+                    continue
+                for window in _children(app):
+                    states = window.get_state_set()
+                    found.append(
+                        {
+                            "app": name,
+                            "pid": app.get_process_id(),
+                            "title": window.get_name() or "",
+                            "is_active": states.contains(atspi.StateType.ACTIVE),
+                        }
+                    )
+        except (self.glib.Error, ImportError, ValueError):
+            pass
+        return found
+
+    # Switching without the extension
 
     def _overview(self, opens: bool) -> None:
         """Open the overview, or wait until it has closed because a program was chosen in it.
@@ -647,18 +768,41 @@ class Desktop:
         return {"png": base64.b64encode(data).decode()}
 
     def focus(self) -> dict[str, Any]:
-        """The active window and whether the cursor is in a password field, as far as programs tell.
+        """The active window and whether the cursor is in a password field.
+
+        The extension knows the window for certain. Only the program itself knows the field.
+        """
+        if (found := self._windows()) is None:
+            return self._told_focus(0)
+        if found["mode"] == "dialog":  # of the system, perhaps for a password
+            told = self._told_focus(0)
+            return {**told, "app": "gnome-shell", "pid": 0, "title": ""}
+        active = next((w for w in found["windows"] if w["is_active"]), None)
+        if active is None or found["mode"] == "overview":
+            # Not unknown, but none: the desktop or the overview of GNOME.
+            return {**self._told_focus(-1), "app": "Schreibtisch", "is_desktop": True}
+        told = self._told_focus(active["pid"])
+        return {**told, **{key: active[key] for key in ACTIVE}}
+
+    def _told_focus(self, pid: int) -> dict[str, Any]:
+        """What programs tell about the active window, or only the one with this process.
 
         Many only do so if the accessibility interface of GNOME is on.
         """
         nothing = {"app": "", "pid": 0, "title": "", "is_password": False, "has_focus": False}
         gi: Any = import_module("gi")
+        if not self._has_accessibility():
+            return nothing
         try:
             gi.require_version("Atspi", "2.0")
             atspi: Any = import_module("gi.repository.Atspi")
             desktop = atspi.get_desktop(0)
             deadline = time.monotonic() + FOCUS_SECONDS
-            for app in _children(desktop):
+            apps = list(_children(desktop))
+            if pid:
+                # In Flatpak, a program knows itself by another number.
+                apps = [a for a in apps if a.get_process_id() == pid] or (apps if pid > 0 else [])
+            for app in apps:
                 for window in _children(app):
                     if not window.get_state_set().contains(atspi.StateType.ACTIVE):
                         continue
@@ -692,6 +836,7 @@ class Desktop:
             "sees_windows": bool(
                 self.read("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Status", "IsEnabled")
             ),
+            "lists_windows": self._windows() is not None,
             "is_active": bool(self.session),
         }
 
@@ -739,6 +884,13 @@ def _answer(desktop: Desktop, request: dict[str, Any]) -> dict[str, Any]:
             return desktop.play(
                 request["events"], request["quiet"], request["patience"], request["goes_on"]
             )
+        case "windows":
+            return desktop.windows()
+        case "handle":
+            return desktop.handle(
+                request["task"], request["windows"], request["quiet"], request["patience"],
+                request["goes_on"],
+            )  # fmt: skip
         case "untouched":
             return desktop.is_untouched()
         case "frame":

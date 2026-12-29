@@ -680,19 +680,32 @@ sudo dnf install python3-gobject pipewire-gstreamer tesseract tesseract-langpack
 
 So that browsers and other programs tell which window is in front, click *Einschalten* next to *Fenster und Passwortfelder erkennen* in *Einstellungen → Plugins*, and restart these programs. Without this, CGD often cannot tell which program is in front. It then does not recognise password fields and does not close programs with Alt+F4. A program that you or the assistant named is brought to the front and operated anyway. If no program was named, CGD asks once before it looks at the screen.
 
+**Several windows at once.** The assistant can list all open windows, tell them apart, and work in one of them, also if it is covered, minimized or on another workspace. For example "Kopier den Text aus dem Editor in das Formular im Browser" or "Leg Editor und Terminal nebeneinander". For this, click *Einschalten* next to *Mehrere Fenster erkennen* in *Einstellungen → Plugins*, then log out and in again once.
+
+| | With *Mehrere Fenster erkennen* | Without |
+|---|---|---|
+| Knows | every window with title, workspace, position and whether it is covered or minimized | the windows that programs tell, and which programs run |
+| Switches to | one certain window, directly | a program, through the search of GNOME |
+| Arranges windows, closes one in the background | yes | no |
+| Confidential windows beside the active one | blacked out | visible, apart from recognised credentials |
+
+- Listing, arranging and closing need no focus. Clicking and typing do: the window comes to the front first, and the assistant can switch back afterwards.
+- Questions and the list of actions name the program, the title and the workspace, such as *Firefox – „Wetter“ (Arbeitsfläche 2)*. For confidential windows, the title is left out.
+- GNOME shows its windows only to extensions. The switch therefore copies a small one to `~/.local/share/gnome-shell/extensions/cgd-windows@cgd16.github.io`. It never reads what is inside a window. While it is on, other programs that run under your account can also read titles through it, and switch or close windows. To remove it, use the *Extensions* app of GNOME or `gnome-extensions uninstall cgd-windows@cgd16.github.io`.
+
 **You always have priority.** As soon as you move the mouse, click, scroll or press any key, the assistant lets go, marks the step as *durch dich unterbrochen* and asks before it goes on. Escape, moving the mouse into a corner, *Abbrechen* and the sign in the top bar therefore all work as an emergency stop. It begins only when mouse and keyboard have been untouched for 3 seconds; `control_pause_s` in the configuration file changes this (2 to 30).
 
 GNOME sometimes reports activity although nobody has touched anything. After a single such report, the assistant holds still for a second and then goes on; if more follow, it was you. A single notch of the mouse wheel may therefore only make it pause. Just after it has switched windows itself, a very short movement may also not be enough. After two interruptions or two failures of the same step, it stops trying and says why, until you ask again.
 
 | | |
 |---|---|
-| At once | looking, scrolling, switching windows, clicks, shortcuts, typing |
+| At once | looking, scrolling, listing, switching and arranging windows, clicks, shortcuts, typing |
 | Asks | only what is listed under [When CGD asks](#when-cgd-asks) |
 | Never | its own window, password managers, keyrings, banking and ID windows, dialogs of the system, shortcuts that start commands or end the session |
 
 - **Closing** works like the close button: the program is asked to end, and can still ask whether to save. It is never killed.
 - **Passwords, keys, bank and card details** are neither typed nor read out by the assistant, unless you [open them for the session](#opening-sensitive-data-for-one-session). On the screen, it blacks out what it recognises as such before the model sees the picture. If a login needs a password, you type it into the approval card. It goes straight into the password field, for this one time, and neither the model nor any file gets to see it.
-- **What it did** is listed in the settings, without typed text. Interruptions and ignored activity show the measured cause, for example `phase`, `reports` and `since_own_event_ms`. GNOME tells neither the device nor how far the mouse moved. The list is kept in `~/.local/share/cgd/actions.jsonl`. Pictures and texts of the screen are not saved.
+- **What it did** is listed in the settings, with the window but without typed text. Interruptions and ignored activity show the measured cause, for example `phase`, `reports` and `since_own_event_ms`. GNOME tells neither the device nor how far the mouse moved. The list is kept in `~/.local/share/cgd/actions.jsonl`. Pictures and texts of the screen are not saved, apart from the titles of the windows that were operated.
 - The recognition of credentials, risky buttons and confidential windows works by their texts and has gaps. Do not leave anything on the shared screen that must not be seen.
 
 ### Opening sensitive data for one session
@@ -801,6 +814,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Searching past conversations and documents | Open, Phase 4 |
 | Plugins with switches and rights | Works |
 | Operating programs with mouse and keyboard, closing them | New, automated tests use a stand-in for GNOME |
+| Knowing and operating several windows | New, not yet tested in a real GNOME session |
 | Opening sensitive data for one session | New |
 | Loading the model onto the GPU on start | New |
 | Planned workflows, proactive assistance, camera, video, smart home | Planned, Phases 5 to 8 |

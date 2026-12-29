@@ -9,7 +9,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from cgd.domain.errors import Interrupted, ToolError
 
@@ -20,6 +20,7 @@ ENVIRONMENT = (
     "DISPLAY", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP",
 )  # fmt: skip
 ANSWER_SECONDS = 15
+PATIENCE = 30  # seconds to wait until the user has let go
 STARTED_BY_USER = 130  # seconds, includes the dialog of GNOME
 STOPPED = {
     "user": "Durch Nutzer unterbrochen: Der Nutzer hat Maus oder Tastatur selbst benutzt. "
@@ -51,6 +52,22 @@ class Steering(Protocol):
         goes_on: bool,
     ) -> list[str]:
         """Returns activity that was noticed, but not taken for the user."""
+        ...
+
+    def windows(self) -> dict[str, Any]:
+        """All open windows if `multi_window_supported`, otherwise those that programs tell."""
+        ...
+
+    def handle(
+        self,
+        task: Literal["activate", "place", "close"],
+        windows: list[dict[str, Any]],
+        cancelled: Callable[[], bool],
+        *,
+        quiet: float,
+        goes_on: bool,
+    ) -> list[str]:
+        """Like `play`, but for windows by their id. Only if `multi_window_supported`."""
         ...
 
     def is_untouched(self) -> bool:
@@ -119,9 +136,28 @@ class Gnome:
         goes_on: bool,
     ) -> list[str]:
         request = {
-            "op": "play", "events": events, "quiet": quiet, "goes_on": goes_on, "patience": 30,
+            "op": "play", "events": events, "quiet": quiet, "goes_on": goes_on,
+            "patience": PATIENCE,
         }  # fmt: skip
         return self._ask(request, cancelled, 60 + len(events) * 0.2)["ignored"]
+
+    def windows(self) -> dict[str, Any]:
+        return self._ask({"op": "windows"})
+
+    def handle(
+        self,
+        task: Literal["activate", "place", "close"],
+        windows: list[dict[str, Any]],
+        cancelled: Callable[[], bool],
+        *,
+        quiet: float,
+        goes_on: bool,
+    ) -> list[str]:
+        request = {
+            "op": "handle", "task": task, "windows": windows, "quiet": quiet, "goes_on": goes_on,
+            "patience": PATIENCE,
+        }  # fmt: skip
+        return self._ask(request, cancelled, 60)["ignored"]
 
     def is_untouched(self) -> bool:
         return self._ask({"op": "untouched"})["is_untouched"]

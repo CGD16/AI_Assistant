@@ -59,6 +59,7 @@ from cgd.domain.ports import (
 )
 from cgd.orchestrator.context import (
     IMAGE_TOKENS,
+    LIST_WINDOWS,
     brief,
     build_context,
     cost,
@@ -69,6 +70,7 @@ from cgd.orchestrator.context import (
 )
 from cgd.orchestrator.session_grants import (
     ANSWER_NOT_SAVED,
+    CONTROLS,
     OpenGrant,
     SessionGrants,
     for_database,
@@ -438,7 +440,10 @@ class Orchestrator:
         if decision == "session" and not _for_session(step):
             raise RequestError("Das lässt sich nicht für die ganze Sitzung erlauben.")
         waiting.set_result(_Answer(decision, secret=secret if step.needs_secret else ""))
-        title = self._policy.without_secrets(safe_title(step.call.name, step.title))
+        # On the desktop, the list has to say which window was meant.
+        names_window = step.call.name in CONTROLS and not step.is_sensitive
+        title = step.title if names_window else safe_title(step.call.name, step.title)
+        title = self._policy.without_secrets(title)
         self._journal.add(f"Freigabe: {title}", "CGD", DECIDED[decision], source)
 
     def undo(self, client: Send, step_id: int) -> None:
@@ -967,7 +972,9 @@ def _was_interrupted(steps: Sequence[Step]) -> bool:
     for step in reversed(steps):
         if step.state is StepState.INTERRUPTED:
             return True
-        if step.state is StepState.OK and step.origin is Origin.SCREEN:
+        # A list of the windows touches nothing, so it says nothing about going on.
+        is_control = step.origin is Origin.SCREEN and step.call.name != LIST_WINDOWS
+        if step.state is StepState.OK and is_control:
             return False
     return False
 

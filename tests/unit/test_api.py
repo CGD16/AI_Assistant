@@ -27,7 +27,7 @@ from cgd.speech.listening import Heard, NameListener
 from cgd.speech.recognition import SpeechRecognizer
 from cgd.speech.synthesis import SpeechSynthesizer
 from cgd.storage.store import SqliteStore
-from cgd.tools import attachments
+from cgd.tools import attachments, window_extension
 from cgd.tools.action_log import ActionLog
 from cgd.tools.attachments import Attachments
 from cgd.tools.control import ControlTools
@@ -390,12 +390,16 @@ def test_only_the_user_lets_programs_tell_their_windows(
 ):
     changed: list[bool] = []
     monkeypatch.setattr(server, "show_windows", lambda: changed.append(True))
+    monkeypatch.setattr(window_extension, "install", lambda: changed.append(True))
+    assert client.post("/api/control/extension").status_code == 401
     assert client.post("/api/control/windows").status_code == 401
     evil = {**BEARER, "Origin": "https://evil.example"}
     assert client.post("/api/control/windows", headers=evil).status_code == 401
     assert not changed
     checks = client.post("/api/control/windows", headers=BEARER).json()
     assert changed == [True] and checks
+    assert client.post("/api/control/extension", headers=BEARER).json()
+    assert changed == [True, True]
 
 
 def test_critical_actions_by_voice_are_only_turned_on_by_the_user(client: TestClient):

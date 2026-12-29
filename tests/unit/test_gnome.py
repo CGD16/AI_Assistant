@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from cgd.domain.errors import Interrupted, ToolError
+from cgd.tools import window_extension
 from cgd.tools.gnome import PYTHON, Gnome
 
 FAKE = Path(__file__).with_name("fake_portal.py")
@@ -60,7 +61,7 @@ class Desk:
 
 
 @pytest.fixture
-def desk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Desk]:
+def bus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     config = tmp_path / "bus.conf"
     config.write_text(CONFIG)
     bus = subprocess.Popen(
@@ -70,6 +71,15 @@ def desk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Desk]:
     )
     assert bus.stdout
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", bus.stdout.readline().strip())
+    try:
+        yield
+    finally:
+        bus.terminate()
+        bus.wait(5)
+
+
+@pytest.fixture
+def desk(tmp_path: Path, bus: None) -> Iterator[Desk]:
     fake = subprocess.Popen([PYTHON, str(FAKE), str(tmp_path)])
     desk = Desk(tmp_path)
     try:
@@ -79,9 +89,8 @@ def desk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Desk]:
         yield desk
     finally:
         desk.gnome.close()
-        for process in (fake, bus):
-            process.terminate()
-            process.wait(5)
+        fake.terminate()
+        fake.wait(5)
 
 
 KEYS = [["key", ord(c), state] for c in "abcdefghijklmnopqrstuvwxyz" * 2 for state in (1, 0)]
@@ -313,3 +322,127 @@ def test_a_refusal_in_gnome_has_its_own_code(desk: Desk):
     with pytest.raises(ToolError) as refused:
         desk.start()
     assert refused.value.code == "PORTAL_DENIED"
+
+
+# Several windows
+
+
+def opened(desk: Desk, *titles: str) -> None:
+    windows = [
+        {
+            "id": n, "parent": 0, "app_id": "firefox", "app": "Firefox", "pid": 1, "title": title,
+            "workspace": n, "monitor": 1, "box": [0, 0, 500, 500], "is_active": n == 1,
+        }
+        for n, title in enumerate(titles, 1)
+    ]  # fmt: skip
+    (desk.folder / "windows").write_text(json.dumps(windows))
+
+
+def handle(desk: Desk, task: Any, *windows: dict[str, Any]) -> list[str]:
+    return desk.gnome.handle(task, list(windows), lambda: desk.is_cancelled, quiet=0, goes_on=True)
+
+
+def test_without_the_extension_it_says_so(desk: Desk):
+    assert not desk.gnome.status()["lists_windows"]
+    assert desk.gnome.windows()["multi_window_supported"] is False
+
+
+def test_windows_are_listed_and_the_active_one_is_known(desk: Desk):
+    opened(desk, "Mail", "Seite")
+    assert desk.gnome.status()["lists_windows"]
+    assert desk.gnome.windows()["stream"] is None  # nothing is shared yet
+    desk.start()
+    found = desk.gnome.windows()
+    assert found["multi_window_supported"] and found["stream"]["size"] == [2000, 1000]
+    assert [w["title"] for w in found["windows"]] == ["Mail", "Seite"]
+    handle(desk, "activate", {"id": 2})
+    front = desk.gnome.focus()
+    assert (front["id"], front["title"], front["workspace"]) == (2, "Seite", 2)
+    assert not desk.calls(), "neither a key nor the overview was needed"
+
+
+def test_placing_is_tried_a_second_time(desk: Desk):
+    opened(desk, "Mail")
+    desk.start()
+    handle(desk, "place", {"id": 1, "state": "normal", "box": [1000, 0, 1000, 1000]})
+    assert desk.gnome.windows()["windows"][0]["box"] == [1000, 0, 1000, 1000]
+    assert len(desk.calls("Place")) == 2
+
+
+def test_a_window_that_is_gone(desk: Desk):
+    opened(desk, "Mail")
+    desk.start()
+    handle(desk, "close", {"id": 1})
+    assert desk.gnome.windows()["windows"] == []
+    with pytest.raises(ToolError, match="nicht mehr") as failed:
+        handle(desk, "activate", {"id": 1})
+    assert failed.value.code == "WINDOW_GONE"
+
+
+def test_the_user_stops_a_sequence_of_windows(desk: Desk):
+    opened(desk, *map(str, range(60)))
+    desk.start()
+    tasks = [{"id": n, "state": "maximized", "box": [0, 0, 1, 1]} for n in range(1, 61)]
+
+    def user() -> None:
+        while len(desk.calls("Place")) < 3:
+            time.sleep(0.005)
+        for _ in range(30):
+            desk.user()
+            time.sleep(0.01)
+
+    thread = threading.Thread(target=user)
+    thread.start()
+    with pytest.raises(Interrupted, match="Durch Nutzer"):
+        handle(desk, "place", *tasks)
+    thread.join()
+    assert len(desk.calls("Place")) < 60
+
+
+# The extension itself
+
+
+@pytest.mark.skipif(not shutil.which("gjs"), reason="needs gjs")
+def test_the_extension_lists_and_moves_windows(bus: None, tmp_path: Path):
+    code = Path(window_extension.SOURCE, "windows.js")
+    shell = subprocess.Popen(
+        ["gjs", "-m", str(FAKE.with_name("fake_shell.js")), str(code)],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    gnome = Gnome(tmp_path / "token")
+
+    def call(method: str, *arguments: str) -> int:
+        command = ["gdbus", "call", "--session", "--dest", "org.gnome.Shell"]
+        command += ["--object-path", "/io/github/cgd16/Windows"]
+        command += ["--method", f"io.github.cgd16.Windows.{method}", *arguments]
+        return subprocess.run(command, capture_output=True, timeout=10).returncode
+
+    def windows() -> dict[int, dict[str, Any]]:
+        return {w["id"]: w for w in gnome.windows()["windows"]}
+
+    try:
+        assert shell.stdout and shell.stdout.readline().strip() == "ready"
+        found = gnome.windows()
+        assert found["multi_window_supported"] and found["workspaces"] == 2
+        assert found["monitors"] == [{"box": [0, 0, 2000, 1000], "work_area": [0, 32, 2000, 968]}]
+        assert [w["id"] for w in found["windows"]] == [1, 5, 2], "the active one, then the latest"
+        first, dialog, other = found["windows"]
+        assert (first["app_id"], first["app"], first["box"]) == (
+            "firefox",
+            "Firefox",
+            [1, 40, 800, 600],
+        )
+        assert dialog["parent"] == 1 and dialog["app"] == "klasse"
+        assert other["workspace"] == 2 and not other["is_shown"]
+        assert call("Activate", "2") == 0 and windows()[2]["is_active"]
+        assert call("Place", "2", "normal", "(0, 32, 1000, 968)") == 0
+        assert windows()[2]["box"] == [0, 32, 1000, 968] and windows()[2]["is_shown"]
+        assert call("Place", "2", "minimized", "(0, 0, 0, 0)") == 0
+        assert windows()[2]["is_minimized"]
+        assert call("Close", "2") == 0 and 2 not in windows()
+        assert call("Close", "2") != 0
+    finally:
+        gnome.close()
+        shell.terminate()
+        shell.wait(5)

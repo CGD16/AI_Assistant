@@ -102,7 +102,9 @@ class Risk(IntEnum):
 class Control:
     """Looks at the screen, or uses mouse and keyboard, or closes a program."""
 
-    kind: Literal["look", "click", "scroll", "keys", "text", "secret", "switch", "close"]
+    kind: Literal[
+        "look", "click", "scroll", "keys", "text", "secret", "switch", "close", "list", "arrange"
+    ]
     app: str = ""  # the program that is affected, as the user knows it; empty: unknown
     window: str = ""  # its title
     text: str = ""  # what is pressed, typed or clicked
@@ -111,6 +113,9 @@ class Control:
     assumed: str = ""  # brought to the front by CGD, but does not tell whether it is there
     stays_local: bool = False  # the program calculates or edits, but cannot send anything
     needs_input: bool = True  # mouse, keyboard or screen, not only a message to the program
+    window_id: int = 0  # the one that is meant, if GNOME tells all windows
+    place: str = ""  # program, title and workspace for the user, without anything confidential
+    windows: tuple[tuple[str, str], ...] = ()  # program and title of several that are arranged
 
 
 @dataclass(frozen=True, slots=True)

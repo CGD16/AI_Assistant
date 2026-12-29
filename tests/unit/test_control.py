@@ -320,7 +320,8 @@ def test_the_user_interrupts_and_it_is_recorded(bench: Bench):
     with pytest.raises(Interrupted, match="Durch Nutzer unterbrochen"):
         bench.run("type_text", text="Ein privater Satz")
     entry = bench.log.latest(1)[0]
-    assert entry["outcome"] == "durch Nutzer unterbrochen" and entry["app"] == "Firefox"
+    assert entry["outcome"] == "durch Nutzer unterbrochen"
+    assert entry["app"] == "Firefox – „Seite“"
     assert entry["cause"] == "OVERRIDE_DETECTED source=test"
     assert "privater" not in json.dumps(entry)
 

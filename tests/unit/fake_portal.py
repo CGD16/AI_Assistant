@@ -3,6 +3,7 @@
 Runs with the Python of the system. In its folder, touching the file "user" is an input of the
 user, "closed" ends the session, and "refuse" makes the dialog say no. With "slow", GNOME notices
 own events late, as while it opens the overview, and with "clipboard", the user permits that too.
+The file "windows" stands for the extension: a JSON list of what is open.
 Touching "inhibit" lets a program stop keeping the screen on, which GNOME counts as activity.
 """
 
@@ -58,6 +59,12 @@ PORTAL_XML = f"""<node>
 </interface></node>"""
 SHELL_XML = """<node><interface name="org.gnome.Shell">
 <property name="OverviewActive" type="b" access="read"/></interface></node>"""
+WINDOWS_XML = """<node><interface name="io.github.cgd16.Windows">
+<method name="List"><arg type="s" direction="out"/></method>
+<method name="Activate"><arg type="t" direction="in"/></method>
+<method name="Place"><arg type="t" direction="in"/><arg type="s" direction="in"/>
+<arg type="(iiii)" direction="in"/></method>
+<method name="Close"><arg type="t" direction="in"/></method></interface></node>"""
 SESSION_XML = """<node><interface name="org.freedesktop.portal.Session">
 <method name="Close"/></interface></node>"""
 IDLE_XML = """<node><interface name="org.gnome.Mutter.IdleMonitor">
@@ -99,6 +106,35 @@ def receive(pipe: int) -> None:
     with os.fdopen(pipe, "rb") as file:
         text = file.read()
     (FOLDER / "pasted").write_bytes(text)
+
+
+def on_windows(*event: Any) -> None:
+    method, arguments, answer = event[4:7]
+    file = FOLDER / "windows"
+    if not file.exists():
+        return answer.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", "")
+    windows = json.loads(file.read_text())
+    if method == "List":
+        found = {
+            "mode": "normal", "workspace": 1, "workspaces": 2, "windows": windows,
+            "monitors": [{"box": [0, 0, 2000, 1000], "work_area": [0, 0, 2000, 1000]}],
+        }  # fmt: skip
+        return answer.return_value(GLib.Variant("(s)", (json.dumps(found),)))
+    number, *values = arguments.unpack()
+    with (FOLDER / "calls").open("a") as calls:
+        calls.write(json.dumps([method, number, *values]) + "\n")
+    if number not in [w["id"] for w in windows]:
+        return answer.return_dbus_error("org.gnome.gjs.JSError.Error", "")
+    for window in windows:
+        if method == "Activate":
+            window["is_active"] = window["id"] == number
+        elif method == "Place" and window["id"] == number:
+            # A program that has just been maximized ignores the first attempt.
+            window["box"], window["next"] = window.get("next", window["box"]), values[1]
+    if method == "Close":
+        windows = [w for w in windows if w["id"] != number]
+    file.write_text(json.dumps(windows))
+    return answer.return_value(None)
 
 
 def called(*event: Any) -> None:
@@ -184,6 +220,8 @@ for interface in Gio.DBusNodeInfo.new_for_xml(IDLE_XML).interfaces:
     bus.register_object(IDLE, interface, called, None, None)
 for interface in Gio.DBusNodeInfo.new_for_xml(SHELL_XML).interfaces:
     bus.register_object("/org/gnome/Shell", interface, called, read, None)
+for interface in Gio.DBusNodeInfo.new_for_xml(WINDOWS_XML).interfaces:
+    bus.register_object("/io/github/cgd16/Windows", interface, on_windows, None, None)
 Gio.bus_own_name_on_connection(bus, "org.gnome.Shell", 0, None, None)
 Gio.bus_own_name_on_connection(bus, "org.gnome.SessionManager", 0, None, None)
 Gio.bus_own_name_on_connection(bus, "org.freedesktop.portal.Desktop", 0, None, None)
