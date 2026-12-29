@@ -299,3 +299,55 @@ def test_the_voice_only_pauses_for_a_while_and_only_in_a_conversation():
     listener.is_direct = False
     listener.hear(SPEECH + SPEECH)
     assert not listener.is_long
+
+
+def asking(*texts: str) -> NameListener:
+    """The conversation mode while an approval request is shown."""
+    listener, _ = conversation(*texts)
+    listener.is_asking = True
+    return listener
+
+
+@pytest.mark.parametrize("is_busy", [False, True])
+@pytest.mark.parametrize("text", ["Ja.", "Erlauben.", "Nein.", "Abbrechen.", "Ja, mach das."])
+def test_an_approval_request_is_answered_even_while_the_assistant_speaks(text: str, is_busy: bool):
+    listener = asking(*[text] * 3)
+    listener.is_busy = is_busy
+    listener.says("Dafür brauche ich deine Freigabe: Klick auf „Weiter“. Soll ich das tun?")
+    assert hear(listener, SPEECH, SILENCE, SILENCE)[-1] == question(text)
+
+
+def test_the_assistant_does_not_permit_anything_itself():
+    listener = asking(*["Erlauben."] * 2)
+    listener.is_busy = True
+    listener.says("Erlauben.")
+    assert hear(listener, SPEECH, SILENCE, SILENCE) == []
+
+
+def test_whoever_changes_their_mind_is_heard():
+    listener = asking("Ja.", "Nein, nicht.")
+    assert hear(listener, SPEECH, SILENCE, SPEECH, SILENCE, SILENCE)[-1] == question(
+        "Ja. Nein, nicht."
+    )
+
+
+def test_stop_still_ends_everything():
+    stop = Heard(called=True, command="Stopp!", is_stop=True)
+    assert hear(asking("Stopp!"), SPEECH, SILENCE) == [stop]
+
+
+def test_in_the_chat_an_answer_needs_the_name():
+    listener = NameListener(Speech(*["Ja, erlauben."] * 5), "CGD", find=loud_parts)
+    listener.is_asking = True
+    assert hear(listener, SPEECH, SILENCE, SILENCE) == []
+    for text in ("Abbrechen.", "Erlauben."):
+        listener = NameListener(Speech(f"Hey CGD, {text}"), "CGD", find=loud_parts)
+        listener.is_asking = True
+        assert hear(listener, SPEECH, SILENCE, SILENCE) == [CALLED, question(text)]
+
+
+def test_a_hint_can_only_lead_to_a_refusal():
+    listener = asking("Erbrechen.", "Abbrechen!")
+    assert hear(listener, SPEECH, SILENCE, SILENCE)[-1] == question("Abbrechen!")
+    listener = asking("Erlaufen.", "Erlauben!")
+    assert hear(listener, SPEECH, SILENCE, SILENCE)[-1] == question("Erlaufen.")

@@ -1,8 +1,9 @@
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from cgd.domain.models import Action, Decision, Exposure, Risk, ToolCall
+from cgd.domain.models import Action, Control, Decision, Exposure, Risk, ToolCall
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope, is_secret
 from cgd.policy.plugins import Plugins
@@ -232,3 +233,47 @@ def test_applications_start_at_once_and_only_get_readable_files():
         Action(CALL, Risk.READ, "", query="x", app=Path("x")),
     ):
         assert POLICY.decide(action, Exposure()).outcome == "deny"
+
+
+def test_what_is_critical():
+    def is_critical(risk: Risk, *writes: Path, exposure: Exposure = WEB, **more: Any) -> bool:
+        action = Action(CALL, risk, "", writes=writes, **more)
+        return POLICY.decide(action, exposure).is_critical
+
+    assert not is_critical(Risk.REVERSIBLE, WORK / "a", replaces=True)
+    assert is_critical(Risk.DESTRUCTIVE, WORK / "a")
+    assert is_critical(Risk.DESTRUCTIVE, command="ls")
+    assert is_critical(Risk.DESTRUCTIVE, forgets="etwas")
+    assert is_critical(Risk.REVERSIBLE, *(WORK / str(i) for i in range(11)))
+    knows = Exposure(sensitive=True)
+    assert is_critical(Risk.REVERSIBLE, WORK / "a", replaces=True, exposure=knows)
+
+
+@pytest.mark.parametrize(
+    ("wanted", "is_critical", "is_blind"),
+    [
+        (Control("click", text="Weiter"), False, True),
+        (Control("click", text="100 Konversationen ausgewählt"), True, True),
+        (Control("click", text="Alle auswählen"), True, True),
+        (Control("click", "Firefox", text="Senden"), True, False),
+        (Control("click", "Firefox", text="Löschen"), True, False),
+        (Control("text", text="Hallo"), False, True),
+        (Control("look"), False, True),
+        (Control("keys", "Firefox", text="delete"), True, False),
+        (Control("keys", "Firefox", text="ctrl+w"), False, False),
+        (Control("close", "Firefox"), False, False),
+        (Control("secret", "Firefox", is_password=True), True, False),
+    ],
+)
+@pytest.mark.parametrize("was_interrupted", [False, True])
+def test_what_is_critical_on_the_screen(
+    tmp_path: Path, wanted: Control, is_critical: bool, is_blind: bool, was_interrupted: bool
+):
+    plugins = Plugins(tmp_path / "plugins")
+    plugins.turn("control", True)
+    policy = AssistantPolicy(FileScope([DOCS], WORK, DATA), plugins)
+    risk = Risk.DESTRUCTIVE if wanted.kind == "close" else Risk.REVERSIBLE
+    exposure = Exposure(was_interrupted=was_interrupted)
+    decision = policy.decide(Action(CALL, risk, "", control=wanted), exposure)
+    assert decision.outcome == "ask"
+    assert (decision.is_critical, decision.is_blind) == (is_critical, is_blind)

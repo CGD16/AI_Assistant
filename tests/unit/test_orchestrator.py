@@ -869,12 +869,13 @@ def request(tool: str, /, **arguments: Any) -> list[ModelEvent]:
     return [ToolCallRequested(ToolCall(tool, arguments)), END]
 
 
-async def waiting(client: Client) -> p.StepView:
+async def waiting(client: Client, after: p.StepView | None = None) -> p.StepView:
     async with asyncio.timeout(3):
         while True:
             for event in reversed(client.events):
                 if isinstance(event, p.StepChanged):
-                    if event.step.state is StepState.WAITING:
+                    is_new = after is None or event.step.approval != after.approval
+                    if event.step.state is StepState.WAITING and is_new:
                         return event.step
                     break
             await asyncio.sleep(0.01)
@@ -1053,3 +1054,143 @@ def test_only_opening_a_program_is_not_enough(
     assert ["key", ord("3"), 1] in desktop.played and notices == [None]
     run(store, lazy, scenario, FakeDesktop(["0"], "Rechner"))
     assert notices[1] and "eingegeben wurde nichts" in notices[1]
+
+
+# Answering by voice
+
+
+def recorded() -> list[dict[str, str]]:
+    return ActionLog(Settings().data_dir / "log").latest(9)
+
+
+def test_a_clear_answer_by_voice_permits_exactly_once(store: SqliteStore, workspace: Path):
+    for name in ("a", "b"):
+        (workspace / name).write_text("alt")
+    Settings().data_dir.mkdir()
+    model = FakeModel([write("a"), END], [write("b"), END], [TextDelta("Fertig."), END])
+
+    async def scenario(o: Orchestrator) -> None:
+        client = start(o)
+        first = await waiting(client)
+        assert first.voice == "yes" and first.approval
+
+        def say(text: str, step: p.StepView = first) -> None:
+            o.answer_aloud(client, step.id, step.approval, text, may_be_critical=False)
+
+        for unclear in ("Okay.", "Wie spät ist es?", "Ja, aber nur die erste Zeile."):
+            with pytest.raises(RequestError, match="keine klare Antwort"):
+                say(unclear)
+        with pytest.raises(RequestError, match="schon entschieden"):
+            o.answer_aloud(client, first.id, "0" * 16, "Ja", may_be_critical=False)
+        stranger = Client()
+        o.attach(stranger, None)
+        with pytest.raises(RequestError):
+            o.answer_aloud(stranger, first.id, first.approval, "Ja", may_be_critical=False)
+        assert (workspace / "a").read_text() == "alt"
+
+        say("Ja, mach das.")
+        # Neither a second answer nor a click at the same moment counts again.
+        for again in (lambda: say("Ja."), lambda: o.decide(client, first.id, "once")):
+            with pytest.raises(RequestError, match="schon entschieden"):
+                again()
+        second = await waiting(client, after=first)
+        with pytest.raises(RequestError, match="schon entschieden"):
+            say("Ja.")
+        assert (workspace / "b").read_text() == "alt"
+        say("Abbrechen.", second)
+        assert (await client.finished()).state is TaskState.COMPLETED
+
+    run(store, model, scenario)
+    assert [(workspace / n).read_text() for n in ("a", "b")] == ["neu", "alt"]
+    log = [(e["action"], e["outcome"], e["source"]) for e in recorded()]
+    assert [e[1:] for e in log] == [("abgelehnt", "voice"), ("einmal erlaubt", "voice")]
+    assert all(e[0].startswith("Freigabe: ") for e in log)
+
+
+@pytest.mark.parametrize("text", ["Für diese Aufgabe erlauben.", "Für diese Sitzung erlauben."])
+def test_permitting_the_whole_task_by_voice(store: SqliteStore, workspace: Path, text: str):
+    for name in ("a", "b"):
+        (workspace / name).write_text("alt")
+    Settings().data_dir.mkdir()
+    model = FakeModel([write("a"), END], [write("b"), END], [TextDelta("Fertig."), END])
+
+    async def scenario(o: Orchestrator) -> None:
+        client = start(o)
+        step = await waiting(client)
+        o.answer_aloud(client, step.id, step.approval, text, may_be_critical=False)
+        await client.finished()
+
+    run(store, model, scenario)
+    assert (workspace / "b").read_text() == "neu"
+    assert [e["outcome"] for e in recorded()] == ["für diese Aufgabe erlaubt"]
+
+
+def test_critical_actions_need_a_click_or_the_switch(store: SqliteStore, workspace: Path):
+    for name in ("a", "b"):
+        (workspace / name).write_text("alt")
+
+    def delete(name: str) -> list[ModelEvent]:
+        return request("delete_paths", paths=[name])
+
+    Settings().data_dir.mkdir()
+    model = FakeModel(delete("a"), delete("b"), [TextDelta("Fertig."), END])
+
+    async def scenario(o: Orchestrator) -> None:
+        client = start(o)
+        step = await waiting(client)
+        assert step.voice == "critical"
+
+        def say(text: str, may_be_critical: bool) -> None:
+            o.answer_aloud(client, step.id, step.approval, text, may_be_critical=may_be_critical)
+
+        with pytest.raises(RequestError, match="nur per Klick"):
+            say("Erlauben.", False)
+        with pytest.raises(RequestError, match="ausdrücklich"):
+            say("Ja, mach das.", True)
+        # Each deletion is permitted on its own, whatever was said.
+        say("Für diese Aufgabe erlauben.", True)
+        second = await waiting(client, after=step)
+        o.decide(client, second.id, "deny", approval=second.approval)
+        await client.finished()
+
+    run(store, model, scenario)
+    assert not (workspace / "a").exists() and (workspace / "b").exists()
+    log = [(e["outcome"], e["source"]) for e in recorded()]
+    assert log == [("abgelehnt", "click"), ("einmal erlaubt", "voice")]
+
+
+def test_plugins_are_not_turned_on_by_voice(store: SqliteStore):
+    model = FakeModel(request("look_at_screen"), [TextDelta("Schade."), END])
+
+    async def scenario(o: Orchestrator) -> None:
+        client = start(o)
+        step = await waiting(client)
+        assert step.voice == "never"
+        with pytest.raises(RequestError, match="nur per Klick"):
+            o.answer_aloud(client, step.id, step.approval, "Erlauben", may_be_critical=True)
+        o.answer_aloud(client, step.id, step.approval, "Nein", may_be_critical=False)
+        await client.finished()
+
+    run(store, model, scenario)
+
+
+def test_asking_again_for_the_same_step_is_a_new_request(store: SqliteStore, tmp_path: Path):
+    """The plugin is turned on, then the unknown window asks: an old "ja" must not reach it."""
+    (tmp_path / "data").mkdir()
+    model = FakeModel(request("look_at_screen"), [TextDelta("Gut."), END])
+
+    async def scenario(o: Orchestrator) -> None:
+        client = start(o)
+        first = await waiting(client)
+        o.decide(client, first.id, "enable", approval=first.approval)
+        second = await waiting(client, after=first)
+        assert second.id == first.id and second.is_blind and second.voice == "yes"
+        with pytest.raises(RequestError, match="schon entschieden"):
+            o.answer_aloud(client, first.id, first.approval, "Ja", may_be_critical=True)
+        with pytest.raises(RequestError, match="schon entschieden"):
+            o.decide(client, first.id, "once", approval=first.approval)
+        o.answer_aloud(client, second.id, second.approval, "Ja", may_be_critical=False)
+        await client.finished()
+
+    run(store, model, scenario, FakeDesktop(["Hallo"], ""))
+    assert store.turns(1)[0].steps[0].state is StepState.OK

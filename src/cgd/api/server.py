@@ -223,6 +223,8 @@ def create_app(
 
     @app.put("/api/preferences", dependencies=protected)
     async def change_preferences(changed: p.Preferences) -> p.Preferences:
+        if changed.voice_critical and not preferences.load(preferences_file).voice_critical:
+            by_user()
         with _problems():
             preferences.save(preferences_file, changed)
         return changed
@@ -279,6 +281,8 @@ def create_app(
                     match message.get("text"):
                         case "busy" | "idle" as state:
                             listener.is_busy = state == "busy"
+                        case "asks" | "asked" as state:
+                            listener.is_asking = state == "asks"
                         case "direct" | "named" as state:
                             listener.is_direct = state == "direct"
                             speech_state = (False, False)
@@ -328,7 +332,11 @@ def create_app(
             await socket.close(1008)
             return
         await socket.accept()
-        await _serve_client(socket, orchestrator, control)
+
+        def may_be_critical() -> bool:
+            return preferences.load(preferences_file).voice_critical
+
+        await _serve_client(socket, orchestrator, control, may_be_critical)
 
     app.mount("/static", StaticFiles(packages=[("cgd", "web")]))
     return app
@@ -347,7 +355,10 @@ def _fact_view(fact: Fact) -> p.FactView:
 
 
 async def _serve_client(
-    socket: WebSocket, orchestrator: Orchestrator, control: ControlTools
+    socket: WebSocket,
+    orchestrator: Orchestrator,
+    control: ControlTools,
+    may_be_critical: Callable[[], bool],
 ) -> None:
     # A client that reads too slowly is disconnected. It gets a new snapshot when it reconnects.
     waiting: asyncio.Queue[p.ServerEvent | None] = asyncio.Queue(MAX_WAITING_EVENTS)
@@ -369,7 +380,8 @@ async def _serve_client(
         while True:
             text = await socket.receive_text()
             try:
-                _handle(p.client_event.validate_json(text), orchestrator, control, send)
+                event = p.client_event.validate_json(text)
+                _handle(event, orchestrator, control, may_be_critical, send)
             except ValidationError:
                 send(p.ErrorEvent(message="Ungültige oder zu lange Nachricht."))
             except (RequestError, StorageError) as e:
@@ -395,6 +407,7 @@ def _handle(
     event: p.ClientEvent,
     orchestrator: Orchestrator,
     control: ControlTools,
+    may_be_critical: Callable[[], bool],
     send: Callable[..., None],
 ) -> None:
     match event:
@@ -409,7 +422,14 @@ def _handle(
                 raise RequestError(OWN_CLICK)
             secret = event.secret.get_secret_value()
             control.user_answered()
-            orchestrator.decide(send, event.step_id, event.decision, secret)
+            orchestrator.decide(
+                send, event.step_id, event.decision, secret, approval=event.approval
+            )
+        case p.AnswerAloud():
+            orchestrator.answer_aloud(
+                send, event.step_id, event.approval, event.text, may_be_critical=may_be_critical()
+            )
+            control.user_answered()
         case p.WindowFocus():
             control.set_own_focus(send, event.has_focus)
         case p.RevokeGrant():

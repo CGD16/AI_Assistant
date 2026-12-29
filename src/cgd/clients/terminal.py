@@ -260,18 +260,29 @@ def _ask_approval(step: p.StepView) -> p.DecideApproval | None:
             answer = input(f"{question} [j]a, {more}[n]ein: ")
             match answer.strip().lower():
                 case "j" | "ja" if step.plugin:
-                    return p.DecideApproval(step_id=step.id, decision="enable")
+                    return p.DecideApproval(
+                        step_id=step.id, approval=step.approval, decision="enable"
+                    )
                 case "j" | "ja" if step.needs_secret:
                     if secret := getpass("Passwort (wird nicht angezeigt): "):
                         return p.DecideApproval(
-                            step_id=step.id, decision="once", secret=SecretStr(secret)
+                            step_id=step.id,
+                            approval=step.approval,
+                            decision="once",
+                            secret=SecretStr(secret),
                         )
                 case "j" | "ja":
-                    return p.DecideApproval(step_id=step.id, decision="once")
+                    return p.DecideApproval(
+                        step_id=step.id, approval=step.approval, decision="once"
+                    )
                 case "a" | "alle" if step.grantable:
-                    return p.DecideApproval(step_id=step.id, decision="task")
+                    return p.DecideApproval(
+                        step_id=step.id, approval=step.approval, decision="task"
+                    )
                 case "n" | "nein":
-                    return p.DecideApproval(step_id=step.id, decision="deny")
+                    return p.DecideApproval(
+                        step_id=step.id, approval=step.approval, decision="deny"
+                    )
                 case _:
                     pass
     except (KeyboardInterrupt, EOFError):

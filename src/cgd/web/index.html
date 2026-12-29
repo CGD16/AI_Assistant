@@ -82,12 +82,17 @@
     <label><input type="radio" name="avatar" value="male"><img src="/static/avatars/male.jpeg" alt="">Männlich</label>
     <label><input type="radio" name="avatar" value="female"><img src="/static/avatars/female.jpeg" alt="">Weiblich</label>
   </fieldset>
+  <fieldset id="voice-approvals">
+    <legend>Freigaben per Stimme</legend>
+    <label><input id="voice-critical" type="checkbox" role="switch"> Mündliche Freigabe für kritische Aktionen erlauben</label>
+    <p class="hint">Kritisch sind zum Beispiel Löschen, Senden, Kaufen, Terminal-Befehle, sensible Daten und Aktionen mit vielen Einträgen. Ausgeschaltet brauchen sie einen Klick. Eingeschaltet reicht auch dann kein einfaches „Ja“, du musst ausdrücklich „Erlauben“ sagen. CGD erkennt nicht, wer spricht. Passwörter und das Einschalten von Plugins brauchen immer einen Klick.</p>
+  </fieldset>
   <section aria-labelledby="plugins-heading">
     <h3 id="plugins-heading">Plugins</h3>
     <p class="hint">Hier legst du fest, was CGD benutzen darf. Ausgeschaltetes fasst es nicht an. Passwörter, Schlüssel und Bankdaten sind gesperrt, außer du gibst sie für eine Sitzung ausdrücklich frei, zum Beispiel mit „Du darfst in dieser Sitzung sensible Daten vorlesen“. „Sperr das wieder“ beendet das.</p>
     <ul id="plugins"></ul>
     <details id="actions-taken">
-      <summary>Zuletzt am Desktop ausgeführt</summary>
+      <summary>Zuletzt ausgeführt und freigegeben</summary>
       <ul></ul>
     </details>
   </section>

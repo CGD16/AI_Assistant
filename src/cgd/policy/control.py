@@ -50,6 +50,11 @@ COMMITS = re.compile(
     """,
     re.VERBOSE | re.IGNORECASE,
 )
+# Labels that show that a click affects many things at once, such as "100 ausgewählt".
+BULK = re.compile(
+    r"\balle[ns]?\b|\ball\b|\b\d{2,}\b.*\b(?:ausgewählt|markiert|selected)\b|ausgewählte|selected\b",
+    re.IGNORECASE,
+)
 CLOSES = frozenset({"alt+f4", "ctrl+q", "ctrl+w", "ctrl+shift+w", "ctrl+shift+q", "ctrl+f4"})
 COMMITTING_KEYS = CLOSES | {
     "delete", "shift+delete", "ctrl+delete", "ctrl+enter", "ctrl+shift+enter", "alt+enter",
@@ -93,7 +98,8 @@ def control(action: Action, wanted: Control, exposure: Exposure, plugins: Plugin
         return replace(_ask_once(SENSITIVE_TEXT), is_sensitive=True)
     decision = _decide(action, wanted, exposure)
     if exposure.was_interrupted:
-        return _ask_once(f"{INTERRUPTED} {decision.reason}".strip())
+        reason = f"{INTERRUPTED} {decision.reason}".strip()
+        return replace(decision, outcome="ask", reason=reason, grantable=False)
     return decision
 
 
@@ -105,38 +111,51 @@ def _decide(action: Action, wanted: Control, exposure: Exposure) -> Decision:
         return _ask_once(
             f"Nur für dieses eine Mal in „{wanted.window or wanted.app}“. Gib es hier selbst ein: "
             "Es geht direkt in das Passwortfeld, die KI sieht es nicht, und es wird nicht "
-            "gespeichert. Prüfe, dass das Fenster das richtige ist."
+            "gespeichert. Prüfe, dass das Fenster das richtige ist.",
+            is_critical=True,
         )
     if wanted.kind in ("look", "scroll", "switch"):
-        return Decision("allow") if wanted.app else _ask_for_task(UNKNOWN_APP)
+        return Decision("allow") if wanted.app else _ask_blindly()
     return _input(action, wanted, exposure)
 
 
 def _input(action: Action, wanted: Control, exposure: Exposure) -> Decision:
     """Clicks and keys."""
+    decision = _single_input(action, wanted, exposure)
+    if wanted.kind == "click" and BULK.search(wanted.text):
+        return replace(decision, is_critical=True)
+    return decision
+
+
+def _single_input(action: Action, wanted: Control, exposure: Exposure) -> Decision:
     writes = wanted.kind == "text" or wanted.text.endswith("enter")
     is_sending = action.plugin in SENDING and not wanted.stays_local
     if action.plugin == "terminal":
-        return _ask_once("Was hier eingegeben wird, kann im Terminal als Befehl laufen.")
+        reason = "Was hier eingegeben wird, kann im Terminal als Befehl laufen."
+        return _ask_once(reason, is_critical=True)
     if wanted.kind == "text":
         if not wanted.app:
-            return _ask_once(f"{UNKNOWN_APP} Auch ein Passwortfeld würde CGD nicht erkennen.")
+            reason = f"{UNKNOWN_APP} Auch ein Passwortfeld würde CGD nicht erkennen."
+            return replace(_ask_once(reason), is_blind=True)
         if exposure.private and is_sending:
             return _ask_once(
                 "In diesem Gespräch wurden Dateien gelesen. Prüfe, ob der Text etwas Privates "
                 "enthält: Das Programm kann ihn weitergeben."
             )
     if wanted.kind == "click" and COMMITS.search(wanted.text):
-        return _ask_once("Dieser Klick könnte etwas auslösen, das sich nicht zurücknehmen lässt.")
+        reason = "Dieser Klick könnte etwas auslösen, das sich nicht zurücknehmen lässt."
+        return _ask_once(reason, is_critical=True)
     is_enter = wanted.enters or (wanted.kind == "keys" and wanted.text == "enter")
     if is_enter and is_sending and (action.plugin != "browser" or exposure.private):
-        return _ask_once("Mit der Eingabetaste könnte etwas abgeschickt werden.")
+        reason = "Mit der Eingabetaste könnte etwas abgeschickt werden."
+        return _ask_once(reason, is_critical=True)
     if wanted.kind == "keys" and wanted.text in COMMITTING_KEYS:
         closes = wanted.text in CLOSES
         return _ask_once(
             "Das schließt etwas. Ungespeichertes kann verloren gehen."
             if closes
-            else "Diese Tasten könnten etwas löschen oder abschicken."
+            else "Diese Tasten könnten etwas löschen oder abschicken.",
+            is_critical=not closes,
         )
     if exposure.web:
         return _ask_for_task(
@@ -145,7 +164,7 @@ def _input(action: Action, wanted: Control, exposure: Exposure) -> Decision:
         )
     if writes and action.plugin == "editor" and not wanted.stays_local:
         return _ask_for_task("Im Code-Editor kann auch ein Terminal aktiv sein.")
-    return Decision("allow") if wanted.app else _ask_for_task(UNKNOWN_APP)
+    return Decision("allow") if wanted.app else _ask_blindly()
 
 
 def is_own(app: str, window: str) -> bool:
@@ -202,9 +221,13 @@ def turned_off(plugin: str) -> Decision:
     )
 
 
-def _ask_once(reason: str) -> Decision:
-    return Decision("ask", reason, grantable=False)
+def _ask_once(reason: str, *, is_critical: bool = False) -> Decision:
+    return Decision("ask", reason, grantable=False, is_critical=is_critical)
 
 
 def _ask_for_task(reason: str) -> Decision:
     return Decision("ask", reason, grant="control")
+
+
+def _ask_blindly() -> Decision:
+    return replace(_ask_for_task(UNKNOWN_APP), is_blind=True)

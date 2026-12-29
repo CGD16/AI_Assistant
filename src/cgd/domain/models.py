@@ -137,7 +137,7 @@ class Action:
     plugin: str = ""  # which plugin the affected application belongs to
     # Added by the orchestrator:
     turn_id: int | None = None  # the turn it belongs to
-    approved: bool = False  # the user has just clicked to permit it
+    approved: bool = False  # the user has just permitted it
     grant: Grant | None = None  # what the user has opened for this session
     is_sensitive: bool = False  # touches what is protected, or comes after having seen it
     secret: str = field(default="", repr=False)  # entered by the user for this action only
@@ -187,6 +187,8 @@ class Decision:
     hides: bool = False  # the call contains a secret and must not be saved
     needs_grant: bool = False  # a grant for the session would permit it
     is_sensitive: bool = False  # neither the call nor its result may be saved
+    is_critical: bool = False  # deletes, sends or reveals something; a spoken "ja" is not enough
+    is_blind: bool = False  # asks because the program in front is unknown
 
 
 class StepState(StrEnum):
@@ -220,6 +222,9 @@ class Step:
     grantable: bool = False
     plugin: str = ""  # name of the plugin that has to be turned on
     needs_secret: bool = False  # the user has to enter something
+    is_critical: bool = False
+    is_blind: bool = False  # the program in front is unknown
+    approval: str = ""  # stands for this one request; asking again gets a new one
     # Not saved either: the model only sees images while it answers this question.
     images: tuple[bytes, ...] = ()
     is_sensitive: bool = False  # what is saved leaves out the contents

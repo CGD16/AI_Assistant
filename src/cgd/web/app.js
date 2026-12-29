@@ -127,6 +127,7 @@ const stage = new Stage(glow, (isOpen) => {
     $("aloud").checked = chatSettings.aloud; // what is being said now is still finished
   }
   listener.setDirect(isOpen);
+  isHeard = false;
   const listens = isOpen || chatSettings.listens;
   if (listens && !listener.isActive) listener.start();
   else if (!listens) listener.stop();
@@ -158,8 +159,10 @@ let nextQuestion = null; // asked by voice while another answer was still being 
 let wasHeard = false; // whether any of the current answer has been said
 const listener = new NameListener((event) => {
   // In case the microphone hears the loudspeaker, "Ich bin CGD" must not count as a call.
-  if (!stage.isOpen && !event.is_stop && speaker.isSaying(assistantName)) return void listener.forget();
+  if (!stage.isOpen && !event.is_stop && speaker.isSaying(assistantName)) return void forgetSpeech();
   isCalled = event.called && !event.command;
+  if (!isCalled) isHeard = false;
+  if (event.called && asked) asked.isAnswered = true;
   if (event.called) speaker.stop(); // whoever calls wants to be heard, whatever comes next
   if (event.is_name_alone) signal();
   if (event.is_stop) {
@@ -168,6 +171,12 @@ const listener = new NameListener((event) => {
   } else if (event.command && !isDialogOpen()) askNext(event.command);
   showListening();
 }, (isSpeech, isLong) => {
+  if (isSpeech && !isHeard) {
+    // An answer only counts for the request that was there before the user began to speak.
+    if (!isCalled) spokenTo = shownRequest();
+    else if (spokenTo !== shownRequest()) spokenTo = "";
+  }
+  isHeard = isSpeech;
   speaker.lower(isSpeech);
   speaker.hold(isLong);
 }, (message) => {
@@ -180,13 +189,8 @@ const listener = new NameListener((event) => {
 
 /** Asks at once, or as soon as the answer that is being written has been cancelled. */
 function askNext(question) {
-  if (document.querySelector(".step.waiting")) {
-    // Neither may a voice approve anything, nor should "ja" cancel the task.
-    $("error").textContent = "Freigaben gehen nur per Klick.";
-    speaker.start();
-    speaker.add($("error").textContent);
-    speaker.finish();
-  } else if (active || unsent) {
+  if (asked) answerAloud(question);
+  else if (active || unsent) {
     // In a conversation, whoever goes on after a pause continues the same question.
     const begun = nextQuestion ?? unsent?.text ?? active.question;
     nextQuestion = stage.isOpen && !wasHeard ? `${begun} ${question}` : question;
@@ -194,18 +198,96 @@ function askNext(question) {
   } else ask(question);
 }
 
+// Answering approval requests by voice
+
+let asked = null; // the request on the screen: { step, since, heard, problem, isAnswered, hasSpoken }
+let spokenTo = ""; // the request that was shown when the user began to speak
+let isHeard = false; // whether somebody is speaking
+let voiceCritical = false;
+let understood = ""; // the last answer, shown for a moment
+const answers = new Map(); // what was said to which step, as long as the page is open
+const SEEN_MS = 700; // whoever speaks earlier than this has not answered the request
+
+const shownRequest = () => (asked && Date.now() - asked.since > SEEN_MS ? asked.step.approval : "");
+
+function forgetSpeech() {
+  listener.forget();
+  isHeard = false;
+}
+
+/** The service decides whether this was a clear answer, and whether it is enough. */
+function answerAloud(text) {
+  asked.heard = text;
+  asked.problem = "";
+  if (spokenTo !== asked.step.approval) {
+    return void refuseAnswer("Da war die Frage noch nicht zu sehen. Bitte antworte noch einmal.");
+  }
+  if (!isOpen()) return;
+  asked.isSent = true;
+  send({ type: "approval.say", step_id: asked.step.id, approval: asked.step.approval, text: text.slice(0, 2000) });
+  showVoice();
+}
+
+/** The request stays open. Said aloud only once, as a television could go on talking. */
+function refuseAnswer(problem) {
+  asked.isSent = false;
+  asked.problem = problem;
+  showVoice();
+  if (asked.hasSpoken) return;
+  asked.hasSpoken = true;
+  speaker.start();
+  speaker.add(problem);
+  speaker.finish();
+}
+
+function showVoice() {
+  const line = document.querySelector(".step.waiting .step-voice");
+  if (!line || !asked) return;
+  const isOn = listener.isActive;
+  line.hidden = !isOn && !asked.heard;
+  const isListening = isOn && listener.isReady && recording === null && !speechBusy;
+  line.classList.toggle("on", isListening);
+  const { voice, grantable } = asked.step;
+  const say = (words) => `„${stage.isOpen ? "" : `Hey ${assistantName}, `}${words}“`;
+  let hint = `Sag ${say("ja, mach das")}${grantable ? `, ${say("für diese Aufgabe erlauben")}` : ""} oder ${say("ablehnen")}.`;
+  if (voice === "never") hint = `Erlauben geht hier nur per Klick, ${say("ablehnen")} auch per Stimme.`;
+  else if (voice === "critical") {
+    hint = voiceCritical ? `Kritische Aktion: Sag ausdrücklich ${say("erlauben")} oder ${say("ablehnen")}.`
+      : `Kritische Aktion: Erlauben geht nur per Klick, ${say("ablehnen")} auch per Stimme.`;
+  }
+  const status = isListening ? "Wartet auf deine Antwort. " : isOn ? "Moment … " : "";
+  const heard = asked.heard ? `Erkannt: „${asked.heard.slice(0, 120)}“${asked.problem ? ` – ${asked.problem}` : ""}` : "";
+  // Only touched when it changes, so that a screen reader does not repeat it.
+  for (const [name, text] of [["voice-hint", isOn ? status + hint : ""], ["voice-heard", heard]]) {
+    const node = line.querySelector(`.${name}`);
+    if (node.textContent !== text) node.textContent = text;
+  }
+}
+
+/** What is said when a request appears. Critical ones are to be looked at. */
+function announcement({ voice, title }) {
+  if (!listener.isActive) return "Dafür brauche ich deine Freigabe.\n";
+  if (voice === "yes") return `Dafür brauche ich deine Freigabe: ${title.slice(0, 120)}. Soll ich das tun?\n`;
+  if (voice === "critical" && voiceCritical) {
+    return "Das ist eine kritische Aktion. Prüfe sie auf dem Bildschirm. Zum Fortfahren musst du ausdrücklich „Erlauben“ sagen.\n";
+  }
+  return "Dafür brauche ich deinen Klick.\n";
+}
+
 function showListening() {
   // A recording is meant for the input field.
   const isPaused = recording !== null || speechBusy;
-  if (isPaused) isCalled = false;
+  if (isPaused) isCalled = isHeard = false;
   listener.pause(isPaused);
-  listener.setBusy(active !== null || unsent !== null || speaker.isActive);
+  listener.setBusy(((active !== null || unsent !== null) && !asked) || speaker.isActive);
+  listener.setAsking(asked !== null);
+  showVoice();
   const isOn = listener.isActive;
   $("listen").checked = isOn;
   $("listening").classList.toggle("on", isOn && !isPaused);
   $("listening").classList.toggle("called", isCalled);
   if (stage.isOpen) {
-    $("listen-text").textContent = isCalled ? "Ich höre …" : speaker.isSounding ? "Spricht …"
+    $("listen-text").textContent = understood ? `Verstanden: „${understood.slice(0, 40)}“` : isCalled ? "Ich höre …" : speaker.isSounding ? "Spricht …"
       : isWorking() ? "Denkt nach …" : !isOn ? "Mikrofon ist aus" : isPaused || !listener.isReady ? "Moment …" : "Hört zu";
   } else $("listen-text").textContent = isCalled ? "Ich höre …" : !isOn ? `Auf „Hey ${assistantName}“ hören`
     : isPaused ? "Hört gerade nicht zu" : !listener.isReady ? "Moment …" : `Hört auf „Hey ${assistantName}“`;
@@ -283,13 +365,33 @@ function showStep(box, step) {
       const isEntered = secret && event.decision !== "deny";
       if (isEntered && !secret.value) { secret.focus(); return; }
       for (const b of actions.children) b.disabled = true;
-      send({ ...event, step_id: step.id, ...(isEntered && { secret: secret.value }) });
+      send({ ...event, step_id: step.id, ...(waiting && { approval: step.approval }), ...(isEntered && { secret: secret.value }) });
       if (secret) secret.value = "";
     });
     actions.append(button);
     return button;
   };
   if (step.warning) card.append(el("p", "step-warning", step.warning));
+  if (waiting) {
+    if (asked?.step.approval !== step.approval) asked = { step, since: Date.now(), heard: "", problem: "" };
+    const line = el("p", "step-voice");
+    const icon = el("span", "voice-icon", "🎤");
+    icon.setAttribute("aria-hidden", "true");
+    const heard = el("strong", "voice-heard");
+    heard.setAttribute("role", "status");
+    line.append(icon, el("span", "voice-hint"), heard);
+    card.append(line);
+  } else if (asked?.step.id === step.id) {
+    // Listening to the answer has silenced the voice, which now goes on.
+    if (asked.isAnswered && active && !recording && !speechBusy) speaker.start();
+    if (asked.isSent) {
+      answers.set(step.id, asked.heard);
+      understood = asked.heard;
+      setTimeout(() => { understood = ""; showListening(); }, 3000);
+    }
+    asked = null;
+  }
+  if (!waiting && answers.has(step.id)) card.append(el("p", "step-result", `Per Stimme beantwortet: „${answers.get(step.id)}“`));
   if (waiting && step.plugin) {
     action("Einschalten und fortfahren", "primary", { type: "approval.decide", decision: "enable" });
     action("Nicht einschalten", "", { type: "approval.decide", decision: "deny" });
@@ -311,6 +413,13 @@ function showStep(box, step) {
     }
     action("Ablehnen", "", { type: "approval.decide", decision: "deny" });
   } else if (step.can_undo) action("Rückgängig", "", { type: "step.undo" });
+  if (waiting && step.is_blind) {
+    const open = el("button", "", "Plugins öffnen");
+    open.type = "button";
+    open.title = "Dort lässt sich das Erkennen der Fenster einschalten. Die Frage bleibt offen.";
+    open.addEventListener("click", () => openSettings("plugin-control"));
+    actions.append(open);
+  }
   if (actions.children.length) card.append(actions);
   card.dataset.state = step.state;
 
@@ -348,7 +457,7 @@ function stepChanged(event) {
     }
     const waits = event.step.state === "waiting";
     active.note.textContent = waits ? "" : "arbeitet …";
-    if (waits && !readButton) speaker.add("Dafür brauche ich deine Freigabe.\n");
+    if (waits && !readButton) speaker.add(announcement(event.step));
   } else if (known) showStep(null, event.step);
   if (follow) scrollToEnd();
 }
@@ -357,6 +466,7 @@ let assistantName = "CGD";
 function showWaiting() {
   const waiting = document.querySelector(".step.waiting") !== null;
   document.title = waiting ? `Freigabe nötig – ${assistantName}` : assistantName;
+  showListening();
 }
 
 function setNote(note, state, notice) {
@@ -452,6 +562,7 @@ function showSnapshot(event) {
   nextQuestion = null;
   sessionId = event.session_id;
   active = null;
+  asked = null;
   $("messages").replaceChildren();
   $("s-context").textContent = "–";
   for (const turn of event.turns) {
@@ -568,8 +679,11 @@ function receive(event) {
       break;
     case "sessions.changed": refreshSessions(); break;
     case "error":
-      unsent = null;
-      $("error").textContent = event.message;
+      if (asked?.isSent) refuseAnswer(event.message);
+      else {
+        unsent = null;
+        $("error").textContent = event.message;
+      }
       for (const button of document.querySelectorAll(".step-actions button")) button.disabled = false;
       updateControls();
       break;
@@ -748,36 +862,46 @@ $("fact-form").addEventListener("submit", async (event) => {
 // Settings
 
 let savingPreferences = false; // meanwhile, the status may still contain the old ones
-function showPreferences({ avatar }) {
+function showPreferences({ avatar, voice_critical }) {
   if (savingPreferences) return;
+  $("voice-critical").checked = voiceCritical = voice_critical;
   stage.showFace(avatar);
   $("avatars").querySelector(`[value="${avatar}"]`).checked = true;
 }
 
-$("settings-open").addEventListener("click", () => {
+async function openSettings(place) {
   $("settings-error").textContent = "";
   openMenu(false);
   $("settings").showModal();
-  refreshPlugins();
-});
+  await refreshPlugins();
+  if (!place) return;
+  await showChecks(); // they would push away what is to be seen
+  $(place).scrollIntoView({ block: "start" });
+}
+$("settings-open").addEventListener("click", () => openSettings());
 $("settings-close").addEventListener("click", () => $("settings").close());
-$("avatars").addEventListener("change", async (event) => {
-  const avatar = event.target.value;
+$("avatars").addEventListener("change", savePreferences);
+$("voice-critical").addEventListener("change", savePreferences);
+async function savePreferences() {
+  const chosen = {
+    avatar: $("avatars").querySelector(":checked").value,
+    voice_critical: $("voice-critical").checked,
+  };
   savingPreferences = true;
   let problem = "Keine Verbindung zum Dienst.";
   try {
     const response = await fetch("/api/preferences", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ avatar }),
+      body: JSON.stringify(chosen),
     });
     problem = response.ok ? "" : (await response.json()).detail;
   } catch { /* the message above fits */ }
   savingPreferences = false;
   $("settings-error").textContent = problem;
   if (problem) refreshStatus(); // shows again what is really saved
-  else showPreferences({ avatar });
-});
+  else showPreferences(chosen);
+}
 
 async function refreshPlugins() {
   const found = await api("/api/plugins");
@@ -791,7 +915,7 @@ function showPlugins({ plugins, actions }) {
   if (focused?.startsWith("plugin-")) $(focused)?.focus();
   $("actions-taken").querySelector("ul").replaceChildren(...(actions.length
     ? actions.map((a) => {
-      const item = el("li", "", `${a.action} · ${a.app}: ${a.outcome}`);
+      const item = el("li", "", `${a.action} · ${a.app}: ${a.outcome}${{ click: " (per Klick)", voice: " (per Stimme)" }[a.source] ?? ""}`);
       item.prepend(el("time", "", new Date(a.time).toLocaleString("de-DE", {
         day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
       })));
@@ -1068,7 +1192,7 @@ document.addEventListener("keydown", (event) => {
   if ($("sidebar").classList.contains("open")) openMenu(false);
   else if (stage.isOpen) stage.toggle(false); // what is being written or said continues
   else if (isCalled) {
-    listener.forget();
+    forgetSpeech();
     isCalled = false;
     showListening();
   } else if (speaker.isActive) speaker.stop();

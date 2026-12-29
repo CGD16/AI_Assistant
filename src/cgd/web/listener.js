@@ -10,6 +10,7 @@ class NameListener {
   #paused = false;
   #busy = false;
   #direct = false;
+  #asking = false;
   #heard;
   #ended;
   #speech;
@@ -59,6 +60,7 @@ class NameListener {
       };
       if (this.#busy) run.socket.send("busy");
       if (this.#direct) run.socket.send("direct");
+      if (this.#asking) run.socket.send("asks");
       const node = new AudioWorkletNode(run.context, "recorder", { numberOfOutputs: 0 });
       node.port.onmessage = ({ data }) => this.#collect(run, data);
       run.context.createMediaStreamSource(run.stream).connect(node);
@@ -90,6 +92,13 @@ class NameListener {
     if (busy === this.#busy) return;
     this.#busy = busy;
     this.#tell(busy ? "busy" : "idle");
+  }
+
+  /** While an approval request is shown, a single "ja" is an answer as well. */
+  setAsking(asking) {
+    if (asking === this.#asking) return;
+    this.#asking = asking;
+    this.#tell(asking ? "asks" : "asked");
   }
 
   /** In a conversation, everything counts as a question, also without the name. */

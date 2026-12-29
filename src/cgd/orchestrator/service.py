@@ -8,9 +8,12 @@ from collections.abc import Callable, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from secrets import token_hex
+from typing import Literal
 
 from cgd import protocol as p
 from cgd.config import Settings
+from cgd.domain.approvals import spoken_answer
 from cgd.domain.claims import (
     LOOKING,
     OPENING,
@@ -69,6 +72,7 @@ from cgd.orchestrator.session_grants import (
     OpenGrant,
     SessionGrants,
     for_database,
+    safe_title,
 )
 
 log = logging.getLogger(__name__)
@@ -108,6 +112,12 @@ GRANT_UNCLEAR = (
 )
 LEFT_SECONDS = 60  # after the last window was closed, or the connection was lost
 
+DECIDED = {
+    "once": "einmal erlaubt",
+    "task": "für diese Aufgabe erlaubt",
+    "enable": "Plugin eingeschaltet",
+    "deny": "abgelehnt",
+}
 HIDDEN = "[Zugangsdaten entfernt]"
 
 Send = Callable[[p.ServerEvent], None]
@@ -174,6 +184,7 @@ class Orchestrator:
         self._policy = policy
         self._memory = memory
         self._plugins = plugins
+        self._journal = journal
         self._grants = SessionGrants(journal, settings.sensitive_minutes, self._grant_ended)
         self._offers: dict[int, Grant] = {}  # asked for in the last answer
         self._clients: dict[Send, int | None] = {}
@@ -353,18 +364,59 @@ class Orchestrator:
             if running.ref.turn_id == task_id and running.task:
                 running.task.cancel()
 
-    def decide(self, client: Send, step_id: int, decision: str, secret: str = "") -> None:
-        """Answer an approval request of the session the client is attached to."""
+    def _asked(
+        self, client: Send, step_id: int, approval: str
+    ) -> tuple[Step, "asyncio.Future[_Answer]"]:
+        """An open request of the session the client is attached to. Each is answered once."""
         running = self._running.get(self._clients.get(client) or 0)
         waiting = running.approvals.get(step_id) if running else None
-        if waiting is None or waiting.done():
+        step = next((s for s in running.steps if s.id == step_id), None) if running else None
+        if waiting is None or waiting.done() or step is None or approval not in ("", step.approval):
             raise RequestError("Diese Anfrage ist schon entschieden oder abgelaufen.")
-        step = next(s for s in running.steps if s.id == step_id) if running else None
-        if step is None or (decision == "enable") != bool(step.plugin) and decision != "deny":
+        return step, waiting
+
+    def answer_aloud(
+        self, client: Send, step_id: int, approval: str, text: str, *, may_be_critical: bool
+    ) -> None:
+        """Decide by what the user said. Unless it is a clear answer, the request stays open."""
+        step, _ = self._asked(client, step_id, approval)
+        if wish(text) == "revoke" and self._grants.get(self._clients.get(client)):
+            self.revoke(client)
+            return
+        spoken = spoken_answer(text)
+        if spoken is None:
+            raise RequestError("Das war keine klare Antwort auf die Freigabe.")
+        decision = spoken.decision
+        if decision != "deny":
+            if step.plugin or step.needs_secret:
+                raise RequestError("Das geht nur per Klick.")
+            if step.is_critical and not may_be_critical:
+                raise RequestError("Das ist eine kritische Aktion. Erlauben geht nur per Klick.")
+            if step.is_critical and not spoken.is_explicit:
+                raise RequestError("Das ist eine kritische Aktion. Sag ausdrücklich „Erlauben“.")
+            if not step.grantable:
+                decision = "once"  # less than what was said, never more
+        self.decide(client, step_id, decision, approval=approval, source="voice")
+
+    def decide(
+        self,
+        client: Send,
+        step_id: int,
+        decision: str,
+        secret: str = "",
+        *,
+        approval: str = "",
+        source: Literal["click", "voice"] = "click",
+    ) -> None:
+        """Answer an approval request of the session the client is attached to."""
+        step, waiting = self._asked(client, step_id, approval)
+        if (decision == "enable") != bool(step.plugin) and decision != "deny":
             raise RequestError("Diese Antwort passt nicht zur Anfrage.")
         if step.needs_secret and decision != "deny" and not secret:
             raise RequestError("Gib zuerst das Passwort ein.")
         waiting.set_result(_Answer(decision, secret=secret if step.needs_secret else ""))
+        title = self._policy.without_secrets(safe_title(step.call.name, step.title))
+        self._journal.add(f"Freigabe: {title}", "CGD", DECIDED[decision], source)
 
     def undo(self, client: Send, step_id: int) -> None:
         session_id = self._clients.get(client) or 0
@@ -552,6 +604,9 @@ class Orchestrator:
                 grantable=decision.grantable,
                 plugin=plugin,
                 needs_secret=needs_secret and not plugin,
+                is_critical=decision.is_critical,
+                is_blind=decision.is_blind,
+                approval=token_hex(8),
             )
             step = self._put_step(running, step, StepState.WAITING)
             answer = await self._ask(running, step)
@@ -890,6 +945,12 @@ def _can_undo(step: Step) -> bool:
     return bool(step.undo) and not step.undone and step.state in (StepState.OK, StepState.UNKNOWN)
 
 
+def _voice(step: Step) -> Literal["yes", "critical", "never"]:
+    if step.plugin or step.needs_secret:
+        return "never"
+    return "critical" if step.is_critical else "yes"
+
+
 def _step_view(step: Step) -> p.StepView:
     return p.StepView(
         id=step.id,
@@ -904,6 +965,9 @@ def _step_view(step: Step) -> p.StepView:
         grantable=step.grantable and step.state is StepState.WAITING,
         plugin=step.plugin if step.state is StepState.WAITING else "",
         needs_secret=step.needs_secret and step.state is StepState.WAITING,
+        approval=step.approval if step.state is StepState.WAITING else "",
+        voice=_voice(step) if step.state is StepState.WAITING else "never",
+        is_blind=step.is_blind and step.state is StepState.WAITING,
     )
 
 

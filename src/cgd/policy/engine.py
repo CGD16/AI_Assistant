@@ -18,6 +18,7 @@ FROM_WEB = (
     "Erlaube das nur, wenn du es selbst wolltest."
 )
 EVERYTHING = Grant(can_change=True)
+MANY_FILES = 10  # changing more than this at once is critical
 SENSITIVE_WRITE = (
     "Sensible Daten aus dieser Sitzung könnten so dauerhaft in einer Datei landen. Prüfe Ziel und "
     "Inhalt."
@@ -55,7 +56,11 @@ class AssistantPolicy:
         paths = (*action.reads, *action.writes)
         is_open = exposure.grant is not None and any(map(self._scope.is_protected, paths))
         if exposure.sensitive or is_open:
-            return replace(decision, is_sensitive=True)
+            decision = replace(decision, is_sensitive=True)
+        # Programs on the screen are judged in `control`, by what is clicked or typed there.
+        deletes = action.risk is Risk.DESTRUCTIVE and not action.control
+        if decision.is_sensitive or deletes or len(action.writes) > MANY_FILES:
+            return replace(decision, is_critical=True)
         return decision
 
     def _decide(self, action: Action, exposure: Exposure) -> Decision:

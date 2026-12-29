@@ -567,13 +567,32 @@ Tick *Auf „Hey CGD“ hören* at the top right. Then say, for example, "Hey CG
 
 A question ends after 2 seconds of silence, so short pauses for thought are fine. `question_pause_s` in the configuration file changes this. Escape discards a question that is not finished.
 
-- Unlike with *Sprechen*, the question is **sent immediately**, and the answer is always read aloud. Changes still need your click.
+- Unlike with *Sprechen*, the question is **sent immediately**, and the answer is always read aloud. If a step needs your approval, you can [give it by voice](#approving-by-voice).
 - The microphone stays open while the box is ticked, as long as the window or the browser tab is open. The sound only goes to the local service, is evaluated there after every pause in speech, and is never stored.
 - **Interrupting:** CGD also listens while it works or reads aloud. "CGD, stopp" or "CGD, hör auf" silences it and cancels the answer. A new question after the name replaces the old one. The voice gets quieter as soon as somebody speaks, and continues if CGD was not meant.
-- The echo filter of the browser keeps CGD from hearing its own voice through the loudspeakers. Approvals cannot be given by voice.
+- The echo filter of the browser keeps CGD from hearing its own voice through the loudspeakers.
 - Similar words can occasionally trigger it, and a call can be missed.
 
 To start listening together with the app, set `listen_for_name = true` in `~/.config/cgd/config.toml`.
+
+### Approving by voice
+
+When a card asks for approval, you can click or answer aloud: in the conversation mode directly, in the chat after "Hey CGD". A microphone on the card shows that CGD is waiting for your answer, and next to it what was understood.
+
+| You say | What happens |
+|---|---|
+| "Ja", "Ja, mach das", "Erlauben" | permits this one step |
+| "Für diese Aufgabe erlauben", "Für diese Sitzung erlauben" | permits steps of this kind until the current task ends, if the card offers it, otherwise only this step. There is no approval for a whole session. |
+| "Nein", "Ablehnen", "Abbrechen" | refuses the step; CGD goes on without it |
+| "Stopp" | ends the whole task |
+
+- **Only a clear answer counts.** Fixed rules decide, not the language model. "Okay", a question, or a sentence such as "Ja, das Wetter war schön" permits nothing, and the card stays open. An answer that began before the card was visible does not count either.
+- **Critical actions need a click:** deleting, sending, buying, shell commands and input in a terminal, sensitive data, clicks on many selected entries, and changing more than 10 files at once. *Einstellungen → Freigaben per Stimme* permits them by voice as well. Then "Ja" is still not enough, you have to say "Erlauben".
+- **Always a click:** entering passwords and turning on plugins. Refusing works by voice everywhere.
+- Each request can be answered once, whether by click or by voice. The list of actions in the settings shows which of the two it was.
+- CGD cannot tell voices apart. While it listens, anyone in the room, or a video, could answer. What counts as critical is recognised by texts on the screen and has gaps.
+
+If CGD cannot tell which program is in front, the card has a button *Plugins öffnen*, which leads to the switch for recognising windows. The request stays open meanwhile.
 
 ### Adding files to a message
 
@@ -702,7 +721,7 @@ Addresses in the local network are never loaded. The assistant sees the text of 
 - **What does not interrupt it:** coughing, clearing your throat, "ähm", and signs that you are listening, such as "ja, genau" or "okay". It then goes on at the same place. A single word such as "Stopp" is sometimes not understood while it speaks; a short sentence works better.
 - **Status:** next to the way back, you see whether it listens, thinks or speaks. The box there switches the microphone off. The glow pulses while CGD thinks and follows its voice while it speaks.
 - **Nothing is lost:** everything is saved in the current conversation. *Zurück zur Chat-Ansicht* or Escape shows it as text.
-- **What still appears:** requests for approval, because they need a click, and problems, such as a missing microphone.
+- **What still appears:** requests for approval, which you can [answer by voice](#approving-by-voice), and problems, such as a missing microphone.
 
 This applies only here; in the chat, "Hey CGD" is still needed. Everything that is said in the room counts as a question, also a television, and it interrupts CGD as well. The memory also applies here, but it is viewed and changed in the chat, like the settings: *Einstellungen* in the sidebar switches between a male and a female face. The animation stops if the system is set to reduced motion.
 
@@ -752,6 +771,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Reading answers aloud | Works |
 | Calling CGD by its name | Works |
 | Interrupting by voice | Works |
+| Approving by voice | New, tested with synthetic speech |
 | Hands-free conversation mode with a face | Works |
 | Remembering and forgetting on request | Works |
 | Searching past conversations and documents | Open, Phase 4 |

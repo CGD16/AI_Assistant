@@ -396,3 +396,28 @@ def test_only_the_user_lets_programs_tell_their_windows(
     assert not changed
     checks = client.post("/api/control/windows", headers=BEARER).json()
     assert changed == [True] and checks
+
+
+def test_critical_actions_by_voice_are_only_turned_on_by_the_user(client: TestClient):
+    Settings().data_dir.mkdir()
+    client.headers.update(BEARER)
+    control: ControlTools = client.app.state.control  # type: ignore[attr-defined]
+    path, on = "/api/preferences", {"avatar": "male", "voice_critical": True}
+    assert client.get("/api/status").json()["preferences"]["voice_critical"] is False
+    control._last_use = time.monotonic()  # pyright: ignore[reportPrivateUsage]
+    assert client.put(path, json=on).status_code == 409
+    control._last_use = float("-inf")  # pyright: ignore[reportPrivateUsage]
+    assert client.put(path, json=on).status_code == 200
+    control._last_use = time.monotonic()  # pyright: ignore[reportPrivateUsage]
+    assert client.put(path, json={"avatar": "female", "voice_critical": True}).status_code == 200
+    assert client.put(path, json={"avatar": "female"}).status_code == 200  # off always works
+    assert client.get("/api/status").json()["preferences"]["voice_critical"] is False
+
+
+def test_a_spoken_answer_needs_the_request_it_belongs_to(client: TestClient):
+    with client.websocket_connect("/ws", headers=BEARER | HOST) as socket:
+        said = {"type": "approval.say", "step_id": 1, "text": "Ja"}
+        socket.send_json(said)
+        assert "Ungültige" in socket.receive_json()["message"]
+        socket.send_json(said | {"approval": "abc"})
+        assert "schon entschieden" in socket.receive_json()["message"]

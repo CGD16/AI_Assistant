@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from cgd.domain.approvals import spoken_answer
 from cgd.speech.conversation import OwnVoice, is_interruption, is_meant
 from cgd.speech.recognition import (
     SAMPLE_RATE,
@@ -40,6 +41,11 @@ MAX_NAME_WORDS = 5  # "Guten Morgen, sie geht er" is as long as the name alone c
 # While the assistant speaks, a call is harder to understand, and "stopp" is the most likely one.
 STOP_HINTS = ("Hallo {0}, stopp! Hey {0}, hör auf!", "{0}, stopp! Hallo {0}, stopp!")
 MAX_STOP_SECONDS = 4
+
+# A single "Abbrechen" is often recognised as "Erbrechen". This hint may only lead to a refusal,
+# because Whisper sometimes repeats a hint although something else was said.
+REFUSAL_HINT = "Abbrechen! Ablehnen! Nein, abbrechen!"
+MAX_REFUSAL_WORDS = 2
 
 # The whole question has to consist of this, so "Stopp die Zeit" is an ordinary question.
 _STOP = re.compile(
@@ -170,6 +176,7 @@ class NameListener:
         self._waiting = bytearray()
         self.is_speech = False  # whether somebody is speaking at the moment
         self.is_long = False  # whether for longer than a cough, in a conversation
+        self.is_asking = False  # whether an approval request is shown; set from outside
         self._is_busy = False
         self._is_direct = False
         self._own_voice = OwnVoice()
@@ -289,7 +296,7 @@ class NameListener:
             )
         if text is None or (self._time_left and not text):
             return Heard(called=False) if was_interrupted else None
-        if self._is_stop(text):
+        if self._is_stop(text) and not self._is_answer(text):
             self._forget_call()
             return Heard(called=True, command=text, is_stop=True)
         if not text:
@@ -306,6 +313,12 @@ class NameListener:
     def _said(self, phrase: bytes, overlaps: bool, was_interrupted: bool) -> str | None:
         """Like `_called`, but the name may be missing."""
         heard = self._speech.recognise(phrase)
+        if self._is_answer(heard.text) and is_meant(heard):
+            # Otherwise, "ja" would only show that somebody listens while the assistant speaks.
+            is_own = overlaps and self._own_voice.contains(heard.text)
+            return None if is_own else heard.text
+        if is_meant(heard) and not overlaps and (refusal := self._refusal(phrase, heard.text)):
+            return refusal
         if self._is_stop(heard.text):
             return heard.text
         if self._is_busy and len(heard.text.split()) <= 3 and self._says_stop(phrase):
@@ -325,6 +338,10 @@ class NameListener:
     def _called(self, phrase: bytes) -> str | None:
         plain = self._speech.transcribe(phrase)
         command = _without_repetition(plain, self._name)
+        if command and self._is_answer(command):
+            return command
+        if command and (refusal := self._refusal(phrase, command)):
+            return refusal
         if len((command or "").split()) <= 2 and self._says_stop(phrase):
             return "Stopp"
         if command is not None or begins_with_other_abbreviation(plain, self._name):
@@ -337,11 +354,24 @@ class NameListener:
                 return command
         return None
 
+    def _is_answer(self, text: str) -> bool:
+        """To an approval request. "Abbrechen" then refuses it instead of ending everything."""
+        return self.is_asking and spoken_answer(text) is not None
+
+    def _refusal(self, phrase: bytes, text: str) -> str:
+        """What was really said, if it refuses an approval request, or an empty text."""
+        if not self.is_asking or len(text.split()) > MAX_REFUSAL_WORDS or self._is_stop(text):
+            return ""
+        again = self._speech.transcribe(phrase, hint=REFUSAL_HINT)
+        again = _without_repetition(again, self._name) or again
+        spoken = spoken_answer(again)
+        return again if spoken and spoken.decision == "deny" else ""
+
     def _is_stop(self, text: str) -> bool:
         return bool(_STOP.fullmatch(text) or (self._is_direct and _WAIT.fullmatch(text)))
 
     def _says_stop(self, phrase: bytes) -> bool:
-        if not self.is_busy or len(phrase) > MAX_STOP_SECONDS * SAMPLE_RATE * 2:
+        if not (self.is_busy or self.is_asking) or len(phrase) > MAX_STOP_SECONDS * SAMPLE_RATE * 2:
             return False
         name = re.compile(rf"\b{r'\W?'.join(map(re.escape, self._name))}\b", re.IGNORECASE)
         for hint in STOP_HINTS:

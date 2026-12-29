@@ -44,8 +44,11 @@ class Policy(Protocol):
 
 
 class Journal(Protocol):
-    def add(self, action: str, app: str, outcome: str) -> None:
-        """Record for the user what was done. Must not contain anything confidential."""
+    def add(self, action: str, app: str, outcome: str, source: str = "") -> None:
+        """Record for the user what was done. Must not contain anything confidential.
+
+        `source` says how the user has decided: "click" or "voice".
+        """
         ...
 
 

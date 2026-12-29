@@ -42,12 +42,23 @@ class DecideApproval(Wire):
     step_id: int
     # task: see StepView.grantable; enable: turns on the plugin that is named in the step
     decision: Literal["once", "task", "deny", "enable"]
+    approval: Annotated[str, Field(max_length=40)] = ""  # from the step, if the client knows it
     # For this one action. It goes to the program, and is neither saved nor shown to the model.
     secret: Annotated[SecretStr, Field(max_length=500)] = SecretStr("")
 
     @field_serializer("secret", when_used="json")
     def _send(self, secret: SecretStr) -> str:
         return secret.get_secret_value()
+
+
+class AnswerAloud(Wire):
+    """What the user said while an approval request was shown. The service judges whether it is
+    a clear answer."""
+
+    type: Literal["approval.say"] = "approval.say"
+    step_id: int
+    approval: Annotated[str, Field(min_length=1, max_length=40)]  # the request that was shown
+    text: Annotated[str, Field(min_length=1, max_length=2000)]
 
 
 class UndoStep(Wire):
@@ -69,7 +80,14 @@ class WindowFocus(Wire):
 
 
 ClientEvent = Annotated[
-    Attach | InputText | CancelTask | DecideApproval | UndoStep | WindowFocus | RevokeGrant,
+    Attach
+    | InputText
+    | CancelTask
+    | DecideApproval
+    | AnswerAloud
+    | UndoStep
+    | WindowFocus
+    | RevokeGrant,
     Field(discriminator="type"),
 ]
 client_event: TypeAdapter[ClientEvent] = TypeAdapter(ClientEvent)
@@ -91,6 +109,10 @@ class StepView(Wire):
     grantable: bool = False  # approval can be extended to the whole task
     plugin: str = ""  # name of the plugin that has to be turned on
     needs_secret: bool = False  # the user has to enter a password
+    approval: str = ""  # stands for this one request
+    # Whether it can be permitted by voice. critical: only if the user has turned that on
+    voice: Literal["yes", "critical", "never"] = "never"
+    is_blind: bool = False  # recognising the windows would help
 
 
 class TurnView(Wire):
@@ -225,6 +247,7 @@ class Preferences(Wire):
     """Chosen in the interface, unlike the settings in the configuration file."""
 
     avatar: Literal["male", "female"] = "male"  # the face in the conversation mode
+    voice_critical: bool = False  # critical actions may be permitted by voice as well
 
 
 class PluginView(Wire):
@@ -246,6 +269,7 @@ class ActionView(Wire):
     action: str
     app: str
     outcome: str
+    source: Literal["", "click", "voice"] = ""  # how the user has decided
 
 
 class PluginsView(Wire):
