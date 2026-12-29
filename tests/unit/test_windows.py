@@ -89,7 +89,9 @@ def desk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Desk:
     monkeypatch.setattr(control, "start", start)
     monkeypatch.setattr(control, "is_running", runs)
     monkeypatch.setattr(control, "_can_quit", lambda app: False)  # pyright: ignore
-    for name, seconds in (("SETTLE_SECONDS", 0), ("CLOSE_SECONDS", 0.2), ("SWITCH_SECONDS", 0.1)):
+    for name in ("SETTLE_SECONDS", "REACT_SECONDS", "HOVER_SECONDS"):
+        monkeypatch.setattr(control, name, 0)
+    for name, seconds in (("CLOSE_SECONDS", 0.2), ("SWITCH_SECONDS", 0.1)):
         monkeypatch.setattr(control, name, seconds)
     return Desk(tmp_path)
 

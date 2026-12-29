@@ -38,6 +38,25 @@ def orders_sending(message: str) -> bool:
     return any(_ORDER.search(sentence.strip()) for sentence in SENTENCE.split(text))
 
 
+_GO_ON = re.compile(
+    r"\b(?:weiter|weiter(?:machen|gehen)|fortfahren|fortsetzen|fahr\w*\b.*\bfort|setz\w*\b.*\bfort"
+    r"|continue|go on|resume|carry on)\b",
+    re.IGNORECASE,
+)
+_YES = re.compile(
+    r"(?:(?:ja|jawohl|yes|ok|okay|gerne?|bitte|klar|mach das)[\s,.!]*)+", re.IGNORECASE
+)
+_BUT = re.compile(r"\b(?:nicht|nein|stopp?|warte|aber|sondern|statt\w*|no|not|don|wait)\b", re.I)
+
+
+def resumes(message: str) -> bool:
+    """Whether the user only says that the last task goes on, as in "Ja, bitte weiter"."""
+    text = message.strip()
+    if len(text.split()) > 10 or _BUT.search(text):
+        return False
+    return bool(_GO_ON.search(text) or _YES.fullmatch(text))
+
+
 def _without_content(text: str) -> str:
     """Without "dass ich später komme", which says nothing about when to send."""
     return re.sub(r"\bdass\b.*?(?=,?\s+und\b|[.!?]|$)", " ", text, flags=re.IGNORECASE)

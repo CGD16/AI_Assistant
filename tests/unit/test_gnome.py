@@ -93,6 +93,22 @@ def desk(tmp_path: Path, bus: None) -> Iterator[Desk]:
         fake.wait(5)
 
 
+@pytest.mark.parametrize("place", [(0.44, 0.194), (0.9, 0.5), (0.99, 0.99)])
+def test_a_click_on_an_enlarged_screen_lands_where_it_should(desk: Desk, place: tuple[float, ...]):
+    """GNOME divides positions by the scale, although it tells the size after scaling."""
+    (desk.folder / "scale").write_text("1.3333333730697632")
+    desk.start()
+    desk.play([["move", 0.1, 0.1], ["move", *place], ["button", 0x110, 1], ["button", 0x110, 0]])
+    x = y = 0.0
+    for method, _, _, *values in desk.calls():
+        if method == "NotifyPointerMotionAbsolute":
+            assert values[1] < 2000 and values[2] < 1000, "the portal refuses everything else"
+            x, y = values[1] / 1.3333333730697632, values[2] / 1.3333333730697632
+        elif method == "NotifyPointerMotion":
+            x, y = x + values[0], y + values[1]
+    assert (x, y) == pytest.approx((place[0] * 2000, place[1] * 1000), abs=1.1)
+
+
 KEYS = [["key", ord(c), state] for c in "abcdefghijklmnopqrstuvwxyz" * 2 for state in (1, 0)]
 
 

@@ -115,6 +115,7 @@ class Control:
     needs_input: bool = True  # mouse, keyboard or screen, not only a message to the program
     window_id: int = 0  # the one that is meant, if GNOME tells all windows
     place: str = ""  # program, title and workspace for the user, without anything confidential
+    is_entry: bool = False  # what is clicked is part of a list, for example an e-mail
     windows: tuple[tuple[str, str], ...] = ()  # program and title of several that are arranged
 
 
@@ -144,6 +145,7 @@ class Action:
     # Added by the orchestrator:
     turn_id: int | None = None  # the turn it belongs to
     approved: bool = False  # the user has just permitted it
+    resumes: bool = False  # the user wants to go on with what was stopped in the last answer
     grant: Grant | None = None  # what the user has opened for this session
     is_sensitive: bool = False  # touches what is protected, or comes after having seen it
     secret: str = field(default="", repr=False)  # entered by the user for this action only
@@ -167,6 +169,7 @@ class ToolOutput:
     is_sensitive: bool = False  # contains what only the grant for the session has opened
     is_withheld: bool = False  # something protected was left out
     code: str = ""  # technical reason of a failure, see `ToolError`
+    is_failed: bool = False  # it did not work, but there is something to see
 
 
 @dataclass(frozen=True, slots=True)

@@ -33,6 +33,8 @@ SUPER = 0xFFEB
 OVERVIEW = ("org.gnome.Shell", "/org/gnome/Shell", "org.gnome.Shell", "OverviewActive")
 # The extension of CGD, which runs in the shell itself. Without it, GNOME lists no windows.
 WINDOWS = ("org.gnome.Shell", "/io/github/cgd16/Windows", "io.github.cgd16.Windows")
+DISPLAYS = ("org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig")
+LOGICAL = 1  # layout mode, in which sizes are given after scaling
 MONITOR = 1
 HIDDEN_CURSOR = 1
 UNTIL_REVOKED = 2
@@ -199,6 +201,7 @@ class Desktop:
         self.stream = 0
         self.size = (0, 0)
         self.place_of_stream: list[int] | None = None  # not every version tells it
+        self.scale = 1.0  # by which GNOME divides positions that it gets
         self.token = ""
         self.activity = Activity()
         self.last_user = 0.0  # when the user was last noticed
@@ -477,6 +480,8 @@ class Desktop:
         Otherwise, for example after a click on "Erlauben", it waits until they have finished.
         """
         self._begin(quiet, patience, goes_on)
+        if any(event[0] == "move" for event in events):
+            self.scale = self._scale()
         held: list[list[Any]] = []
         count = 0
         try:
@@ -510,6 +515,25 @@ class Desktop:
                 if self.session:
                     self._send(event)
         return {"ignored": self.ignored}
+
+    def _scale(self) -> float:
+        """How much the shared screen is enlarged, or 1 if positions are not divided by that.
+
+        The portal tells the size of the screen after scaling, and refuses positions beyond it. But
+        Mutter takes them for real pixels and divides them once more, so that at 133 %, every click
+        would land at three quarters of the way.
+        """
+        try:
+            found = self.call(*DISPLAYS, DISPLAYS[0], "GetCurrentState")
+        except self.glib.Error:
+            return 1.0
+        _, _, screens, properties = found
+        if properties.get("layout-mode", LOGICAL) != LOGICAL:
+            return 1.0
+        for x, y, scale, *_ in screens:
+            if len(screens) == 1 or [x, y] == self.place_of_stream:
+                return scale
+        return 1.0
 
     def _begin(self, quiet: float, patience: float, goes_on: bool) -> None:
         self._check_session()
@@ -699,7 +723,9 @@ class Desktop:
                 (x, y), steps = self.position, 8
                 for i in range(1, steps):
                     part = i / steps
-                    yield ["move", x + (event[1] - x) * part, y + (event[2] - y) * part]
+                    place = x + (event[1] - x) * part, y + (event[2] - y) * part
+                    if max(place) * self.scale < 1:  # otherwise it would jump back and forth
+                        yield ["move", *place]
             yield event
 
     def _send(self, event: list[Any]) -> None:
@@ -707,11 +733,7 @@ class Desktop:
         variant = self.glib.Variant
         match kind:
             case "move":
-                x, y = values[0] * self.size[0], values[1] * self.size[1]
-                method = "NotifyPointerMotionAbsolute"
-                arguments = variant("(oa{sv}udd)", (self.session, {}, self.stream, x, y))
-                self.position = (values[0], values[1])
-                self._is_nudged = False
+                return self._move(values[0], values[1])
             case "button":
                 method = "NotifyPointerButton"
                 arguments = variant("(oa{sv}iu)", (self.session, {}, *values))
@@ -723,14 +745,38 @@ class Desktop:
                 arguments = variant("(oa{sv}iu)", (self.session, {}, *values))
             case _:
                 raise ValueError(kind)
+        self._notify(method, arguments)
+        self.activity.sent(kind)
+
+    def _move(self, x: float, y: float) -> None:
+        """Set the pointer to a place of the screen, from 0 to 1 in both directions."""
+        variant = self.glib.Variant
+        goal = [part * size for part, size in zip((x, y), self.size, strict=True)]
+        sent = [
+            max(0.0, min(value * self.scale, size - 1))
+            for value, size in zip(goal, self.size, strict=True)
+        ]
+        arguments = variant("(oa{sv}udd)", (self.session, {}, self.stream, *sent))
+        self._notify("NotifyPointerMotionAbsolute", arguments)
+        # The portal lets no position through that would lead further, but a distance.
+        rest = [value - reached / self.scale for value, reached in zip(goal, sent, strict=True)]
+        if any(abs(value) > 1 for value in rest):
+            arguments = variant("(oa{sv}dd)", (self.session, {}, *rest))
+            self._notify("NotifyPointerMotion", arguments)
+        self.position = (x, y)
+        self._is_nudged = False
+        self.activity.sent("move")
+
+    def _notify(self, method: str, arguments: Any) -> None:
+        """Returns only if GNOME has accepted the input."""
         try:
             self.call(PORTAL, PORTAL_PATH, REMOTE, method, arguments)
         except self.glib.Error as e:
             self.pump()
             if not self.session:
                 raise Stopped("closed", "source=gnome-top-bar") from e
-            raise Problem(f"GNOME hat eine Eingabe abgelehnt: {e.message}") from e
-        self.activity.sent(kind)
+            message = f"GNOME hat eine Eingabe abgelehnt: {e.message}"
+            raise Problem(message, "DISPATCH_FAILED") from e
 
     # Looking
 

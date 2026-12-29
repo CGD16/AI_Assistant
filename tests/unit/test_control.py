@@ -72,7 +72,8 @@ def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bench:
         return iter(APPS)
 
     monkeypatch.setattr(desktop, "installed", installed)
-    monkeypatch.setattr(control, "SETTLE_SECONDS", 0)
+    for name in ("SETTLE_SECONDS", "REACT_SECONDS", "HOVER_SECONDS"):
+        monkeypatch.setattr(control, name, 0)
     monkeypatch.setattr(control, "CLOSE_SECONDS", 0.3)
     monkeypatch.setattr(control, "SWITCH_SECONDS", 0.2)
 
@@ -284,7 +285,8 @@ def test_no_click_where_something_else_has_appeared(bench: Bench):
     action = bench.prepare("click", target="Beitrag", number=1)
     bench.desktop.texts = ["██████████", "Jetzt kaufen"]
     text = bench.execute(action)
-    assert text.startswith("Noch nicht geklickt") and "[1]" in text
+    assert text.startswith("Noch nicht ausgeführt") and "SCREEN_CHANGED" in text and "[1]" in text
+    assert bench.log.latest(1)[0]["outcome"] == "nicht ausgeführt"
     assert not bench.desktop.played
 
 
@@ -611,8 +613,8 @@ def test_a_new_calculation_does_not_continue_the_old_one(bench: Bench):
 
 def test_inputs_without_any_effect_come_to_an_end(bench: Bench):
     bench.run("look_at_screen")
-    for _ in range(control.FUTILE_AT_MOST):
-        assert "nichts geändert" in bench.run("click", number=1)
+    for keys in ("down", "up", "tab")[: control.FUTILE_AT_MOST]:
+        assert "NO_STATE_CHANGE" in bench.run("press_keys", keys=keys)
     bench.desktop.played.clear()
     with pytest.raises(ToolError, match="versucht es deshalb nicht weiter"):
         bench.run("click", number=1)

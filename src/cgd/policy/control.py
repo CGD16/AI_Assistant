@@ -49,10 +49,23 @@ COMMITS = re.compile(
     | lösch | entfern | verwerfen | nicht\ speichern | zurücksetzen | formatier | leeren
     | \berlaube | zulassen | bestätig | install | registrier
     | \bbuy\b | \border\b | \bpay\b | checkout | subscribe | donate | submit | publish
-    | \bpost\b | delete | remove | discard | don.t\ save | reset | erase | \bempty\b
+    | ^\W*post(?:\ now)?\W*$ | delete | remove | discard | don.t\ save | reset | erase | \bempty\b
     | allow | \bgrant | confirm | sign\ up | unlock | entsperr
     """,
-    re.VERBOSE | re.IGNORECASE,
+    re.VERBOSE | re.IGNORECASE | re.MULTILINE,
+)
+# In a list of messages or files, "Ihre Bestellung" is a subject. Only a short command is a button.
+COMMAND = re.compile(
+    r"""
+    ^\W*(?:[\w-]+\W+){0,2}
+    (?:kaufen|bestellen|bezahlen|buchen|überweisen|abonnieren|spenden|veröffentlichen|posten
+    |einreichen|löschen|entfernen|verwerfen|speichern|zurücksetzen|formatieren|leeren|erlauben
+    |zulassen|bestätigen|installieren|registrieren|entsperren|(?:ab)?senden|abschicken
+    |buy|order|pay|checkout|subscribe|donate|submit|publish|post|delete|remove|discard|save|reset
+    |erase|empty|allow|grant|confirm|install|sign\ up|unlock|send)
+    (?:\W+(?:now|all|button|knopf|symbol|icon|forever))*\W*$
+    """,
+    re.VERBOSE | re.IGNORECASE | re.MULTILINE,
 )
 # Labels that show that a click affects many things at once, such as "100 ausgewählt".
 BULK = re.compile(
@@ -171,14 +184,15 @@ def _final(action: Action, wanted: Control, exposure: Exposure) -> Decision | No
             return _ask_once("Diese Tasten könnten etwas löschen.")
     if wanted.kind == "click" and BULK.search(wanted.text):
         return _ask_once("Das betrifft viele Einträge auf einmal.")
-    if wanted.kind == "click" and COMMITS.search(wanted.text):
+    opens = wanted.is_entry and not COMMAND.search(wanted.text)
+    if wanted.kind == "click" and COMMITS.search(wanted.text) and not opens:
         return _ask_once("Dieser Klick könnte etwas auslösen, das sich nicht zurücknehmen lässt.")
     question = exposure.questions[-1] if exposure.questions else ""
     # Without a title, only the user has said which page it is.
     place = f"{wanted.app or wanted.assumed} {wanted.window or question}"
     is_messenger = bool(MESSENGERS.search(place))
     if (
-        (wanted.kind == "click" and SENDS.search(wanted.text))
+        (wanted.kind == "click" and SENDS.search(wanted.text) and not opens)
         or (wanted.kind == "keys" and wanted.text in SENDING_KEYS and (is_sending or is_unknown))
         or (enters and is_sending and is_messenger)
     ):

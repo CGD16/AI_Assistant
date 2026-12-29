@@ -59,6 +59,12 @@ def store(tmp_path: Path) -> Iterator[SqliteStore]:
     store.close()
 
 
+@pytest.fixture(autouse=True)
+def no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("SETTLE_SECONDS", "REACT_SECONDS", "HOVER_SECONDS"):
+        monkeypatch.setattr(control, name, 0)
+
+
 class SteppedModel:
     """Produces one word per permitted step."""
 
@@ -1215,7 +1221,6 @@ def test_shortcut_and_text_in_a_program_run_through_without_questions(
     monkeypatch.setattr(control, "find", lambda name: firefox)  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
     monkeypatch.setattr(control, "is_running", lambda app: True)  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
     monkeypatch.setattr(control, "SWITCH_SECONDS", 0.1)
-    monkeypatch.setattr(control, "SETTLE_SECONDS", 0)
     model = FakeModel(
         request("press_keys", keys="ctrl+l", app="Firefox"),
         request("type_text", text="wetter", app="Firefox", then_press="enter"),
@@ -1229,6 +1234,7 @@ def test_shortcut_and_text_in_a_program_run_through_without_questions(
         assert states == {StepState.RUNNING, StepState.OK}
 
     desktop = FakeDesktop(["Seite"], "")
+    desktop.on_play = lambda events: desktop.texts.append("mehr")
     run(store, model, scenario, desktop)
     assert [s.state for s in store.turns(1)[0].steps] == [StepState.OK] * 2
     assert ["key", ord("w"), 1] in desktop.played
@@ -1357,3 +1363,95 @@ def test_only_the_first_message_is_covered_by_the_order(store: SqliteStore, tmp_
 
     run(store, model, scenario, FakeDesktop(["Seite"], "Firefox"))
     assert [s.state for s in store.turns(1)[0].steps] == [StepState.OK, StepState.DENIED]
+
+
+# Reading something in a program
+
+
+FIRST = "The US Struck Cuba"
+
+
+def mailbox() -> FakeDesktop:
+    return FakeDesktop([f"{FIRST}               20:45"], "Rechner", "Posteingang")
+
+
+def test_the_loop_ends_and_going_on_does_not_begin_it_again(store: SqliteStore, tmp_path: Path):
+    """As it happened: nine times the same click on a mail that did not open."""
+    turned_on(tmp_path)
+    desktop = mailbox()
+    look, click = request("look_at_screen"), request("click", target=FIRST)
+    says = [TextDelta("Die Nachricht kommt von Post factum."), END]
+    model = FakeModel(look, *[click] * 7, says, look, click, says)
+
+    async def scenario(o: Orchestrator) -> None:
+        client = Client()
+        o.attach(client, None)
+        o.submit(client, "Fass die erste Nachricht zusammen", Profile.CHAT)
+        finished = await client.finished()
+        assert "Angaben zum Inhalt" in (finished.notice or "")
+        client.done.clear()
+        o.submit(client, "Ja, bitte, weiter, fortfahren.", Profile.CHAT)
+        assert "Angaben zum Inhalt" in ((await client.finished()).notice or "")
+
+    run(store, model, scenario, desktop)
+    first, second = store.turns(1)
+    results = [s.result for s in first.steps[1:]]
+    assert all(s.state is StepState.ERROR for s in first.steps[1:])
+    assert ["NO_STATE_CHANGE" in r for r in results] == [True, True, *[False] * 5]
+    assert all("gesperrt" in r for r in results[2:6]) and "RETRY_LIMIT" in results[6]
+    asked = next(m for m in reversed(model.requests[9].messages) if m.role == "user")
+    assert "nächsten offenen Schritt" in asked.content
+    assert "gesperrt" in second.steps[1].result
+    assert desktop.played.count(["button", control.LEFT, 1]) == 2
+
+
+def test_whoever_only_calls_the_same_gets_no_more_tools(store: SqliteStore, tmp_path: Path):
+    turned_on(tmp_path)
+    click = request("click", target=FIRST)
+    model = FakeModel(
+        request("look_at_screen"), *[click] * 8, [TextDelta("Es ging nicht."), END], *[click] * 9
+    )
+
+    async def scenario(o: Orchestrator) -> None:
+        await start(o).finished()
+
+    run(store, model, scenario, mailbox())
+    assert len(model.requests) == 10 and not model.requests[9].tools
+    assert store.turns(1)[0].answer == "Es ging nicht."
+
+
+def test_clicking_instead_of_describing_it(store: SqliteStore, tmp_path: Path):
+    turned_on(tmp_path)
+    desktop = mailbox()
+    desktop.on_play = lambda events: setattr(desktop, "texts", ["Last night the government said"])
+    model = FakeModel(
+        request("look_at_screen"),
+        [TextDelta("Klicke auf die erste E-Mail, um sie zu öffnen."), END],
+        request("click", target=FIRST),
+        [TextDelta("Die Regierung hat sich geäußert."), END],
+    )
+
+    async def scenario(o: Orchestrator) -> None:
+        finished = await start(o).finished()
+        assert "Angaben zum Inhalt" not in (finished.notice or "")
+
+    run(store, model, scenario, desktop)
+    assert "tu es jetzt selbst" in model.requests[2].messages[-1].content
+    assert ["button", control.LEFT, 1] in desktop.played
+
+
+def test_one_yes_is_enough_while_the_program_does_not_tell(store: SqliteStore, tmp_path: Path):
+    turned_on(tmp_path)
+    look, click = request("look_at_screen"), request("click", target="Weiter")
+    model = FakeModel(look, click, look, [TextDelta("Fertig."), END])
+
+    async def scenario(o: Orchestrator) -> None:
+        client = start(o)
+        step = await waiting(client)
+        assert step.is_blind
+        o.answer_aloud(client, step.id, step.approval, "Ja", may_be_critical=False)
+        await client.finished()
+        asked = {e.step.approval for e in client.events if isinstance(e, p.StepChanged)}
+        assert len(asked - {""}) == 1
+
+    run(store, model, scenario, FakeDesktop(["Weiter"], ""))

@@ -41,6 +41,22 @@ INPUT = re.compile(
     r"|\d\s*(?:[+*/×÷:-]|plus|minus|mal|geteilt)\s*\d",
     re.IGNORECASE,
 )
+# These really do something in a program.
+ACTING = frozenset({"click", "scroll", "press_keys", "type_text"})
+DESCRIBES = re.compile(
+    r"\b(?:klick|drück|tipp)(?:e|en\ Sie)?\s+(?:(?:du|bitte|jetzt|einfach|dann|dort)\s+)*"
+    r"(?:auf|in|mit|oben|unten|links|rechts)\b"
+    r"|\bdu\ (?:musst|kannst|könntest|solltest)\b[^.!?\n]{0,80}\b(?:an)?klicken\b"
+    r"|\bsoll\ ich\b[^.!?\n]{0,80}\b(?:(?:an)?klicken|öffnen|eingeben|tippen|drücken)\b"
+    r"[^.!\n]*\?",
+    re.IGNORECASE,
+)
+FIRST_PERSON = re.compile(r"\bich\s+(?:\w+\s+){0,2}$|\bhabe?\b[^.!?\n]*$", re.IGNORECASE)
+CONTENTS = re.compile(
+    r"zusammenfass|zusammengefasst|\bfass\w*\b.*\bzusammen\b|vorles|\blies\b|\bles(?:e|en)\b"
+    r"|was (?:steht|schreibt|will)|inhalt|worum geht|summar|\bread\b|what does",
+    re.IGNORECASE,
+)
 # Afterwards, a program is only open.
 OPENING = frozenset({"open_app", "switch_to_app", "focus_window"})
 
@@ -48,6 +64,21 @@ OPENING = frozenset({"open_app", "switch_to_app", "focus_window"})
 def asks_for_input(question: str) -> bool:
     """Whether something has to be entered in a program, not only opened."""
     return bool(INPUT.search(question))
+
+
+def only_describes(answer: str) -> bool:
+    """Whether the user is told, or asked, to click instead of the assistant doing it."""
+    for match in DESCRIBES.finditer(answer):
+        is_question = match[0].endswith("?")
+        # "Ich klicke auf ..." says what was done, unlike "Klicke auf ...".
+        if is_question or not FIRST_PERSON.search(answer[: match.start()][-60:]):
+            return True
+    return False
+
+
+def tells_contents(question: str) -> bool:
+    """Whether the user wants to know what a message or a document says."""
+    return bool(CONTENTS.search(question))
 
 
 def claims_to_act(answer: str) -> bool:

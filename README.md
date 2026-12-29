@@ -521,7 +521,7 @@ Every change can be undone, as long as the file has not been changed since. Dele
 
 ### When CGD asks
 
-What belongs to a plugin that is on runs without questions: reading, searching, navigating, clicking, typing, all ordinary shortcuts, drafts, and creating or changing files. Naming a program or website is enough, for example "Such in Gmail nach der Rechnung und schreib einen Entwurf". CGD asks only here:
+What belongs to a plugin that is on runs without questions: reading, searching, navigating, clicking, typing, all ordinary shortcuts, drafts, and creating or changing files. Naming a program or website is enough, for example "Such in Gmail nach der Rechnung und schreib einen Entwurf". This covers everything that opens from there: mails, links, redirects, other domains, and other programs that the task needs. In a list of mails or files, words such as "Bestellung" are only a subject, so opening the entry does not ask. CGD asks only here:
 
 | | How long your approval lasts |
 |---|---|
@@ -529,7 +529,7 @@ What belongs to a plugin that is on runs without questions: reading, searching, 
 | Sending a message to others, unless your request already says so, such as "Schreib Anna … und schick es ab". That covers one message. | this step |
 | Closing a program | this step |
 | Shell commands that change something, and input in a terminal | the task, if you choose so; commands that delete, send or need special rights, and all of them after web pages or the screen were read, are shown one by one |
-| The window in front is unknown, and no program was named | the task or the session |
+| The window in front is unknown, and no program was named | the task or the session; a spoken "Ja" covers the task |
 | Going on after you have used mouse or keyboard yourself | this step |
 | Passwords and other sensitive data | see [below](#opening-sensitive-data-for-one-session) |
 | A plugin is off | until you turn it off again |
@@ -670,6 +670,13 @@ With this plugin on, the assistant looks at the screen, clicks, scrolls, types, 
 
 Opening a program is only the first step. The assistant brings its window to the front, waits until it is active, enters the text, and compares the screen before and after. This works for calculations ("Öffne den Taschenrechner und rechne 3 + 5"), dictated text with umlauts and line breaks, tables, address bars and shortcuts. If a step fails, the answer names it and says what you can do. After three inputs in a row without any visible effect, it stops trying.
 
+This works in every application, not only in browsers: mail programs, file managers, editors, office programs, terminals. If something has to be opened or clicked, the assistant does it instead of telling you where to click. For example "Öffne die erste E-Mail und fass sie zusammen":
+
+- **A click counts only if something has happened.** The assistant first moves the pointer, then compares the screen before and after the click, so that a line that only lights up under the pointer is no success. If a mail did not open, the step fails with `NO_STATE_CHANGE`.
+- **No endless repeating.** After a failed click, one other way is tried. Then this target is blocked as long as the screen looks the same, also if you say "weiter". After six failed steps, the answer ends and names what did not work.
+- **After an interruption**, "weiter" makes it look at the screen first and continue with the next open step.
+- **Summaries need the opened text.** If the last step failed, the answer carries a notice that it may only be based on the overview. Texts that were hard to recognise are marked for the model, so that it can say that it is not sure.
+
 Text longer than 80 characters, with line breaks or with special characters is pasted. This replaces what you have copied before. The assistant never reads the clipboard.
 
 **Requirements:** GNOME with Wayland, developed for Fedora 45. The control uses the RemoteDesktop portal, so it needs neither administrator rights nor ydotool, udev rules or a service. The settings show what is missing and how to get it. The first time, GNOME asks which screen to share: also switch on *Fernzugriff zulassen* and *Zugriff auf die Zwischenablage erlauben* there. If you gave the permission before CGD could paste, GNOME asks once more. While the control is active, GNOME shows a sign in the top bar that ends it.
@@ -695,7 +702,7 @@ So that browsers and other programs tell which window is in front, click *Einsch
 
 **You always have priority.** As soon as you move the mouse, click, scroll or press any key, the assistant lets go, marks the step as *durch dich unterbrochen* and asks before it goes on. Escape, moving the mouse into a corner, *Abbrechen* and the sign in the top bar therefore all work as an emergency stop. It begins only when mouse and keyboard have been untouched for 3 seconds; `control_pause_s` in the configuration file changes this (2 to 30).
 
-GNOME sometimes reports activity although nobody has touched anything. After a single such report, the assistant holds still for a second and then goes on; if more follow, it was you. A single notch of the mouse wheel may therefore only make it pause. Just after it has switched windows itself, a very short movement may also not be enough. After two interruptions or two failures of the same step, it stops trying and says why, until you ask again.
+GNOME sometimes reports activity although nobody has touched anything. After a single such report, the assistant holds still for a second and then goes on; if more follow, it was you. A single notch of the mouse wheel may therefore only make it pause. Just after it has switched windows itself, a very short movement may also not be enough. After two interruptions, or two technical failures of the same step, it stops trying and says why, until you ask again.
 
 | | |
 |---|---|
@@ -813,7 +820,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Remembering and forgetting on request | Works |
 | Searching past conversations and documents | Open, Phase 4 |
 | Plugins with switches and rights | Works |
-| Operating programs with mouse and keyboard, closing them | New, automated tests use a stand-in for GNOME |
+| Operating programs with mouse and keyboard, closing them | New, automated tests use a stand-in for GNOME; clicks on scaled screens corrected, not yet confirmed on a real one |
 | Knowing and operating several windows | New, not yet tested in a real GNOME session |
 | Opening sensitive data for one session | New |
 | Loading the model onto the GPU on start | New |

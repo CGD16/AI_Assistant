@@ -199,7 +199,7 @@ class Gnome:
                     answer = self._answers.get(timeout=0.03)
                 except queue.Empty:
                     if process.poll() is not None or self._process is not process:
-                        raise ToolError("Die Steuerung wurde beendet.") from None
+                        raise ToolError("Die Steuerung wurde beendet.", "DISPATCH_FAILED") from None
                     if not is_stopping and cancelled():
                         is_stopping = True
                         self._send(process, {"op": "stop", "id": number})
@@ -207,7 +207,9 @@ class Gnome:
                     if time.monotonic() > deadline:
                         process.kill()  # better than keys pressed by something that hangs
                         self._process = None
-                        raise ToolError("GNOME hat nicht rechtzeitig geantwortet.") from None
+                        raise ToolError(
+                            "GNOME hat nicht rechtzeitig geantwortet.", "DISPATCH_FAILED"
+                        ) from None
                     continue
                 if answer.get("id") == number:
                     break
@@ -226,7 +228,7 @@ class Gnome:
             process.stdin.write(json.dumps(request) + "\n")
             process.stdin.flush()
         except (OSError, ValueError) as e:
-            raise ToolError("Die Steuerung wurde beendet.") from e
+            raise ToolError("Die Steuerung wurde beendet.", "DISPATCH_FAILED") from e
 
     def _running(self) -> subprocess.Popen[str]:
         if self._process and self._process.poll() is None:

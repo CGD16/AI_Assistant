@@ -4,6 +4,7 @@ Runs with the Python of the system. In its folder, touching the file "user" is a
 user, "closed" ends the session, and "refuse" makes the dialog say no. With "slow", GNOME notices
 own events late, as while it opens the overview, and with "clipboard", the user permits that too.
 The file "windows" stands for the extension: a JSON list of what is open.
+The file "scale" contains how much the screen is enlarged.
 Touching "inhibit" lets a program stop keeping the screen on, which GNOME counts as activity.
 """
 
@@ -39,7 +40,8 @@ PORTAL_XML = f"""<node>
 <method name="CreateSession">{OPTIONS}{HANDLE}</method>
 <method name="SelectDevices">{SESSION}{OPTIONS}{HANDLE}</method>
 <method name="Start">{SESSION}<arg type="s" direction="in"/>{OPTIONS}{HANDLE}</method>
-{notify("NotifyPointerMotionAbsolute", "udd")}{notify("NotifyPointerButton", "iu")}
+{notify("NotifyPointerMotion", "dd")}{notify("NotifyPointerMotionAbsolute", "udd")}
+{notify("NotifyPointerButton", "iu")}
 {notify("NotifyPointerAxisDiscrete", "ui")}{notify("NotifyKeyboardKeysym", "iu")}
 <property name="version" type="u" access="read"/>
 <property name="AvailableDeviceTypes" type="u" access="read"/>
@@ -65,6 +67,11 @@ WINDOWS_XML = """<node><interface name="io.github.cgd16.Windows">
 <method name="Place"><arg type="t" direction="in"/><arg type="s" direction="in"/>
 <arg type="(iiii)" direction="in"/></method>
 <method name="Close"><arg type="t" direction="in"/></method></interface></node>"""
+DISPLAY_XML = """<node><interface name="org.gnome.Mutter.DisplayConfig">
+<method name="GetCurrentState"><arg type="u" direction="out"/>
+<arg type="a((ssss)a(siiddada{sv})a{sv})" direction="out"/>
+<arg type="a(iiduba(ssss)a{sv})" direction="out"/><arg type="a{sv}" direction="out"/>
+</method></interface></node>"""
 SESSION_XML = """<node><interface name="org.freedesktop.portal.Session">
 <method name="Close"/></interface></node>"""
 IDLE_XML = """<node><interface name="org.gnome.Mutter.IdleMonitor">
@@ -135,6 +142,15 @@ def on_windows(*event: Any) -> None:
         windows = [w for w in windows if w["id"] != number]
     file.write_text(json.dumps(windows))
     return answer.return_value(None)
+
+
+def on_display(*event: Any) -> None:
+    file = FOLDER / "scale"
+    scale = float(file.read_text()) if file.exists() else 1.0
+    screens: list[Any] = [(0, 0, scale, 0, True, [("DP-1", "", "", "")], {})]
+    mode = {"layout-mode": GLib.Variant("u", 1)}
+    kind = "(ua((ssss)a(siiddada{sv})a{sv})a(iiduba(ssss)a{sv})a{sv})"
+    event[6].return_value(GLib.Variant(kind, (1, [], screens, mode)))
 
 
 def called(*event: Any) -> None:
@@ -218,6 +234,9 @@ for interface in Gio.DBusNodeInfo.new_for_xml(PORTAL_XML).interfaces:
     bus.register_object(PATH, interface, called, read, None)
 for interface in Gio.DBusNodeInfo.new_for_xml(IDLE_XML).interfaces:
     bus.register_object(IDLE, interface, called, None, None)
+for interface in Gio.DBusNodeInfo.new_for_xml(DISPLAY_XML).interfaces:
+    path = "/org/gnome/Mutter/DisplayConfig"
+    bus.register_object(path, interface, on_display, None, None)
 for interface in Gio.DBusNodeInfo.new_for_xml(SHELL_XML).interfaces:
     bus.register_object("/org/gnome/Shell", interface, called, read, None)
 for interface in Gio.DBusNodeInfo.new_for_xml(WINDOWS_XML).interfaces:
@@ -226,6 +245,7 @@ Gio.bus_own_name_on_connection(bus, "org.gnome.Shell", 0, None, None)
 Gio.bus_own_name_on_connection(bus, "org.gnome.SessionManager", 0, None, None)
 Gio.bus_own_name_on_connection(bus, "org.freedesktop.portal.Desktop", 0, None, None)
 Gio.bus_own_name_on_connection(bus, "org.gnome.Mutter.IdleMonitor", 0, None, None)
+Gio.bus_own_name_on_connection(bus, "org.gnome.Mutter.DisplayConfig", 0, None, None)
 GLib.timeout_add(20, watch)
 GLib.timeout_add(50, lambda: (FOLDER / "ready").touch())
 GLib.MainLoop().run()

@@ -10,7 +10,9 @@ class ToolError(Exception):
     """A tool could not do its work. The message is shown to the user and to the model.
 
     `code` names technical reasons, which are no decision of the user: FOCUS_UNKNOWN,
-    OVERRIDE_DETECTED, PORTAL_DENIED, RETRY_LIMIT. `cause` is only for the list of actions.
+    OVERRIDE_DETECTED, PORTAL_DENIED, DISPATCH_FAILED (GNOME did not take the input),
+    INVALID_ARGUMENTS, NO_STATE_CHANGE, REPEAT_BLOCKED, RETRY_LIMIT and others.
+    `cause` is only for the list of actions.
     """
 
     def __init__(self, message: str = "", code: str = "", cause: str = ""):

@@ -15,12 +15,15 @@ from cgd import protocol as p
 from cgd.config import Settings
 from cgd.domain.approvals import spoken_answer
 from cgd.domain.claims import (
+    ACTING,
     LOOKING,
     OPENING,
     asks_for_input,
     claims_to_act,
     claims_to_have_looked,
     only_announces,
+    only_describes,
+    tells_contents,
 )
 from cgd.domain.errors import Interrupted, ModelError, RequestError, StorageError, ToolError
 from cgd.domain.grants import ATTACHED, CHANGES, Grant, names_sensitive, wish
@@ -48,6 +51,7 @@ from cgd.domain.models import (
     Turn,
     TurnRef,
 )
+from cgd.domain.orders import resumes
 from cgd.domain.ports import (
     ChatModel,
     ConversationStore,
@@ -91,6 +95,7 @@ REMINDER = (
     "nicht, stelle es in einem Satz richtig.)"
 )
 
+ONLY_ONCE = re.compile(r"\b(?:nur|einmal|einmalig|only|once|diese[rsn]? schritt)\b", re.IGNORECASE)
 LINK = re.compile(r"https?://[^\s<>()\[\]\"'`*]+[^\s<>()\[\]\"'`*.,;:!?]")
 
 ONLY_OPENED = (
@@ -98,6 +103,30 @@ ONLY_OPENED = (
     "sie jetzt mit type_text, press_keys oder click aus, mit app = Name des Programms, und prüfe "
     "das Ergebnis im Bild. Geht das nicht, sag genau, welcher Schritt gescheitert ist.)"
 )
+
+ONLY_DESCRIBED = (
+    "(Automatischer Hinweis: Beschreibe nicht, was zu klicken wäre, sondern tu es jetzt selbst mit "
+    "click, press_keys oder type_text, und prüfe das Ergebnis im Bild. Geht es nicht, sag genau, "
+    "welcher Schritt gescheitert ist.)"
+)
+RESUMED = (
+    "(Hinweis des Programms: Der Nutzer möchte, dass du mit der letzten Aufgabe weitermachst. Sieh "
+    "zuerst mit look_at_screen nach, wie es jetzt aussieht: Was schon erledigt ist, wiederhole "
+    "nicht, sondern mach mit dem nächsten offenen Schritt weiter. Was vorher ohne Wirkung blieb, "
+    "versuch auf andere Weise. Geht es nicht, sag genau, woran es liegt.)"
+)
+UNREAD = (
+    "Der letzte Schritt am Bildschirm hat nicht geklappt. Angaben zum Inhalt können deshalb nur "
+    "aus der Übersicht stammen."
+)
+# Told by the tool itself, together with what to do instead, so another try is not pointless.
+CORRECTABLE = frozenset(
+    {
+        "NO_STATE_CHANGE", "REPEAT_BLOCKED", "LOOK_FIRST", "SCREEN_CHANGED", "INVALID_ARGUMENTS",
+        "TARGET_MISMATCH", "TARGET_AMBIGUOUS", "TARGET_NOT_FOUND",
+    }
+)  # fmt: skip
+STOPPED_AT = ("[NO_STATE_CHANGE]", "[RETRY_LIMIT]", "[REPEAT_BLOCKED]")
 
 GRANT_ACTIVE = (
     "(Hinweis des Programms: Die Sitzungs-Freigabe ist aktiv. Du darfst {label}, wenn der Nutzer "
@@ -122,6 +151,9 @@ DECIDED = {
 }
 GOING_ON = "going on"
 FOCUS_UNKNOWN = "FOCUS_UNKNOWN"
+NO_STATE_CHANGE = "NO_STATE_CHANGE"
+RETRY_LIMIT = "RETRY_LIMIT"
+MAX_FAILED = 6  # steps on the desktop within one answer, whatever they were
 MAX_TRIES = 2  # for the same step on the desktop, and for interruptions, within one answer
 STILL_UNKNOWN = "Das Programm im Vordergrund ist weiterhin nicht erkennbar, auch kein Passwortfeld."
 HIDDEN = "[Zugangsdaten entfernt]"
@@ -157,6 +189,7 @@ class _Running:
     is_outdated: bool = False  # clients still show what may no longer be seen
     granted: set[str] = field(default_factory=set[str])  # scopes approved for the whole task
     has_sent: bool = False  # a message; the next one asks
+    resumes: bool = False  # what was stopped in the last answer
     refused: set[str] = field(default_factory=set[str])  # exact calls the user has refused
     start: float = field(default_factory=time.monotonic)
     first_text_s: float | None = None
@@ -333,6 +366,9 @@ class Orchestrator:
             turns, summary = self._store.turns(session_id), self._store.summary(session_id)
         if opened:
             turns = [opened.turns.get(turn.id, turn) for turn in turns]
+        goes_on = bool(turns) and _was_stopped(turns[-1].steps) and resumes(text)
+        if goes_on:
+            note = f"{note}\n{RESUMED}".strip()
         limit = self._input_limit(profile)
         now = datetime.now(UTC)
         facts = self._memory.facts()
@@ -356,6 +392,7 @@ class Orchestrator:
         earlier = replace(earlier, was_interrupted=False, sensitive=knows)
         running = _Running(ref, p.ActiveTask(task_id=ref.turn_id, question=text), earlier)
         running.is_about_grant = ends
+        running.resumes = goes_on
         if wanted == "unclear":
             can_change = bool(CHANGES.search(text)) or (grant is not None and grant.can_change)
             running.offer = Grant(can_change=can_change)
@@ -417,6 +454,8 @@ class Orchestrator:
                 raise RequestError("Das ist eine kritische Aktion. Sag ausdrücklich „Erlauben“.")
             if not step.grantable:
                 decision = "once"  # less than what was said, never more
+            elif decision == "once" and step.is_blind and not ONLY_ONCE.search(text):
+                decision = "task"  # which program is in front stays unknown for every step
             elif decision == "session" and step.is_critical:
                 decision = "task"
         self.decide(client, step_id, decision, approval=approval, source="voice")
@@ -503,18 +542,23 @@ class Orchestrator:
             messages = (*context, *step_messages(running.steps), *reminder)
             reminder = ()  # afterwards, the calls that it caused speak for themselves
             free = running.free_tokens - cost(step_messages(running.steps))
-            last = number == MAX_ROUNDS or free < MIN_RESULT_TOKENS * 2
-            if last and number:
+            is_full = number == MAX_ROUNDS or free < MIN_RESULT_TOKENS * 2
+            # Whoever goes on calling after that would only repeat the same refusal.
+            is_stuck = [s.code for s in running.steps[-2:]] == [RETRY_LIMIT] * 2
+            last = is_full or is_stuck
+            if is_full and number:
                 running.notices.append("Zu umfangreich: Die Aufgabe ist vielleicht unvollständig.")
             tools = () if last else self._toolbox.schemas
             request = ChatRequest(self._system, messages, profile, tools)
             calls = await self._generate(running, request)
-            only_opened = _only_opened(running)
+            only_opened, only_described = _only_opened(running), _only_described(running)
             if not (calls or last or is_reminded) and (
-                only_opened or _only_claimed(running, context)
+                only_opened or only_described or _only_claimed(running, context)
             ):
                 is_reminded = True
-                hint = ONLY_OPENED if only_opened else REMINDER
+                hint = REMINDER
+                if only_opened or only_described:
+                    hint = ONLY_OPENED if only_opened else ONLY_DESCRIBED
                 reminder = (Message("assistant", running.view.text), Message("user", hint))
                 self._text_added(running, "\n\n")
                 continue
@@ -548,6 +592,8 @@ class Orchestrator:
             )
         if _only_opened(running):
             running.notices.append("Das Programm wurde nur geöffnet, eingegeben wurde nichts.")
+        if _is_unread(running):
+            running.notices.append(UNREAD)
         if not running.steps and claims_to_have_looked(running.view.text):
             running.notices.append("Bei dieser Antwort wurde nicht wirklich nachgesehen.")
         seen = "\n".join([m.content for m in context if m.role != "assistant"])
@@ -607,11 +653,16 @@ class Orchestrator:
             step = replace(step, is_sensitive=_knows_secrets(running))
             try:
                 action = await asyncio.to_thread(self._toolbox.prepare, call, grant)
-                action = replace(action, turn_id=running.ref.turn_id)
+                action = replace(action, turn_id=running.ref.turn_id, resumes=running.resumes)
             except ToolError as e:
+                step = replace(step, code=e.code)
+                if e.code in CORRECTABLE and (reason := _gives_up(running.steps, call)):
+                    step = replace(step, code=RETRY_LIMIT)
+                    return self._put_step(running, step, StepState.ERROR, reason)
                 return self._put_step(running, step, StepState.ERROR, str(e))
             step = replace(step, title=action.title, detail=action.detail)
             if action.control and (reason := _gives_up(running.steps, call)):
+                step = replace(step, code=RETRY_LIMIT)
                 return self._put_step(running, step, StepState.ERROR, reason)
 
             # Computed for every call, as the previous one may have brought in something new.
@@ -719,7 +770,8 @@ class Orchestrator:
 
         def work() -> tuple[StepState, ToolOutput]:
             try:
-                return StepState.OK, self._toolbox.execute(action, save_undo, stop.is_set)
+                output = self._toolbox.execute(action, save_undo, stop.is_set)
+                return StepState.ERROR if output.is_failed else StepState.OK, output
             except Interrupted as e:
                 return StepState.INTERRUPTED, _failure(e)
             except ToolError as e:
@@ -974,7 +1026,9 @@ def _was_interrupted(steps: Sequence[Step]) -> bool:
             return True
         # A list of the windows touches nothing, so it says nothing about going on.
         is_control = step.origin is Origin.SCREEN and step.call.name != LIST_WINDOWS
-        if step.state is StepState.OK and is_control:
+        # Something that had no effect was carried out as well.
+        was_done = step.state is StepState.OK or step.code == NO_STATE_CHANGE
+        if was_done and is_control:
             return False
     return False
 
@@ -985,9 +1039,15 @@ def _failure(e: ToolError) -> ToolOutput:
 
 def _gives_up(steps: Sequence[Step], call: ToolCall) -> str:
     """Why a step on the desktop is not tried again in this answer, or an empty text."""
-    same = [s for s in steps if s.call == call and s.id]
+    same = [s for s in steps if s.call == call and s.id and s.code not in CORRECTABLE]
     failed = sum(s.state in (StepState.ERROR, StepState.INTERRUPTED) for s in same)
     interrupted = sum(s.code == "OVERRIDE_DETECTED" for s in steps)
+    if sum(s.state is StepState.ERROR and s.call.name in CONTROLS for s in steps) >= MAX_FAILED:
+        return (
+            f"Nicht mehr versucht: In dieser Antwort sind schon {MAX_FAILED} Schritte am "
+            "Bildschirm gescheitert. Der Nutzer hat nichts abgelehnt. Sag ihm, was geklappt hat, "
+            "welcher Schritt nicht und warum. [RETRY_LIMIT]"
+        )
     if failed < MAX_TRIES and interrupted < MAX_TRIES:
         return ""
     return (
@@ -1015,6 +1075,32 @@ def _only_opened(running: _Running) -> bool:
         and all(step.state is StepState.OK for step in running.steps)
         and asks_for_input(running.view.question)
         and not running.view.text.rstrip().endswith("?")  # something is missing, so it asks
+    )
+
+
+def _only_described(running: _Running) -> bool:
+    """Whether the model, having begun to operate a program, tells the user what to click."""
+    used = [s for s in running.steps if s.call.name in CONTROLS or s.call.name in OPENING]
+    is_free = all(s.state in (StepState.OK, StepState.ERROR) for s in used)
+    is_stuck = any(s.code == RETRY_LIMIT for s in used)
+    return bool(used) and is_free and not is_stuck and only_describes(running.view.text)
+
+
+def _is_unread(running: _Running) -> bool:
+    """Whether the answer tells contents, although what contains them was not opened."""
+    acted = [s for s in running.steps if s.call.name in ACTING]
+    if not acted or acted[-1].state not in (StepState.ERROR, StepState.INTERRUPTED):
+        return False
+    # "Ja, weiter" is about what was asked before.
+    questions = running.earlier.questions[-2 if running.resumes else -1 :]
+    return any(map(tells_contents, questions))
+
+
+def _was_stopped(steps: Sequence[Step]) -> bool:
+    """Whether an answer ended because of the user or because something had no effect."""
+    return any(
+        step.state is StepState.INTERRUPTED or any(code in step.result for code in STOPPED_AT)
+        for step in steps
     )
 
 

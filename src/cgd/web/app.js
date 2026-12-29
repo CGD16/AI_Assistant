@@ -407,9 +407,15 @@ function showStep(box, step) {
     secret.addEventListener("keydown", (event) => { if (event.key === "Enter") enter.click(); });
     action("Ablehnen", "", { type: "approval.decide", decision: "deny" });
   } else if (waiting) {
-    action("Erlauben", "primary", { type: "approval.decide", decision: "once" });
-    if (step.grantable) {
-      action("Für diese Aufgabe erlauben", "", { type: "approval.decide", decision: "task" });
+    // Which program is in front stays unknown, so asking for every single step would be no use.
+    if (step.is_blind && step.grantable) {
+      action("Für diese Aufgabe erlauben", "primary", { type: "approval.decide", decision: "task" });
+      action("Nur diesen Schritt", "", { type: "approval.decide", decision: "once" });
+    } else {
+      action("Erlauben", "primary", { type: "approval.decide", decision: "once" });
+      if (step.grantable) {
+        action("Für diese Aufgabe erlauben", "", { type: "approval.decide", decision: "task" });
+      }
     }
     if (step.for_session) {
       action("Für diese Sitzung erlauben", "", { type: "approval.decide", decision: "session" });
