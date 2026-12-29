@@ -270,6 +270,7 @@ class ActionView(Wire):
     app: str
     outcome: str
     source: Literal["", "click", "voice"] = ""  # how the user has decided
+    cause: str = ""  # why it failed or was interrupted, for finding false alarms
 
 
 class PluginsView(Wire):

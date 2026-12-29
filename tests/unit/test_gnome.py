@@ -42,11 +42,17 @@ class Desk:
     def start(self, *, needs_clipboard: bool = False) -> bool:
         return self.gnome.start(lambda: self.is_cancelled, needs_clipboard=needs_clipboard)
 
-    def play(self, events: list[list[Any]], *, goes_on: bool = True, quiet: float = 0) -> None:
-        self.gnome.play(events, lambda: self.is_cancelled, quiet=quiet, goes_on=goes_on)
+    def play(self, events: list[list[Any]], *, goes_on: bool = True, quiet: float = 0) -> list[str]:
+        return self.gnome.play(events, lambda: self.is_cancelled, quiet=quiet, goes_on=goes_on)
 
     def user(self) -> None:
         (self.folder / "user").touch()
+
+    def click(self) -> None:
+        """Pressing and releasing are two reports of activity."""
+        self.user()
+        time.sleep(0.08)
+        self.user()
 
     def calls(self, kind: str = "Notify") -> list[list[Any]]:
         lines = (self.folder / "calls").read_text().splitlines()
@@ -145,9 +151,14 @@ def test_it_does_not_go_on_after_the_user_did_something_in_between(desk: Desk):
     desk.start()
     desk.play(KEYS[:2], goes_on=False)
     time.sleep(0.1)
-    desk.user()
-    with pytest.raises(Interrupted):
+    desk.click()
+    assert not desk.gnome.is_untouched()
+    with pytest.raises(Interrupted) as interrupted:
         desk.play(KEYS[:2])
+    assert interrupted.value.code == "OVERRIDE_DETECTED"
+    cause = dict(part.split("=") for part in interrupted.value.cause.split())
+    assert cause["phase"] == "between_inputs" and cause["reports"] == "2"
+    assert cause["last_own_event"] == "key" and 50 < int(cause["since_own_event_ms"]) < 400
     assert len(desk.calls()) == 2
     # When the user has agreed, it begins after a pause.
     start = time.monotonic()
@@ -244,3 +255,61 @@ def test_the_clipboard_is_asked_for_only_when_needed_and_only_once(desk: Desk):
     assert not desk.start(needs_clipboard=True)
     assert len(desk.calls("Start")) == count + 1
     assert "restore_token" not in desk.calls("SelectDevices")[-1][2]
+
+
+def test_a_single_report_is_no_user(desk: Desk):
+    """GNOME also reports activity without any input. CGD holds still, and then goes on."""
+    desk.start()
+    desk.play(KEYS[:2], goes_on=False)
+    assert desk.gnome.is_untouched()
+    time.sleep(0.3)
+    desk.user()
+    start = time.monotonic()
+    [ignored] = desk.play(KEYS[:2])
+    assert "reports=1" in ignored and "phase=between_inputs" in ignored
+    assert time.monotonic() - start > 0.8 and len(desk.calls()) == 4
+
+
+def test_the_user_is_noticed_while_it_holds_still(desk: Desk):
+    desk.start()
+    desk.play(KEYS[:2], goes_on=False)
+    time.sleep(0.3)
+    desk.user()
+    threading.Timer(0.5, desk.user).start()  # a key that is held down longer
+    with pytest.raises(Interrupted):
+        desk.play(KEYS[:2])
+    assert len(desk.calls()) == 2
+
+
+def test_a_change_of_the_session_is_no_user(desk: Desk):
+    """For example, a program has stopped keeping the screen on."""
+    desk.start()
+    desk.play(KEYS[:2], goes_on=False)
+    for _ in range(3):
+        time.sleep(0.25)
+        (desk.folder / "inhibit").touch()
+    time.sleep(0.2)
+    start = time.monotonic()
+    assert desk.play(KEYS[:2]) == [] and time.monotonic() - start < 0.8
+
+
+def test_after_switching_windows_more_is_needed_to_count_as_the_user(desk: Desk):
+    desk.start()
+    desk.play([*SEARCH, *ENTER], goes_on=False)
+    time.sleep(0.2)
+    desk.click()
+    [ignored] = desk.play(KEYS[:2])
+    assert "after_window_switch=yes" in ignored
+    desk.play([["overview", True]])
+    for _ in range(20):  # a hand on the mouse
+        time.sleep(0.02)
+        desk.user()
+    with pytest.raises(Interrupted):
+        desk.play(KEYS[:2])
+
+
+def test_a_refusal_in_gnome_has_its_own_code(desk: Desk):
+    (desk.folder / "refuse").touch()
+    with pytest.raises(ToolError) as refused:
+        desk.start()
+    assert refused.value.code == "PORTAL_DENIED"

@@ -589,6 +589,7 @@ When a card asks for approval, you can click or answer aloud: in the conversatio
 - **Only a clear answer counts.** Fixed rules decide, not the language model. "Okay", a question, or a sentence such as "Ja, das Wetter war schön" permits nothing, and the card stays open. An answer that began before the card was visible does not count either.
 - **Critical actions need a click:** deleting, sending, buying, shell commands and input in a terminal, sensitive data, clicks on many selected entries, and changing more than 10 files at once. *Einstellungen → Freigaben per Stimme* permits them by voice as well. Then "Ja" is still not enough, you have to say "Erlauben".
 - **Always a click:** entering passwords and turning on plugins. Refusing works by voice everywhere.
+- **After five minutes** a request can only be permitted with a click (`voice_approval_s` in the configuration file). Refusing by voice still works.
 - Each request can be answered once, whether by click or by voice. The list of actions in the settings shows which of the two it was.
 - CGD cannot tell voices apart. While it listens, anyone in the room, or a video, could answer. What counts as critical is recognised by texts on the screen and has gaps.
 
@@ -655,9 +656,11 @@ Text longer than 80 characters, with line breaks or with special characters is p
 sudo dnf install python3-gobject pipewire-gstreamer tesseract tesseract-langpack-deu
 ```
 
-So that browsers and other programs tell which window is in front, click *Einschalten* next to *Fenster und Passwortfelder erkennen* in *Einstellungen → Plugins*, and restart these programs. Without this, CGD often cannot tell which program is in front. It then asks before it looks or types, does not recognise password fields, and does not close programs with Alt+F4.
+So that browsers and other programs tell which window is in front, click *Einschalten* next to *Fenster und Passwortfelder erkennen* in *Einstellungen → Plugins*, and restart these programs. Without this, CGD often cannot tell which program is in front. It then does not recognise password fields and does not close programs with Alt+F4. Before it types into a program that does not tell, it brings it to the front and asks you once. Your answer covers this program until the task ends, except for steps that always need a question. The explanation appears once per task.
 
 **You always have priority.** As soon as you move the mouse, click, scroll or press any key, the assistant lets go, marks the step as *durch dich unterbrochen* and asks before it goes on. Escape, moving the mouse into a corner, *Abbrechen* and the sign in the top bar therefore all work as an emergency stop. It begins only when mouse and keyboard have been untouched for 3 seconds; `control_pause_s` in the configuration file changes this (2 to 30).
+
+GNOME sometimes reports activity although nobody has touched anything. After a single such report, the assistant holds still for a second and then goes on; if more follow, it was you. A single notch of the mouse wheel may therefore only make it pause. Just after it has switched windows itself, a very short movement may also not be enough. After two interruptions or two failures of the same step, it stops trying and says why, until you ask again.
 
 | | |
 |---|---|
@@ -668,7 +671,7 @@ So that browsers and other programs tell which window is in front, click *Einsch
 
 - **Closing** works like the close button: the program is asked to end, and can still ask whether to save. It is never killed.
 - **Passwords, keys, bank and card details** are neither typed nor read out by the assistant, unless you [open them for the session](#opening-sensitive-data-for-one-session). On the screen, it blacks out what it recognises as such before the model sees the picture. If a login needs a password, you type it into the approval card. It goes straight into the password field, for this one time, and neither the model nor any file gets to see it.
-- **What it did** is listed in the settings, without typed text, and kept in `~/.local/share/cgd/actions.jsonl`. Pictures and texts of the screen are not saved.
+- **What it did** is listed in the settings, without typed text. Interruptions and ignored activity show the measured cause, for example `phase`, `reports` and `since_own_event_ms`. GNOME tells neither the device nor how far the mouse moved. The list is kept in `~/.local/share/cgd/actions.jsonl`. Pictures and texts of the screen are not saved.
 - The recognition of credentials, risky buttons and confidential windows works by their texts and has gaps. Do not leave anything on the shared screen that must not be seen.
 
 ### Opening sensitive data for one session

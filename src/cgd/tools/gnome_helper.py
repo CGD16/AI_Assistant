@@ -15,6 +15,7 @@ import queue
 import sys
 import threading
 import time
+from collections import deque
 from collections.abc import Iterator
 from contextlib import suppress
 from importlib import import_module
@@ -29,6 +30,7 @@ CLIPBOARD = "org.freedesktop.portal.Clipboard"
 TEXT_TYPES = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"]
 KEYBOARD, POINTER = 1, 2
 SUPER = 0xFFEB
+OVERVIEW = ("org.gnome.Shell", "/org/gnome/Shell", "org.gnome.Shell", "OverviewActive")
 MONITOR = 1
 HIDDEN_CURSOR = 1
 UNTIL_REVOKED = 2
@@ -39,10 +41,18 @@ FOCUS_SECONDS = 0.8
 MAX_NODES = 4000
 # GNOME usually notices an own event within this many seconds after it was sent.
 DELAY = 0.05
-# While it is busy, for example with opening the overview, it takes longer. Activity until then may
-# be the late echo of an own event. It comes from the user if more follows while CGD holds still.
+# While it is busy, for example with opening the overview, it takes longer.
 GRACE = 0.8
-CONFIRM = 0.2
+CONFIRM = 0.2  # how long CGD holds still to see whether late echoes end
+# GNOME also reports activity without any input, for example when a program stops keeping the screen
+# on. A key or a click causes two reports, a hand on the mouse many. After a single one, CGD holds
+# still for this long. If a second one follows, it was the user.
+HOLD = 1.0
+# After CGD has switched windows itself, more is needed to count as the user, for this long.
+SETTLING = 1.5
+SETTLING_REPORTS, SETTLING_SPAN = 3, 0.15
+SAMPLING = 0.015  # how often a thread asks GNOME for the last activity
+SAME_CAUSE = 0.1  # between a change of the session and the activity it causes
 OVERVIEW_SECONDS = 4
 PASTE_SECONDS = 3
 # After so many own events, it listens for the user that long. Own events hide those of the user
@@ -52,11 +62,19 @@ LISTEN = 0.06
 
 
 class Stopped(Exception):
-    """The request ends early: "user", "stop" or "closed"."""
+    """The request ends early: "user", "stop" or "closed". `cause` helps to find false alarms."""
+
+    def __init__(self, reason: str, cause: str = ""):
+        super().__init__(reason)
+        self.cause = cause
 
 
 class Problem(Exception):
     """The message is shown to the user."""
+
+    def __init__(self, message: str, code: str = ""):
+        super().__init__(message)
+        self.code = code
 
 
 class Stop:
@@ -68,6 +86,99 @@ class Stop:
 
     def is_set(self) -> bool:
         return self.current <= self.last
+
+
+class Activity:
+    """Judges whether activity that GNOME reports comes from the user, from CGD or from GNOME.
+
+    GNOME only says how long ago the last activity was, neither what it was nor from which device.
+    So a history of these reports is compared with what CGD has sent itself. All times are on the
+    clock of `time.monotonic`.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._seen: deque[tuple[float, float]] = deque(maxlen=2000)  # earliest and latest time
+        self._own: deque[float] = deque(maxlen=500)
+        self._session: deque[float] = deque(maxlen=50)  # changes that count as activity
+        self.last_kind = ""  # of the last own event
+        self.settles_until = 0.0
+        self.judged = 0.0  # what was before is settled
+
+    def report(self, before: float, idle: float, after: float) -> None:
+        """GNOME was asked between `before` and `after`, and answered in whole milliseconds."""
+        earliest, latest = before - idle - 0.001, after - idle
+        with self._lock:
+            if self._seen and earliest <= self._seen[-1][1] + 0.001:  # the same as before
+                low, high = self._seen[-1]
+                self._seen[-1] = (max(low, min(earliest, high)), max(low, min(high, latest)))
+            else:
+                self._seen.append((earliest, latest))
+
+    def sent(self, kind: str) -> None:
+        with self._lock:
+            self._own.append(time.monotonic())
+            self.last_kind = kind
+
+    def session_changed(self) -> None:
+        with self._lock:
+            self._session.append(time.monotonic())
+
+    @property
+    def last_own(self) -> float:
+        return self._own[-1] if self._own else 0.0
+
+    def foreign(self, since: float) -> tuple[list[float], bool]:
+        """Reports that CGD has not caused, and whether late echoes may still be arriving."""
+        with self._lock:
+            # What came after a report cannot be known before, so the latest time counts.
+            seen = [s for s in self._seen if s[1] > since]
+            own, session = list(self._own), list(self._session)
+        now = time.monotonic()
+
+        def has_echo(sent: float) -> bool:
+            return any(low <= sent + DELAY and high >= sent - 0.003 for low, high in seen)
+
+        rest = [
+            (low, high)
+            for low, high in seen
+            if not any(low <= sent + DELAY and high >= sent - 0.003 for sent in own)
+            and not any(low - SAME_CAUSE <= change <= high + SAME_CAUSE for change in session)
+        ]
+        recent = [sent for sent in own if sent > max(since, self.last_own - GRACE)]
+        is_slow = any(sent < now - DELAY and not has_echo(sent) for sent in recent)
+        late = [s for s in rest if any(s[1] > sent and s[0] - sent <= GRACE for sent in own)]
+        if is_slow and late:
+            # Echoes arrive in the rhythm in which the events were sent.
+            rhythm = min(0.3, recent[-1] - recent[0])
+            if late[-1][0] - late[0][1] <= rhythm + 0.08:
+                left = [low for low, _ in rest if low > late[-1][0]]
+                return left, not left and now - late[-1][1] < CONFIRM
+        return [low for low, _ in rest], False
+
+    def is_user(self, reports: list[float]) -> bool:
+        """Two reports in a row, or more if CGD has just switched windows."""
+        if not reports:
+            return False
+        row = [reports[-1]]
+        for report in reversed(reports[:-1]):
+            if row[-1] - report > HOLD:
+                break
+            row.append(report)
+        if row[-1] < self.settles_until:
+            return len(row) >= SETTLING_REPORTS and row[0] - row[-1] >= SETTLING_SPAN
+        return len(row) >= 2
+
+    def describe(self, reports: list[float], phase: str) -> str:
+        """For the list of actions. GNOME tells neither the device nor how far the mouse moved."""
+        since_own = f"{(reports[0] - self.last_own) * 1000:.0f}" if self._own else "none"
+        return (
+            f"source=gnome-idle-monitor phase={phase} reports={len(reports)} "
+            f"span_ms={(reports[-1] - reports[0]) * 1000:.0f} since_own_event_ms={since_own} "
+            f"last_own_event={self.last_kind or 'none'} "
+            f"after_window_switch={'yes' if reports[0] < self.settles_until else 'no'} "
+            "delta_px=unavailable"
+        )
 
 
 class Desktop:
@@ -82,15 +193,19 @@ class Desktop:
         self.stream = 0
         self.size = (0, 0)
         self.token = ""
-        self.last_own = 0.0  # when the last own event was sent
-        self.was_echoed = True  # whether GNOME has already counted it as activity
+        self.activity = Activity()
         self.last_user = 0.0  # when the user was last noticed
+        self.ignored: list[str] = []  # activity that was not from the user
+        self._is_nudged = False  # the pointer might have been moved a little
+        self._is_searching = False  # texts are meant for the overview
+        self._is_watching = threading.Event()
         self.position: tuple[float, float] | None = None
         self.has_clipboard = False
         self.clipboard_refused = False
         self._text = ""  # what a program gets when it pastes
         self._transfers = 0
         self._count = 0
+        self._quiet = HOLD
         self._signals: list[int] = []
 
     # D-Bus
@@ -135,13 +250,15 @@ class Desktop:
                 if self.stop.is_set():
                     raise Stopped("stop")
                 if time.monotonic() > deadline:
-                    raise Problem("Die Freigabe von GNOME wurde nicht beantwortet.")
+                    message = "Die Freigabe von GNOME wurde nicht beantwortet."
+                    raise Problem(message, "PORTAL_DENIED")
                 time.sleep(0.02)
         finally:
             self.bus.signal_unsubscribe(subscription)
         code, results = answers[0]
         if code:
-            raise Problem("Die Fernsteuerung wurde im Fenster von GNOME nicht erlaubt.")
+            message = "Die Fernsteuerung wurde im Fenster von GNOME nicht erlaubt."
+            raise Problem(message, "PORTAL_DENIED")
         return results
 
     def pump(self) -> None:
@@ -199,12 +316,14 @@ class Desktop:
                 raise Problem(
                     "Im Fenster von GNOME wurden Maus und Tastatur nicht freigegeben. Beim "
                     "nächsten Versuch fragt GNOME wieder: Wähle dort den Bildschirm und schalte "
-                    "„Fernzugriff zulassen“ ein."
+                    "„Fernzugriff zulassen“ ein.",
+                    "PORTAL_DENIED",
                 )
             if not results.get("streams"):
                 raise Problem(
                     "Im Fenster von GNOME wurde kein Bildschirm ausgewählt. Beim nächsten Versuch "
-                    "fragt GNOME wieder."
+                    "fragt GNOME wieder.",
+                    "PORTAL_DENIED",
                 )
         except BaseException:
             self.close()
@@ -214,6 +333,7 @@ class Desktop:
         self.token = results.get("restore_token", "")
         self.has_clipboard = bool(results.get("clipboard_enabled", False))
         self.position = None
+        self._is_watching.set()
         return {"token": self.token, "is_new": True}
 
     def _ended(self, *_: Any) -> None:
@@ -221,6 +341,7 @@ class Desktop:
         self.session = ""
 
     def close(self) -> dict[str, Any]:
+        self._is_watching.clear()
         self.pump()
         session, self.session = self.session, ""
         if session:
@@ -234,7 +355,7 @@ class Desktop:
     def _check_session(self) -> None:
         self.pump()
         if not self.session:
-            raise Stopped("closed")
+            raise Stopped("closed", "source=gnome-top-bar")
 
     # The user has priority
 
@@ -243,55 +364,94 @@ class Desktop:
         name = "org.gnome.Mutter.IdleMonitor"
         path = "/org/gnome/Mutter/IdleMonitor/Core"
         while True:
-            now = time.monotonic()
+            before = time.monotonic()
             idle = self.call(name, path, name, "GetIdletime")[0] / 1000
-            if time.monotonic() - now < 0.02:  # otherwise GNOME was busy: too inaccurate
-                return now - idle
+            after = time.monotonic()
+            if after - before < 0.02:  # otherwise GNOME was busy: too inaccurate
+                self.activity.report(before, idle, after)
+                return before - idle
             if self.stop.is_set():
                 raise Stopped("stop")
 
-    def check_user(self, since: float) -> None:
-        """Any activity that does not follow directly from an own event comes from the user."""
-        activity = self.last_activity()
-        if activity <= max(since, self.last_own) + DELAY:
-            self.was_echoed |= activity > self.last_own - 0.01
-            return
-        if not self.was_echoed and activity <= self.last_own + GRACE:
-            end = time.monotonic() + CONFIRM
-            while time.monotonic() < end:
-                time.sleep(0.01)
-                if self.last_activity() > activity + 0.08:
-                    break
-            else:
-                self.last_own = activity  # only a late echo
-                self.was_echoed = True
-                return
-        self.last_user = self.last_activity()
-        raise Stopped("user")
+    def watch(self) -> None:
+        """Runs in a thread, so that nothing is missed between two requests or while looking."""
+        context = self.glib.MainContext.new()
+        context.push_thread_default()
+
+        def changed(*event: Any) -> None:
+            if "InhibitedActions" in event[5].unpack()[1]:
+                self.activity.session_changed()
+
+        manager = "org.gnome.SessionManager"
+        self.bus.signal_subscribe(
+            manager, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+            "/org/gnome/SessionManager", None, 0, changed,
+        )  # fmt: skip
+        while True:
+            self._is_watching.wait()
+            while context.iteration(False):
+                pass
+            with suppress(self.glib.Error, Stopped):
+                self.last_activity()
+            time.sleep(SAMPLING)
+
+    def check_user(self, phase: str, quiet: float = HOLD) -> None:
+        """Hold still as long as it is unclear who was active, and give way to the user."""
+        activity = self.activity
+        while True:
+            self.last_activity()
+            reports, is_echoing = activity.foreign(activity.judged)
+            if activity.is_user(reports):
+                self.last_user = reports[-1]
+                raise Stopped("user", activity.describe(reports, phase))
+            if not (reports or is_echoing):
+                break
+            patience = quiet if reports and reports[-1] < activity.settles_until else HOLD
+            if reports and time.monotonic() - reports[-1] > patience:
+                self.ignored.append(activity.describe(reports, phase))
+                self._is_nudged = True
+                if self._is_searching and not self.read(*OVERVIEW):
+                    # What follows would be typed into the program in front.
+                    raise Stopped("user", activity.describe(reports, "overview_closed"))
+                activity.judged = time.monotonic()
+                break
+            if self.stop.is_set():
+                raise Stopped("stop")
+            self._check_session()
+            time.sleep(0.01)
 
     def wait_for_user(self, quiet: float, patience: float) -> None:
         """Wait until the user has not used mouse and keyboard for a while."""
         deadline = time.monotonic() + patience
         while True:
-            activity = self.last_activity()
-            if activity > self.last_own + (DELAY if self.was_echoed else GRACE):
-                self.last_user = activity
+            self.last_activity()
+            reports, _ = self.activity.foreign(self.activity.judged)
+            if reports:
+                self.last_user = max(self.last_user, reports[-1])
             if time.monotonic() - self.last_user >= quiet:
                 return
             if self.stop.is_set():
                 raise Stopped("stop")
             self._check_session()
             if time.monotonic() > deadline:
-                raise Stopped("user")
+                raise Stopped("user", self.activity.describe([self.last_user], "waiting"))
             time.sleep(0.05)
 
-    def listen(self, seconds: float, since: float) -> None:
+    def is_untouched(self) -> dict[str, Any]:
+        """Whether nobody has used mouse or keyboard since the last own event."""
+        if not self.session:
+            return {"is_untouched": False}
+        self.last_activity()
+        reports, _ = self.activity.foreign(self.activity.last_own)
+        return {"is_untouched": bool(self.activity.last_own) and not reports}
+
+    def listen(self, seconds: float) -> None:
         end = time.monotonic() + seconds
         while True:
             if self.stop.is_set():
                 raise Stopped("stop")
             self._check_session()
-            self.check_user(since)
+            self.check_user("during_input", self._quiet)
             rest = end - time.monotonic()
             if rest <= 0:
                 return
@@ -308,22 +468,24 @@ class Desktop:
         Otherwise, for example after a click on "Erlauben", it waits until they have finished.
         """
         self._check_session()
+        self.ignored, self._quiet, self._is_searching = [], quiet, False
         if goes_on:
-            self.check_user(0)
-        self.wait_for_user(quiet, patience)
-        since = time.monotonic()
+            self.check_user("between_inputs", quiet)
+        else:
+            self.wait_for_user(quiet, patience)
+        self.activity.judged = time.monotonic()
         held: list[list[Any]] = []
         count = 0
         try:
             for event in self._smooth(events):
                 if event[0] == "wait":
-                    self.listen(event[1] / 1000, since)
+                    self.listen(event[1] / 1000)
                     continue
                 if event[0] == "overview":
-                    self._overview(event[1], since)
+                    self._overview(event[1])
                     continue
                 if event[0] == "paste":
-                    self._paste(event[1], event[2], since)
+                    self._paste(event[1], event[2])
                     continue
                 if event[0] in ("key", "button"):
                     opposite = [event[0], event[1], 0]
@@ -333,51 +495,61 @@ class Desktop:
                         held.remove(opposite)
                 if self.stop.is_set():
                     raise Stopped("stop")
+                if event[:1] + event[2:] == ["button", 1] and self._is_nudged and self.position:
+                    self._send(["move", *self.position])
                 self._send(event)
                 count += 1
                 if count % BURST == 0 or event[0] in ("move", "button"):
-                    self.listen(DELAY + LISTEN if event[0] != "move" else 0.02, since)
-            self.listen(DELAY + LISTEN, since)
+                    self.listen(DELAY + LISTEN if event[0] != "move" else 0.02)
+            self.listen(DELAY + LISTEN)
         finally:
             for event in reversed(held):  # no key may stay pressed
                 if self.session:
                     self._send(event)
-        return {}
+        return {"ignored": self.ignored}
 
-    def _overview(self, opens: bool, since: float) -> None:
+    def _overview(self, opens: bool) -> None:
         """Open the overview, or wait until it has closed because a program was chosen in it.
 
         Nothing is typed before it is really open: that would end up in the program in front.
         """
-        shell = ("org.gnome.Shell", "/org/gnome/Shell", "org.gnome.Shell", "OverviewActive")
-        if opens and not self.read(*shell):
+        self.activity.settles_until = float("inf")
+        self._is_searching = False
+        try:
+            self._toggle_overview(opens)
+            self._is_searching = opens
+        finally:
+            self.activity.settles_until = time.monotonic() + SETTLING
+
+    def _toggle_overview(self, opens: bool) -> None:
+        if opens and not self.read(*OVERVIEW):
             for state in (1, 0):
                 self._send(["key", SUPER, state])
         end = time.monotonic() + OVERVIEW_SECONDS
-        while bool(self.read(*shell)) != opens:
+        while bool(self.read(*OVERVIEW)) != opens:
             if time.monotonic() > end:
                 if opens:
                     raise Problem("Die Übersicht von GNOME hat sich nicht geöffnet.")
                 for state in (1, 0):  # closes it again
                     self._send(["key", SUPER, state])
                 raise Problem("Die Suche von GNOME hat das Programm nicht gefunden.")
-            self.listen(0.05, since)
+            self.listen(0.05)
 
-    def _paste(self, text: str, shortcut: list[int], since: float) -> None:
+    def _paste(self, text: str, shortcut: list[int]) -> None:
         """Offer a text to the clipboard, and let the program in front take it from there."""
         self._text, self._transfers = text, 0
         types = self.glib.Variant("as", TEXT_TYPES)
         arguments = self.glib.Variant("(oa{sv})", (self.session, {"mime_types": types}))
         self.call(PORTAL, PORTAL_PATH, CLIPBOARD, "SetSelection", arguments)
-        self.listen(0.15, since)
+        self.listen(0.15)
         before = self._transfers  # GNOME itself may already have taken it
         for state, codes in ((1, shortcut), (0, list(reversed(shortcut)))):
             for code in codes:
                 self._send(["key", code, state])
         end = time.monotonic() + PASTE_SECONDS
         while self._transfers == before and time.monotonic() < end:
-            self.listen(0.05, since)
-        self.listen(0.3, since)
+            self.listen(0.05)
+        self.listen(0.3)
 
     def _hand_over(self, *event: Any) -> None:
         session, _, serial = event[5].unpack()
@@ -418,6 +590,7 @@ class Desktop:
                 method = "NotifyPointerMotionAbsolute"
                 arguments = variant("(oa{sv}udd)", (self.session, {}, self.stream, x, y))
                 self.position = (values[0], values[1])
+                self._is_nudged = False
             case "button":
                 method = "NotifyPointerButton"
                 arguments = variant("(oa{sv}iu)", (self.session, {}, *values))
@@ -434,10 +607,9 @@ class Desktop:
         except self.glib.Error as e:
             self.pump()
             if not self.session:
-                raise Stopped("closed") from e
+                raise Stopped("closed", "source=gnome-top-bar") from e
             raise Problem(f"GNOME hat eine Eingabe abgelehnt: {e.message}") from e
-        self.last_own = time.monotonic()
-        self.was_echoed = False
+        self.activity.sent(kind)
 
     # Looking
 
@@ -567,6 +739,8 @@ def _answer(desktop: Desktop, request: dict[str, Any]) -> dict[str, Any]:
             return desktop.play(
                 request["events"], request["quiet"], request["patience"], request["goes_on"]
             )
+        case "untouched":
+            return desktop.is_untouched()
         case "frame":
             return desktop.frame()
         case "close":
@@ -591,14 +765,15 @@ def main() -> None:
 
     threading.Thread(target=read, daemon=True).start()
     desktop = Desktop(stop)
+    threading.Thread(target=desktop.watch, daemon=True).start()
     while (request := requests.get()) is not None:
         stop.current = request["id"]
         try:
             answer = {"ok": _answer(desktop, request)}
         except Stopped as e:
-            answer = {"stopped": str(e)}
+            answer = {"stopped": str(e), "cause": e.cause}
         except Problem as e:
-            answer = {"problem": str(e)}
+            answer = {"problem": str(e), "code": e.code}
         except Exception as e:
             # Without details: they could contain what was typed.
             answer = {"problem": f"Die Steuerung von GNOME ist gescheitert ({type(e).__name__})."}

@@ -49,7 +49,13 @@ class Steering(Protocol):
         *,
         quiet: float,
         goes_on: bool,
-    ) -> None: ...
+    ) -> list[str]:
+        """Returns activity that was noticed, but not taken for the user."""
+        ...
+
+    def is_untouched(self) -> bool:
+        """Whether nobody has used mouse or keyboard since the last own event."""
+        ...
 
     def frame(self) -> bytes: ...
 
@@ -111,11 +117,14 @@ class Gnome:
         *,
         quiet: float,
         goes_on: bool,
-    ) -> None:
+    ) -> list[str]:
         request = {
             "op": "play", "events": events, "quiet": quiet, "goes_on": goes_on, "patience": 30,
         }  # fmt: skip
-        self._ask(request, cancelled, 60 + len(events) * 0.2)
+        return self._ask(request, cancelled, 60 + len(events) * 0.2)["ignored"]
+
+    def is_untouched(self) -> bool:
+        return self._ask({"op": "untouched"})["is_untouched"]
 
     def frame(self) -> bytes:
         return base64.b64decode(self._ask({"op": "frame"})["png"])
@@ -168,9 +177,11 @@ class Gnome:
                     break
         if (reason := answer.get("stopped")) is not None:
             message = STOPPED[reason]
-            raise ToolError(message) if reason == "stop" else Interrupted(message)
+            if reason == "stop":
+                raise ToolError(message)
+            raise Interrupted(message, "OVERRIDE_DETECTED", answer.get("cause", ""))
         if problem := answer.get("problem"):
-            raise ToolError(problem)
+            raise ToolError(problem, answer.get("code", ""))
         return answer["ok"]
 
     def _send(self, process: subprocess.Popen[str], request: dict[str, Any]) -> None:

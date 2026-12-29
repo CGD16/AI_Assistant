@@ -108,6 +108,7 @@ class Control:
     text: str = ""  # what is pressed, typed or clicked
     is_password: bool = False  # the cursor is in a password field
     enters: bool = False  # the text is followed by Enter
+    assumed: str = ""  # brought to the front by CGD, but does not tell whether it is there
     stays_local: bool = False  # the program calculates or edits, but cannot send anything
     needs_input: bool = True  # mouse, keyboard or screen, not only a message to the program
 
@@ -160,6 +161,7 @@ class ToolOutput:
     images: tuple[bytes, ...] = ()
     is_sensitive: bool = False  # contains what only the grant for the session has opened
     is_withheld: bool = False  # something protected was left out
+    code: str = ""  # technical reason of a failure, see `ToolError`
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,6 +227,8 @@ class Step:
     is_critical: bool = False
     is_blind: bool = False  # the program in front is unknown
     approval: str = ""  # stands for this one request; asking again gets a new one
+    asked_at: float = 0  # on the clock of `time.monotonic`
+    code: str = ""  # technical reason of a failure, see `ToolError`
     # Not saved either: the model only sees images while it answers this question.
     images: tuple[bytes, ...] = ()
     is_sensitive: bool = False  # what is saved leaves out the contents

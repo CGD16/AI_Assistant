@@ -59,6 +59,8 @@ class Settings(BaseSettings):
     # The working directory, which may always be read and changed.
     write_dir: Path = Field(default_factory=lambda: Path.home() / "cgd-workspace")
     approval_timeout_s: float = Field(default=1800, gt=0)
+    # After this, an approval request can only be permitted with a click, not by voice.
+    voice_approval_s: float = Field(default=300, gt=0)
     searxng_url: str = "http://127.0.0.1:8888"
     ollama_url: str = "http://127.0.0.1:11434"
     model: str = "qwen3.5:27b"

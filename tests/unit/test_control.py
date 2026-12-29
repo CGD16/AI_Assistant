@@ -140,10 +140,10 @@ def test_turning_control_off_stops_it_and_forgets_the_permission(bench: Bench):
     seen: list[bool] = []
     play = bench.desktop.play
 
-    def turned_off(events: Any, cancelled: Callable[[], bool], **how: Any) -> None:
+    def turned_off(events: Any, cancelled: Callable[[], bool], **how: Any) -> list[str]:
         bench.plugins.turn(CONTROL, False)
         seen.append(cancelled())
-        play(events, cancelled, **how)
+        return play(events, cancelled, **how)
 
     bench.desktop.play = turned_off
     bench.execute(action)
@@ -321,6 +321,7 @@ def test_the_user_interrupts_and_it_is_recorded(bench: Bench):
         bench.run("type_text", text="Ein privater Satz")
     entry = bench.log.latest(1)[0]
     assert entry["outcome"] == "durch Nutzer unterbrochen" and entry["app"] == "Firefox"
+    assert entry["cause"] == "OVERRIDE_DETECTED source=test"
     assert "privater" not in json.dumps(entry)
 
 
@@ -423,8 +424,9 @@ def test_a_program_that_does_not_tell_its_window_asks_and_then_works(
 ):
     bench.desktop.app = ""
     action = bench.prepare("type_text", text="xyz", app="Firefox")
-    with pytest.raises(ToolError, match="noch einmal auf.*Einschalten"):
+    with pytest.raises(ToolError, match="verrät aber nicht.*Einschalten") as failed:
         bench.execute(action)
+    assert failed.value.code == "FOCUS_UNKNOWN"
     assert ord("z") not in bench.pressed()
     again = bench.prepare("type_text", text="xyz", app="Firefox")
     assert bench.policy.decide(again, Exposure()).outcome == "ask"
@@ -628,3 +630,34 @@ def test_only_editors_that_can_contain_a_terminal_ask(
     monkeypatch.setattr(desktop, "installed", installed)
     assert bench.decide("type_text", text="Hallo", app="Texteditor").outcome == "allow"
     assert bench.decide("type_text", text="Hallo", app="VS Code").outcome == "ask"
+
+
+def test_a_program_that_does_not_tell_is_brought_up_only_once(bench: Bench, running: list[str]):
+    """Each time, the overview opens, which looked like an input of the user before."""
+    bench.desktop.app = ""
+    with pytest.raises(ToolError):
+        bench.run("type_text", text="a", app="Firefox")
+    bench.desktop.played.clear()
+    bench.desktop.is_touched = False  # the user has answered by voice
+    action = bench.prepare("type_text", text="xyz", app="Firefox")
+    assert action.control and action.control.assumed == "Firefox"
+    bench.execute(replace(action, approved=True))
+    assert bench.pressed() == [ord(c) for c in "xyz"]
+    bench.desktop.is_touched = True  # with a click in the window of CGD
+    bench.run("type_text", text="b", app="Firefox")
+    assert ["overview", True] in bench.desktop.played
+
+
+def test_the_fallback_for_unknown_windows_does_not_replace_other_questions(
+    bench: Bench, running: list[str]
+):
+    bench.desktop.app = ""
+    with pytest.raises(ToolError):
+        bench.run("press_keys", keys="ctrl+l", app="Firefox")
+    decision = bench.decide("type_text", text="wetter", app="Firefox", then_press="enter")
+    assert (decision.grant, decision.grantable) == ("assumed Firefox", True)
+    assert "Firefox verrät nicht" in decision.reason and decision.is_blind
+    assert not bench.decide("press_keys", keys="delete", app="Firefox").grantable
+    bench.exposure = Exposure(private=True)
+    decision = bench.decide("type_text", text="wetter", app="Firefox", then_press="enter")
+    assert "etwas Privates" in decision.reason and not decision.grantable

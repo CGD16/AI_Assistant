@@ -118,6 +118,10 @@ DECIDED = {
     "enable": "Plugin eingeschaltet",
     "deny": "abgelehnt",
 }
+GOING_ON = "going on"
+FOCUS_UNKNOWN = "FOCUS_UNKNOWN"
+MAX_TRIES = 2  # for the same step on the desktop, and for interruptions, within one answer
+STILL_UNKNOWN = "Das Programm im Vordergrund ist weiterhin nicht erkennbar, auch kein Passwortfeld."
 HIDDEN = "[Zugangsdaten entfernt]"
 
 Send = Callable[[p.ServerEvent], None]
@@ -131,6 +135,7 @@ class _Answer:
     decision: str  # "once", "task", "enable" or "deny"
     reason: str = "Der Nutzer hat das abgelehnt."
     secret: str = field(default="", repr=False)
+    is_expired: bool = False  # nobody has decided anything
 
 
 @dataclass(eq=False, slots=True)
@@ -146,6 +151,7 @@ class _Running:
     )
     offer: Grant | None = None  # what to ask the user for at the end
     is_about_grant: bool = False
+    explained: set[str] = field(default_factory=set[str])  # hints about unknown windows
     is_outdated: bool = False  # clients still show what may no longer be seen
     granted: set[str] = field(default_factory=set[str])  # tools approved for the whole task
     refused: set[str] = field(default_factory=set[str])  # exact calls the user has refused
@@ -390,6 +396,8 @@ class Orchestrator:
         if decision != "deny":
             if step.plugin or step.needs_secret:
                 raise RequestError("Das geht nur per Klick.")
+            if time.monotonic() - step.asked_at > self._settings.voice_approval_s:
+                raise RequestError("Diese Frage ist schon älter. Erlauben geht nur noch per Klick.")
             if step.is_critical and not may_be_critical:
                 raise RequestError("Das ist eine kritische Aktion. Erlauben geht nur per Klick.")
             if step.is_critical and not spoken.is_explicit:
@@ -563,6 +571,16 @@ class Orchestrator:
 
     async def _run_step(self, running: _Running, step: Step) -> Step:
         """Validate, authorise and execute one call. Every outcome becomes a result."""
+        step = await self._try_step(running, step, is_first=True)
+        if step.code == FOCUS_UNKNOWN and step.state is StepState.RUNNING:
+            # The program is open, but does not tell. Knowing that, the policy may ask the user.
+            step = await self._try_step(running, replace(step, code=""), is_first=False)
+        if step.state is StepState.INTERRUPTED:
+            # The situation has changed, so an old "no" does not answer the next question.
+            running.refused.clear()
+        return step
+
+    async def _try_step(self, running: _Running, step: Step, *, is_first: bool) -> Step:
         call = step.call
         while True:
             grant = self._grants.grant(running.ref.session_id)
@@ -573,6 +591,8 @@ class Orchestrator:
             except ToolError as e:
                 return self._put_step(running, step, StepState.ERROR, str(e))
             step = replace(step, title=action.title, detail=action.detail)
+            if action.control and (reason := _gives_up(running.steps, call)):
+                return self._put_step(running, step, StepState.ERROR, reason)
 
             # Computed for every call, as the previous one may have brought in something new.
             exposure = replace(_exposure(running.steps, running.earlier), grant=grant)
@@ -595,23 +615,27 @@ class Orchestrator:
             key = _refusal_key(action, decision, exposure)
             if key in running.refused:
                 reason = "Das hat der Nutzer schon abgelehnt."
+                if key == GOING_ON:
+                    reason = "Der Nutzer wollte nach der Unterbrechung nicht weitermachen."
                 return self._put_step(running, step, StepState.DENIED, reason)
             plugin = self._plugins.state(decision.plugin).name if decision.plugin else ""
             needs_secret = action.control is not None and action.control.kind == "secret"
             step = replace(
                 step,
-                warning=decision.reason,
+                warning=self._hint(running, decision),
                 grantable=decision.grantable,
                 plugin=plugin,
                 needs_secret=needs_secret and not plugin,
                 is_critical=decision.is_critical,
                 is_blind=decision.is_blind,
                 approval=token_hex(8),
+                asked_at=time.monotonic(),
             )
             step = self._put_step(running, step, StepState.WAITING)
             answer = await self._ask(running, step)
             if answer.decision == "deny":
-                running.refused.add(key)
+                if not answer.is_expired:
+                    running.refused.add(key)
                 return self._put_step(running, step, StepState.DENIED, answer.reason)
             if decision.plugin:
                 try:
@@ -621,14 +645,28 @@ class Orchestrator:
                 continue  # with the plugin turned on, there is more to see and to decide
             if self._grants.grant(running.ref.session_id) != action.grant:
                 continue  # what the user has seen may no longer be permitted
-            if answer.decision == "task" and decision.grantable:
+            is_assumed = action.control is not None and bool(action.control.assumed)
+            # The question says that the answer covers the program for this task.
+            covers_program = decision.is_blind and is_assumed and not decision.is_critical
+            if (answer.decision == "task" or covers_program) and decision.grantable:
                 running.granted.add(key_word)
             action = replace(action, approved=True, secret=answer.secret)
             break
         if action.is_sensitive and not action.control:
             self._grants.record(call.name, action.title)
         step = self._put_step(running, step, StepState.RUNNING)
-        return await self._execute(running, step, action)
+        asks_next = is_first and call.name in ("type_text", "press_keys")
+        return await self._execute(running, step, action, asks_next=asks_next)
+
+    def _hint(self, running: _Running, decision: Decision) -> str:
+        """The long explanation about windows appears only once in a task."""
+        if not decision.is_blind:
+            return decision.reason
+        kind = decision.grant or "control"
+        if kind in running.explained:
+            return STILL_UNKNOWN
+        running.explained.add(kind)
+        return decision.reason
 
     async def _ask(self, running: _Running, step: Step) -> _Answer:
         waiting: asyncio.Future[_Answer] = asyncio.get_running_loop().create_future()
@@ -637,14 +675,17 @@ class Orchestrator:
             async with asyncio.timeout(self._settings.approval_timeout_s):
                 return await waiting
         except TimeoutError:
-            return _Answer("deny", "Die Anfrage ist ohne Antwort abgelaufen.")
+            return _Answer("deny", "Die Anfrage ist ohne Antwort abgelaufen.", is_expired=True)
         except asyncio.CancelledError:
             self._put_step(running, step, StepState.DENIED, "Vom Nutzer abgebrochen.")
             raise
         finally:
             del running.approvals[step.id]
 
-    async def _execute(self, running: _Running, step: Step, action: Action) -> Step:
+    async def _execute(
+        self, running: _Running, step: Step, action: Action, *, asks_next: bool = False
+    ) -> Step:
+        """With `asks_next`, an unknown window is no failure yet: the user is asked next."""
         undo = ""
         stop = threading.Event()
 
@@ -657,8 +698,10 @@ class Orchestrator:
             try:
                 return StepState.OK, self._toolbox.execute(action, save_undo, stop.is_set)
             except Interrupted as e:
-                return StepState.INTERRUPTED, ToolOutput(str(e))
-            except (ToolError, StorageError) as e:
+                return StepState.INTERRUPTED, _failure(e)
+            except ToolError as e:
+                return StepState.ERROR, _failure(e)
+            except StorageError as e:
                 return StepState.ERROR, ToolOutput(str(e))
             except Exception as e:
                 # The message of an unknown error may contain what was read.
@@ -681,10 +724,13 @@ class Orchestrator:
                 cancelled = True
                 stop.set()
         state, output = self._still_permitted(running, action, *job.result())
+        if asks_next and output.code == FOCUS_UNKNOWN and not cancelled:
+            return replace(step, code=output.code)
         result, images = fitting(output, self._result_budget(running))
         # A failed change has either not begun or can still be reversed by hand.
         step = replace(step, state=state, result=result, undo=undo if state is StepState.OK else "")
         step = replace(step, origin=output.origin, links=output.links, images=images)
+        step = replace(step, code=output.code)
         step = replace(step, is_sensitive=step.is_sensitive or output.is_sensitive)
         step = self._change_step(running, step)
         if cancelled:
@@ -909,12 +955,30 @@ def _was_interrupted(steps: Sequence[Step]) -> bool:
     return False
 
 
+def _failure(e: ToolError) -> ToolOutput:
+    return ToolOutput(f"{e} [{e.code}]" if e.code else str(e), code=e.code)
+
+
+def _gives_up(steps: Sequence[Step], call: ToolCall) -> str:
+    """Why a step on the desktop is not tried again in this answer, or an empty text."""
+    same = [s for s in steps if s.call == call and s.id]
+    failed = sum(s.state in (StepState.ERROR, StepState.INTERRUPTED) for s in same)
+    interrupted = sum(s.code == "OVERRIDE_DETECTED" for s in steps)
+    if failed < MAX_TRIES and interrupted < MAX_TRIES:
+        return ""
+    return (
+        f"Nicht noch einmal versucht: Das ist in dieser Antwort schon {MAX_TRIES}-mal gescheitert. "
+        "Der Nutzer hat nichts abgelehnt. Sag ihm in einem Satz, woran es lag, und versuche es "
+        "erst wieder, wenn er darum bittet. [RETRY_LIMIT]"
+    )
+
+
 def _refusal_key(action: Action, decision: Decision, exposure: Exposure) -> str:
     """What the user need not refuse again in this answer."""
     if decision.plugin:
         return f"plugin {decision.plugin}"
     if exposure.was_interrupted and action.control:
-        return "going on"
+        return GOING_ON
     return json.dumps([action.call.name, dict(action.call.arguments)], sort_keys=True)
 
 

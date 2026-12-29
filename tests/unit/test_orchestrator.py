@@ -1194,3 +1194,98 @@ def test_asking_again_for_the_same_step_is_a_new_request(store: SqliteStore, tmp
 
     run(store, model, scenario, FakeDesktop(["Hallo"], ""))
     assert store.turns(1)[0].steps[0].state is StepState.OK
+
+
+# Failures on the desktop are no refusals
+
+
+def test_a_window_that_does_not_tell_asks_once_and_the_task_goes_on(
+    store: SqliteStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    turned_on(tmp_path)
+    firefox = App(
+        Path("/f.desktop"), "Firefox", frozenset({"firefox"}), frozenset({"WebBrowser"}), "firefox"
+    )
+    monkeypatch.setattr(control, "find", lambda name: firefox)  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
+    monkeypatch.setattr(control, "is_running", lambda app: True)  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
+    monkeypatch.setattr(control, "SWITCH_SECONDS", 0.1)
+    monkeypatch.setattr(control, "SETTLE_SECONDS", 0)
+    model = FakeModel(
+        request("press_keys", keys="ctrl+l", app="Firefox"),
+        request("type_text", text="wetter", app="Firefox", then_press="enter"),
+        [TextDelta("Erledigt."), END],
+    )
+    asked: list[p.StepView] = []
+
+    async def scenario(o: Orchestrator) -> None:
+        client = start(o)
+        step = await waiting(client)
+        asked.append(step)
+        o.answer_aloud(client, step.id, step.approval, "Ja, mach das.", may_be_critical=False)
+        await client.finished()
+        states = [e.step.state for e in client.events if isinstance(e, p.StepChanged)]
+        assert states.count(StepState.WAITING) == 1 and StepState.ERROR not in states
+
+    desktop = FakeDesktop(["Seite"], "")
+    run(store, model, scenario, desktop)
+    assert "Firefox verrät nicht" in asked[0].warning
+    assert [s.state for s in store.turns(1)[0].steps] == [StepState.OK] * 2
+    assert ["key", ord("w"), 1] in desktop.played
+
+
+def test_an_interruption_drops_old_refusals_and_is_not_repeated_endlessly(
+    store: SqliteStore, tmp_path: Path
+):
+    turned_on(tmp_path)
+    desktop = FakeDesktop(["Seite"], "Rechner")
+    delete, reload = request("press_keys", keys="delete"), request("press_keys", keys="f5")
+    model = FakeModel(delete, reload, delete, reload, reload, [TextDelta("Es ging nicht."), END])
+
+    async def scenario(o: Orchestrator) -> None:
+        client = start(o)
+        first = await waiting(client)
+        desktop.user_is_active = True
+        o.decide(client, first.id, "deny")
+        second = await waiting(client, after=first)  # asked anew instead of refused by itself
+        assert "weitermachen" in second.warning
+        o.decide(client, second.id, "once")
+        await client.finished()
+
+    run(store, model, scenario, desktop)
+    steps = store.turns(1)[0].steps
+    interrupted, error = StepState.INTERRUPTED, StepState.ERROR
+    assert [s.state for s in steps] == [StepState.DENIED, interrupted, interrupted, error, error]
+    assert "OVERRIDE_DETECTED" in steps[1].result
+    assert "RETRY_LIMIT" in steps[3].result and "nichts abgelehnt" in steps[3].result
+
+
+def test_an_expired_question_is_no_refusal(store: SqliteStore, workspace: Path):
+    (workspace / "a").write_text("alt")
+    model = FakeModel([write("a"), END], [write("a"), END], [TextDelta("Gut."), END])
+
+    async def scenario(o: Orchestrator) -> None:
+        client = start(o)
+        first = await waiting(client)
+        second = await waiting(client, after=first)
+        o.decide(client, second.id, "once")
+        await client.finished()
+
+    run(store, model, scenario, approval_timeout_s=0.3)
+    assert (workspace / "a").read_text() == "neu"
+
+
+def test_a_voice_approval_expires_but_a_click_still_works(store: SqliteStore, workspace: Path):
+    (workspace / "a").write_text("alt")
+    model = FakeModel([write("a"), END], [TextDelta("Gut."), END])
+
+    async def scenario(o: Orchestrator) -> None:
+        client = start(o)
+        step = await waiting(client)
+        await asyncio.sleep(0.05)
+        with pytest.raises(RequestError, match="nur noch per Klick"):
+            o.answer_aloud(client, step.id, step.approval, "Ja", may_be_critical=False)
+        o.decide(client, step.id, "once", approval=step.approval)
+        await client.finished()
+
+    run(store, model, scenario, voice_approval_s=0.01)
+    assert (workspace / "a").read_text() == "neu"

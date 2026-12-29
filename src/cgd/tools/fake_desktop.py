@@ -24,6 +24,7 @@ class FakeDesktop:
         self.is_started = False
         self.has_clipboard = True
         self.was_forgotten = False
+        self.is_touched = True  # since the last own event; the user has answered a question
         self.on_play: Callable[[list[list[Any]]], None] = lambda events: None
 
     def status(self) -> dict[str, Any]:
@@ -49,12 +50,16 @@ class FakeDesktop:
         *,
         quiet: float,
         goes_on: bool,
-    ) -> None:
+    ) -> list[str]:
         self.went_on.append(goes_on)
         if self.user_is_active:
-            raise Interrupted(STOPPED["user"])
+            raise Interrupted(STOPPED["user"], "OVERRIDE_DETECTED", "source=test")
         self.played += events
         self.on_play(events)
+        return []
+
+    def is_untouched(self) -> bool:
+        return not self.is_touched
 
     def frame(self) -> bytes:
         image = Image.new("RGB", (900, 500), "white")

@@ -3,6 +3,7 @@
 Runs with the Python of the system. In its folder, touching the file "user" is an input of the
 user, "closed" ends the session, and "refuse" makes the dialog say no. With "slow", GNOME notices
 own events late, as while it opens the overview, and with "clipboard", the user permits that too.
+Touching "inhibit" lets a program stop keeping the screen on, which GNOME counts as activity.
 """
 
 import json
@@ -158,6 +159,16 @@ def read(*event: Any) -> Any:
 
 
 def watch() -> bool:
+    if (FOLDER / "inhibit").exists():
+        (FOLDER / "inhibit").unlink()
+        notice()
+        changed = {"InhibitedActions": GLib.Variant("u", 0)}
+        name = "org.gnome.SessionManager"
+        body = GLib.Variant("(sa{sv}as)", (name, changed, []))
+        bus.emit_signal(
+            None, "/org/gnome/SessionManager", "org.freedesktop.DBus.Properties",
+            "PropertiesChanged", body,
+        )  # fmt: skip
     if (FOLDER / "closed").exists():
         (FOLDER / "closed").unlink()
         for session, sender in sessions.items():
@@ -174,6 +185,7 @@ for interface in Gio.DBusNodeInfo.new_for_xml(IDLE_XML).interfaces:
 for interface in Gio.DBusNodeInfo.new_for_xml(SHELL_XML).interfaces:
     bus.register_object("/org/gnome/Shell", interface, called, read, None)
 Gio.bus_own_name_on_connection(bus, "org.gnome.Shell", 0, None, None)
+Gio.bus_own_name_on_connection(bus, "org.gnome.SessionManager", 0, None, None)
 Gio.bus_own_name_on_connection(bus, "org.freedesktop.portal.Desktop", 0, None, None)
 Gio.bus_own_name_on_connection(bus, "org.gnome.Mutter.IdleMonitor", 0, None, None)
 GLib.timeout_add(20, watch)

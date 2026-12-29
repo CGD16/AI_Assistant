@@ -916,6 +916,7 @@ function showPlugins({ plugins, actions }) {
   $("actions-taken").querySelector("ul").replaceChildren(...(actions.length
     ? actions.map((a) => {
       const item = el("li", "", `${a.action} · ${a.app}: ${a.outcome}${{ click: " (per Klick)", voice: " (per Stimme)" }[a.source] ?? ""}`);
+      if (a.cause) item.append(el("small", "cause", a.cause));
       item.prepend(el("time", "", new Date(a.time).toLocaleString("de-DE", {
         day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
       })));

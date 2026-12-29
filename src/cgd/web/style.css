@@ -127,6 +127,7 @@ textarea { width: 100%; resize: none; max-height: 40vh; padding: .7rem .9rem; bo
 .step-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .6rem; }
 .step-actions button { padding: .3rem .75rem; }
 dialog { max-width: 28rem; border: 1px solid var(--line); border-radius: 12px; padding: 1.1rem 1.35rem; color: inherit; background: var(--bg); }
+#actions-taken .cause { display: block; color: var(--muted); font: .75rem/1.4 ui-monospace, monospace; overflow-wrap: anywhere; }
 dialog::backdrop { background: rgb(0 0 0 / .4); }
 dialog h2 { margin: 0; font-size: 1.05rem; }
 dialog p { margin: .6rem 0; overflow-wrap: anywhere; }

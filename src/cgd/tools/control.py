@@ -167,6 +167,7 @@ class ControlTools:
         self._stops: Callable[[], bool] = lambda: False
         self._grant: Grant | None = None  # for the action that is being carried out
         self._chosen: App | None = None  # brought to the front, but does not tell its name
+        self._ignored: list[str] = []  # activity that was not taken for the user
         self._futile = 0  # inputs in a row without any visible effect
         self._last_use = float("-inf")
         self._lock = threading.Lock()
@@ -252,6 +253,7 @@ class ControlTools:
             is_password,
             enters=isinstance(arguments, TypeText) and arguments.then_press == "enter",
             stays_local=bool(app) and _stays_local(target or identify(app, 0)),
+            assumed=self._chosen.name if self._chosen and not app else "",
         )
         risk = Risk.READ if kind == "look" else Risk.REVERSIBLE
         return Action(call, risk, title, detail, control=wanted, plugin=plugin)
@@ -330,23 +332,27 @@ class ControlTools:
             # The user may also turn a plugin off in the middle.
             return cancelled() or not all(map(self._plugins.is_on, needed))
 
-        outcome = "fehlgeschlagen"
+        outcome, cause = "fehlgeschlagen", ""
+        self._ignored = []
         try:
             with self._lock:
                 output = self._carry_out(action, action.control, arguments, stops)
             outcome = "erledigt"
             return output
-        except Interrupted:
-            outcome = "durch Nutzer unterbrochen"
+        except Interrupted as e:
+            outcome, cause = "durch Nutzer unterbrochen", f"{e.code} {e.cause}".strip()
             raise
-        except ToolError:
-            outcome = "abgebrochen" if stops() else outcome
+        except ToolError as e:
+            outcome, cause = "abgebrochen" if stops() else outcome, e.code
             raise
         finally:
             title = without_secrets(action.title)
             if action.is_sensitive:
                 title = re.sub(r"„[^“]*“", "„…“", title)
-            self._log.add(title, action.control.app or "unbekannt", outcome)
+            app = action.control.app or action.control.assumed or "unbekannt"
+            for ignored in self._ignored:
+                self._log.add("Aktivität ohne Eingriff", app, "ignoriert", cause=ignored)
+            self._log.add(title, app, outcome, cause=cause)
 
     def _carry_out(
         self, action: Action, wanted: Control, arguments: Steps, stops: Callable[[], bool]
@@ -401,7 +407,8 @@ class ControlTools:
                 if self._focus()[0] != app.name:
                     raise ToolError(
                         f"CGD kann nicht sicher erkennen, ob {app.name} im Vordergrund ist, "
-                        f"und schließt deshalb nichts. {NOT_TELLING}"
+                        f"und schließt deshalb nichts. {NOT_TELLING}",
+                        "FOCUS_UNKNOWN",
                     )
                 with _step("Schließen"):
                     self._play(_pressed("alt+f4"))
@@ -470,7 +477,9 @@ class ControlTools:
         self._last_use = time.monotonic() + len(events)  # for as long as it lasts
         try:
             goes_on, self._goes_on = self._goes_on, True
-            self._steering.play(events, self._stops, quiet=self._pause, goes_on=goes_on)
+            self._ignored += self._steering.play(
+                events, self._stops, quiet=self._pause, goes_on=goes_on
+            )
             self._turn = self._current_turn
         finally:
             self._last_use = time.monotonic()
@@ -492,8 +501,8 @@ class ControlTools:
         if app and wanted.app and not name:
             raise ToolError(
                 f"{app.name} ist offen, verrät aber nicht, ob es im Vordergrund ist und ob der "
-                "Cursor in einem Passwortfeld steht. Eingegeben wurde noch nichts. Rufe dieselbe "
-                f"Funktion noch einmal auf, dann wird der Nutzer gefragt. {NOT_TELLING}"
+                f"Cursor in einem Passwortfeld steht. Eingegeben wurde noch nichts. {NOT_TELLING}",
+                "FOCUS_UNKNOWN",
             )
         if name != wanted.app or is_password != wanted.is_password:
             raise ToolError(
@@ -543,8 +552,12 @@ class ControlTools:
 
         Other programs may not switch windows directly, so this uses the search of GNOME.
         """
-        if not self._own_focus and self._focus()[0] == app.name:
-            return
+        if not self._own_focus:
+            name = self._focus()[0]
+            if name == app.name:
+                return
+            if not name and self._chosen == app and self._steering.is_untouched():
+                return  # CGD has put it there itself, and nobody has done anything since
         is_new = not is_running(app)
         if is_new:
             start(app)
@@ -762,7 +775,7 @@ def _step(name: str) -> Generator[None]:
     try:
         yield
     except ToolError as e:
-        raise type(e)(f"Gescheitert beim Schritt „{name}“: {e}") from e
+        raise type(e)(f"Gescheitert beim Schritt „{name}“: {e}", e.code, e.cause) from e
 
 
 def _sleep(seconds: float, stops: Callable[[], bool]) -> None:

@@ -73,6 +73,13 @@ SENSITIVE_TEXT = (
     "Der Text kann sensible Daten aus dieser Sitzung enthalten. Prüfe Text und Programm: Manche "
     "Programme speichern ihn oder geben ihn weiter."
 )
+ASSUMED_APP = (
+    "{app} verrät nicht, ob es im Vordergrund ist und ob der Cursor in einem Passwortfeld steht. "
+    "CGD hat es selbst nach vorn geholt und geht davon aus, dass es dort ist. Prüfe, dass dort "
+    "nichts Vertrauliches offen ist. Deine Erlaubnis gilt für {app} bis zum Ende dieser Aufgabe. "
+    "Abhilfe: unter „Einstellungen → Plugins“ das Erkennen der Fenster einschalten und das "
+    "Programm neu starten."
+)
 UNKNOWN_APP = (
     "CGD kann nicht erkennen, welches Programm im Vordergrund ist. Prüfe selbst, dass dort nichts "
     "Vertrauliches offen ist. Abhilfe: unter „Einstellungen → Plugins“ das Erkennen der Fenster "
@@ -115,7 +122,7 @@ def _decide(action: Action, wanted: Control, exposure: Exposure) -> Decision:
             is_critical=True,
         )
     if wanted.kind in ("look", "scroll", "switch"):
-        return Decision("allow") if wanted.app else _ask_blindly()
+        return Decision("allow") if wanted.app else _ask_blindly(wanted)
     return _input(action, wanted, exposure)
 
 
@@ -123,7 +130,7 @@ def _input(action: Action, wanted: Control, exposure: Exposure) -> Decision:
     """Clicks and keys."""
     decision = _single_input(action, wanted, exposure)
     if wanted.kind == "click" and BULK.search(wanted.text):
-        return replace(decision, is_critical=True)
+        return replace(decision, is_critical=True, grantable=False)
     return decision
 
 
@@ -134,7 +141,7 @@ def _single_input(action: Action, wanted: Control, exposure: Exposure) -> Decisi
         reason = "Was hier eingegeben wird, kann im Terminal als Befehl laufen."
         return _ask_once(reason, is_critical=True)
     if wanted.kind == "text":
-        if not wanted.app:
+        if not (wanted.app or wanted.assumed):
             reason = f"{UNKNOWN_APP} Auch ein Passwortfeld würde CGD nicht erkennen."
             return replace(_ask_once(reason), is_blind=True)
         if exposure.private and is_sending:
@@ -164,7 +171,7 @@ def _single_input(action: Action, wanted: Control, exposure: Exposure) -> Decisi
         )
     if writes and action.plugin == "editor" and not wanted.stays_local:
         return _ask_for_task("Im Code-Editor kann auch ein Terminal aktiv sein.")
-    return Decision("allow") if wanted.app else _ask_blindly()
+    return Decision("allow") if wanted.app else _ask_blindly(wanted)
 
 
 def is_own(app: str, window: str) -> bool:
@@ -203,9 +210,9 @@ def _is_forbidden(wanted: Control, grant: Grant | None) -> bool:
     open_ = grant.on_screen if grant and wanted.kind in ("look", "scroll", "switch") else None
     if SYSTEM_DIALOGS.search(wanted.app):
         return True
-    if (VAULTS.search(wanted.app) or LOGIN_WINDOWS.search(wanted.window)) and not (
-        open_ and open_.logins
-    ):
+    if (
+        VAULTS.search(wanted.app or wanted.assumed) or LOGIN_WINDOWS.search(wanted.window)
+    ) and not (open_ and open_.logins):
         return True
     return bool(MONEY_WINDOWS.search(wanted.window)) and not (open_ and open_.finances)
 
@@ -229,5 +236,9 @@ def _ask_for_task(reason: str) -> Decision:
     return Decision("ask", reason, grant="control")
 
 
-def _ask_blindly() -> Decision:
+def _ask_blindly(wanted: Control) -> Decision:
+    if wanted.assumed:
+        # The fallback: one answer covers this program, but nothing for which other rules ask.
+        reason = ASSUMED_APP.format(app=wanted.assumed)
+        return Decision("ask", reason, grant=f"assumed {wanted.assumed}", is_blind=True)
     return replace(_ask_for_task(UNKNOWN_APP), is_blind=True)

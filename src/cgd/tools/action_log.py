@@ -21,7 +21,7 @@ class ActionLog:
         self._file = file
         self._lock = threading.Lock()
 
-    def add(self, action: str, app: str, outcome: str, source: str = "") -> None:
+    def add(self, action: str, app: str, outcome: str, source: str = "", cause: str = "") -> None:
         entry = {
             "time": datetime.now().astimezone().isoformat(timespec="seconds"),
             "action": action[:200],
@@ -30,6 +30,8 @@ class ActionLog:
         }
         if source:
             entry["source"] = source
+        if cause:
+            entry["cause"] = cause[:400]
         with self._lock:
             try:
                 if self._file.is_file() and self._file.stat().st_size > MAX_BYTES:

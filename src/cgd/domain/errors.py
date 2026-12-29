@@ -7,7 +7,16 @@ class RequestError(Exception):
 
 
 class ToolError(Exception):
-    """A tool could not do its work. The message is shown to the user and to the model."""
+    """A tool could not do its work. The message is shown to the user and to the model.
+
+    `code` names technical reasons, which are no decision of the user: FOCUS_UNKNOWN,
+    OVERRIDE_DETECTED, PORTAL_DENIED, RETRY_LIMIT. `cause` is only for the list of actions.
+    """
+
+    def __init__(self, message: str = "", code: str = "", cause: str = ""):
+        super().__init__(message)
+        self.code = code
+        self.cause = cause
 
 
 class Interrupted(ToolError):
