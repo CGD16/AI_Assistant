@@ -6,7 +6,7 @@ CGD is a personal AI assistant designed to go beyond traditional chatbot capabil
 
 The long-term vision is to develop an AI system that acts as an intelligent interface between the user and their digital environment.
 
-**Status:** Phases 2 and 3 are complete, Phase 1 almost, and Phases 4 and 7 have begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. It carries out everyday requests by itself and asks only before something that cannot be taken back, such as deleting or sending. If you turn it on, it also operates other programs with mouse and keyboard, and lets go as soon as you touch them yourself. Passwords and other sensitive data stay closed unless you open them for one conversation. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
+**Status:** Phases 2 and 3 are complete, Phase 1 almost, and Phases 4 and 7 have begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. It carries out everyday requests by itself and asks only before something that cannot be taken back, such as deleting or sending. If you turn it on, it also operates any other program with mouse and keyboard, across several windows, checks whether each click had an effect, and lets go as soon as you touch them yourself. Passwords and other sensitive data stay closed unless you open them for one conversation. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
 
 ---
 
@@ -276,6 +276,8 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 - [x] Run programs in a sandbox.
 - [x] Switch areas of the computer on and off as plugins.
 - [x] Operate programs with mouse and keyboard.
+- [x] Check the effect of every click, and stop repeating what does not work.
+- [x] Know and operate several windows.
 - [x] Open sensitive data for one session only.
 
 **Expected result:** CGD can execute practical tasks instead of only generating responses.
@@ -552,6 +554,7 @@ Say what you want in everyday language. CGD chooses the tools, a file name, a fi
 | "Räum meine Downloads auf" | looks at the folder, creates subfolders and moves the files |
 | "Recherchiere … und speichere mir eine Notiz" | searches, reads pages, saves a note with sources |
 | "Wie viel Speicherplatz habe ich noch?" | checks the state of the computer |
+| "Öffne Gmail und fass mir die erste Nachricht zusammen" | opens the page, clicks on the mail, and reads it once it is really open; needs [mouse and keyboard control](#operating-programs-with-mouse-and-keyboard) |
 | "Lösch alle Rechnungen in meinen Downloads" | shows the list and waits for your approval |
 
 - Python, JSON, TOML and shell files with syntax errors are not saved; the assistant has to correct them first. Libraries that a Python program needs but that are missing are pointed out. Whether a program does what you want is not guaranteed.
@@ -603,7 +606,7 @@ When a card asks for approval, you can click or answer aloud: in the conversatio
 
 | You say | What happens |
 |---|---|
-| "Ja, mach das", "Erlauben", "Du darfst das", "Du hast meine Erlaubnis", "Ich stimme zu", "Leg los", "Das ist in Ordnung" | permits this one step |
+| "Ja, mach das", "Erlauben", "Du darfst das", "Du hast meine Erlaubnis", "Ich stimme zu", "Leg los", "Das ist in Ordnung" | permits this one step; if CGD cannot tell which program is in front, the whole task, unless you say "Ja, nur einmal" |
 | "Für diese Aufgabe erlauben", "Für diese Sitzung erlauben" | permits steps of this kind until the task ends or you leave the conversation, if the card offers it, otherwise only this step |
 | "Nein", "Ablehnen", "Abbrechen", "Du darfst das nicht", "Lieber nicht" | refuses the step; CGD goes on without it |
 | "Stopp" | ends the whole task |
@@ -615,7 +618,7 @@ When a card asks for approval, you can click or answer aloud: in the conversatio
 - Each request can be answered once, whether by click or by voice. The list of actions in the settings shows which of the two it was.
 - CGD cannot tell voices apart. While it listens, anyone in the room, or a video, could answer. What counts as critical is recognised by texts on the screen and has gaps.
 
-If CGD cannot tell which program is in front, the card has a button *Plugins öffnen*, which leads to the switch for recognising windows. The request stays open meanwhile.
+If CGD cannot tell which program is in front, the card offers *Für diese Aufgabe erlauben* first and *Nur diesen Schritt* beside it. It also has a button *Plugins öffnen*, which leads to the switch for recognising windows. The request stays open meanwhile.
 
 ### Adding files to a message
 
@@ -673,9 +676,10 @@ Opening a program is only the first step. The assistant brings its window to the
 This works in every application, not only in browsers: mail programs, file managers, editors, office programs, terminals. If something has to be opened or clicked, the assistant does it instead of telling you where to click. For example "Öffne die erste E-Mail und fass sie zusammen":
 
 - **A click counts only if something has happened.** The assistant first moves the pointer, then compares the screen before and after the click, so that a line that only lights up under the pointer is no success. If a mail did not open, the step fails with `NO_STATE_CHANGE`.
-- **No endless repeating.** After a failed click, one other way is tried. Then this target is blocked as long as the screen looks the same, also if you say "weiter". After six failed steps, the answer ends and names what did not work.
+- **No endless repeating.** After a failed click, one other way is tried. Then this target is blocked as long as the screen looks the same, also if you say "weiter"; a new request lifts this. After six failed steps, the answer ends and names what did not work.
 - **After an interruption**, "weiter" makes it look at the screen first and continue with the next open step.
 - **Summaries need the opened text.** If the last step failed, the answer carries a notice that it may only be based on the overview. Texts that were hard to recognise are marked for the model, so that it can say that it is not sure.
+- **Gaps:** a video or an animation can look like an effect, so repeating ends later there. Entries of a list are recognised by the date or time in their row.
 
 Text longer than 80 characters, with line breaks or with special characters is pasted. This replaces what you have copied before. The assistant never reads the clipboard.
 
@@ -712,7 +716,7 @@ GNOME sometimes reports activity although nobody has touched anything. After a s
 
 - **Closing** works like the close button: the program is asked to end, and can still ask whether to save. It is never killed.
 - **Passwords, keys, bank and card details** are neither typed nor read out by the assistant, unless you [open them for the session](#opening-sensitive-data-for-one-session). On the screen, it blacks out what it recognises as such before the model sees the picture. If a login needs a password, you type it into the approval card. It goes straight into the password field, for this one time, and neither the model nor any file gets to see it.
-- **What it did** is listed in the settings, with the window but without typed text. Interruptions and ignored activity show the measured cause, for example `phase`, `reports` and `since_own_event_ms`. GNOME tells neither the device nor how far the mouse moved. The list is kept in `~/.local/share/cgd/actions.jsonl`. Pictures and texts of the screen are not saved, apart from the titles of the windows that were operated.
+- **What it did** is listed in the settings, with the window but without typed text. *ohne Wirkung* means that a click or key was sent but changed nothing, *nicht ausgeführt* that CGD did not send it. Interruptions and ignored activity show the measured cause, for example `phase`, `reports` and `since_own_event_ms`. GNOME tells neither the device nor how far the mouse moved. The list is kept in `~/.local/share/cgd/actions.jsonl`. Pictures and texts of the screen are not saved, apart from the titles of the windows that were operated.
 - The recognition of credentials, risky buttons and confidential windows works by their texts and has gaps. Do not leave anything on the shared screen that must not be seen.
 
 ### Opening sensitive data for one session
