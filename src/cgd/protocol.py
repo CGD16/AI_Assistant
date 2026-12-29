@@ -239,6 +239,7 @@ class CheckView(Wire):
     name: str
     is_met: bool
     hint: str
+    can_fix: bool = False  # with a click, through POST /api/control/windows
 
 
 class Status(Wire):

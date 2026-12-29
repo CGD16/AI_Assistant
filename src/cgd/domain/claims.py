@@ -32,6 +32,24 @@ LOOKING = frozenset(
 )  # fmt: skip
 
 
+INPUT = re.compile(
+    r"\b(?:ein(?:zu)?geben|eingeb\w*|eingib\w*|(?:ein|ab)?(?:zu)?tipp(?:e|en|st|t)?"
+    r"|(?:auf|hinein|rein)?(?:zu)?schreib(?:e|en|st|t)?|(?:be|aus)?(?:zu)?rechne[nt]?|diktier\w*|(?:ein|zu)(?:zu)?füg\w*|ein(?:zu)?tragen|drück\w*|(?:an)?klick\w*"
+    r"|such(?:e|en)?\ (?:nach|dort|darin)"
+    r"|type|enter|write|calculate|compute|insert|paste|press|click)\b"
+    r"|\b(?:gib|gebe|füg|füge|trag|trage)\b[^.!?]*\bein\b"
+    r"|\d\s*(?:[+*/×÷:-]|plus|minus|mal|geteilt)\s*\d",
+    re.IGNORECASE,
+)
+# Afterwards, a program is only open.
+OPENING = frozenset({"open_app", "switch_to_app"})
+
+
+def asks_for_input(question: str) -> bool:
+    """Whether something has to be entered in a program, not only opened."""
+    return bool(INPUT.search(question))
+
+
 def claims_to_act(answer: str) -> bool:
     return _claims(ACTED, answer)
 

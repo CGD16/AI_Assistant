@@ -11,7 +11,14 @@ from datetime import UTC, datetime
 
 from cgd import protocol as p
 from cgd.config import Settings
-from cgd.domain.claims import LOOKING, claims_to_act, claims_to_have_looked, only_announces
+from cgd.domain.claims import (
+    LOOKING,
+    OPENING,
+    asks_for_input,
+    claims_to_act,
+    claims_to_have_looked,
+    only_announces,
+)
 from cgd.domain.errors import Interrupted, ModelError, RequestError, StorageError, ToolError
 from cgd.domain.memory import asks_to_forget, asks_to_remember, claims_to_remember
 from cgd.domain.models import (
@@ -64,6 +71,12 @@ REMINDER = (
 )
 
 LINK = re.compile(r"https?://[^\s<>()\[\]\"'`*]+[^\s<>()\[\]\"'`*.,;:!?]")
+
+ONLY_OPENED = (
+    "(Automatischer Hinweis: Das Programm ist bisher nur geöffnet, die Eingabe fehlt noch. Führe "
+    "sie jetzt mit type_text, press_keys oder click aus, mit app = Name des Programms, und prüfe "
+    "das Ergebnis im Bild. Geht das nicht, sag genau, welcher Schritt gescheitert ist.)"
+)
 
 HIDDEN = "[Zugangsdaten entfernt]"
 
@@ -298,9 +311,13 @@ class Orchestrator:
             tools = () if last else self._toolbox.schemas
             request = ChatRequest(self._system, messages, profile, tools)
             calls = await self._generate(running, request)
-            if not (calls or last or is_reminded) and _only_claimed(running, context):
+            only_opened = _only_opened(running)
+            if not (calls or last or is_reminded) and (
+                only_opened or _only_claimed(running, context)
+            ):
                 is_reminded = True
-                reminder = (Message("assistant", running.view.text), Message("user", REMINDER))
+                hint = ONLY_OPENED if only_opened else REMINDER
+                reminder = (Message("assistant", running.view.text), Message("user", hint))
                 self._text_added(running, "\n\n")
                 continue
             if last or not calls:
@@ -330,6 +347,8 @@ class Orchestrator:
             running.notices.append(
                 "Bei dieser Antwort wurde nichts gespeichert, geändert oder geöffnet."
             )
+        if _only_opened(running):
+            running.notices.append("Das Programm wurde nur geöffnet, eingegeben wurde nichts.")
         if not running.steps and claims_to_have_looked(running.view.text):
             running.notices.append("Bei dieser Antwort wurde nicht wirklich nachgesehen.")
         seen = "\n".join([m.content for m in context if m.role != "assistant"])
@@ -661,6 +680,18 @@ def _refusal_key(action: Action, decision: Decision, exposure: Exposure) -> str:
     if exposure.was_interrupted and action.control:
         return "going on"
     return json.dumps([action.call.name, dict(action.call.arguments)], sort_keys=True)
+
+
+def _only_opened(running: _Running) -> bool:
+    """Whether the task stops after opening a program, although something was to be entered."""
+    done = [step.call.name for step in running.steps]
+    return (
+        any(name in OPENING for name in done)
+        and all(name in OPENING | LOOKING for name in done)
+        and all(step.state is StepState.OK for step in running.steps)
+        and asks_for_input(running.view.question)
+        and not running.view.text.rstrip().endswith("?")  # something is missing, so it asks
+    )
 
 
 def _only_claimed(running: _Running, context: Sequence[Message]) -> bool:

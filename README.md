@@ -602,17 +602,19 @@ What is off is not touched. If a task needs it, the assistant shows a card with 
 
 ### Operating programs with mouse and keyboard
 
-With this plugin on, the assistant looks at the screen, clicks, scrolls, types, uses shortcuts and switches windows, for example "Mach in Firefox einen neuen Tab auf" or "Schließ den Texteditor". It does so only if no file, command or search can solve the task.
+With this plugin on, the assistant looks at the screen, clicks, scrolls, types, uses shortcuts and switches windows, for example "Mach in Firefox einen neuen Tab auf" or "Schließ den Texteditor". It does so if you name a program or want to see it happen there, or if no file, command or search can solve the task.
 
-**Requirements:** GNOME with Wayland, developed for Fedora 45. The control uses the RemoteDesktop portal, so it needs neither administrator rights nor ydotool, udev rules or a service. The settings show what is missing and how to get it. The first time, GNOME asks which screen to share: also switch on remote control there. While the control is active, GNOME shows a sign in the top bar that ends it.
+Opening a program is only the first step. The assistant brings its window to the front, waits until it is active, enters the text, and compares the screen before and after. This works for calculations ("Öffne den Taschenrechner und rechne 3 + 5"), dictated text with umlauts and line breaks, tables, address bars and shortcuts. If a step fails, the answer names it and says what you can do. After three inputs in a row without any visible effect, it stops trying.
+
+Text longer than 80 characters, with line breaks or with special characters is pasted. This replaces what you have copied before. The assistant never reads the clipboard.
+
+**Requirements:** GNOME with Wayland, developed for Fedora 45. The control uses the RemoteDesktop portal, so it needs neither administrator rights nor ydotool, udev rules or a service. The settings show what is missing and how to get it. The first time, GNOME asks which screen to share: also switch on *Fernzugriff zulassen* and *Zugriff auf die Zwischenablage erlauben* there. If you gave the permission before CGD could paste, GNOME asks once more. While the control is active, GNOME shows a sign in the top bar that ends it.
 
 ```bash
 sudo dnf install python3-gobject pipewire-gstreamer tesseract tesseract-langpack-deu
-# So that browsers and other programs tell which window is in front; restart them afterwards
-gsettings set org.gnome.desktop.interface toolkit-accessibility true
 ```
 
-Without the second command, CGD often cannot tell which program is in front. It then asks before it looks or types, does not recognise password fields, and does not close programs with Alt+F4.
+So that browsers and other programs tell which window is in front, click *Einschalten* next to *Fenster und Passwortfelder erkennen* in *Einstellungen → Plugins*, and restart these programs. Without this, CGD often cannot tell which program is in front. It then asks before it looks or types, does not recognise password fields, and does not close programs with Alt+F4.
 
 **You always have priority.** As soon as you move the mouse, click, scroll or press any key, the assistant lets go, marks the step as *durch dich unterbrochen* and asks before it goes on. Escape, moving the mouse into a corner, *Abbrechen* and the sign in the top bar therefore all work as an emergency stop. It begins only when mouse and keyboard have been untouched for 3 seconds; `control_pause_s` in the configuration file changes this (2 to 30).
 

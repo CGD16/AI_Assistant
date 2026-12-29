@@ -39,8 +39,8 @@ class Desk:
         self.gnome = Gnome(self.token)
         self.is_cancelled = False
 
-    def start(self) -> None:
-        self.gnome.start(lambda: self.is_cancelled)
+    def start(self, *, needs_clipboard: bool = False) -> bool:
+        return self.gnome.start(lambda: self.is_cancelled, needs_clipboard=needs_clipboard)
 
     def play(self, events: list[list[Any]], *, goes_on: bool = True, quiet: float = 0) -> None:
         self.gnome.play(events, lambda: self.is_cancelled, quiet=quiet, goes_on=goes_on)
@@ -177,3 +177,70 @@ def test_refusal_in_the_dialog_of_gnome(desk: Desk):
     with pytest.raises(ToolError, match="nicht erlaubt"):
         desk.start()
     assert not desk.token.exists() and not desk.calls()
+
+
+def test_a_late_echo_of_own_events_is_not_mistaken_for_the_user(desk: Desk):
+    (desk.folder / "slow").touch()
+    desk.start()
+    for _ in range(3):
+        desk.play([["key", 0xFFEB, 1], ["key", 0xFFEB, 0], ["wait", 500]], goes_on=False)
+        desk.play([["key", ord("a"), 1], ["key", ord("a"), 0], ["wait", 400]])
+
+
+def test_the_user_is_noticed_even_while_gnome_is_slow(desk: Desk):
+    (desk.folder / "slow").touch()
+    desk.start()
+
+    def user() -> None:
+        while len(desk.calls()) < 6:
+            time.sleep(0.005)
+        for _ in range(60):
+            desk.user()
+            time.sleep(0.01)
+
+    thread = threading.Thread(target=user)
+    thread.start()
+    with pytest.raises(Interrupted):
+        desk.play(KEYS, goes_on=False)
+    thread.join()
+    assert len(desk.calls()) < len(KEYS) / 2
+
+
+SEARCH = [["overview", True], ["key", ord("x"), 1], ["key", ord("x"), 0]]
+ENTER = [["key", 0xFF0D, 1], ["key", 0xFF0D, 0], ["overview", False]]
+
+
+@pytest.mark.parametrize("is_slow", [False, True])
+def test_the_search_types_only_while_the_overview_is_open(desk: Desk, is_slow: bool):
+    if is_slow:
+        (desk.folder / "slow").touch()
+    desk.start()
+    desk.play([*SEARCH, *ENTER], goes_on=False)
+    assert [call[3] for call in desk.calls() if call[4]] == [0xFFEB, ord("x"), 0xFF0D]
+
+
+def test_an_unknown_program_closes_the_overview_again(desk: Desk):
+    (desk.folder / "unknown").touch()
+    desk.start()
+    with pytest.raises(ToolError, match="nicht gefunden"):
+        desk.play([*SEARCH, *ENTER], goes_on=False)
+    assert desk.calls()[-1][3:] == [0xFFEB, 0]
+
+
+def test_any_text_can_be_pasted(desk: Desk):
+    (desk.folder / "clipboard").touch()
+    assert desk.start()
+    text = "Grüße: ^°€ „Zitat“ 🎉\nZweite Zeile\n" * 3000
+    desk.play([["paste", text, [0xFFE3, ord("v")]]], goes_on=False)
+    assert (desk.folder / "pasted").read_text() == text
+    pressed = [tuple(call[3:]) for call in desk.calls()]
+    assert pressed == [(0xFFE3, 1), (ord("v"), 1), (ord("v"), 0), (0xFFE3, 0)]
+
+
+def test_the_clipboard_is_asked_for_only_when_needed_and_only_once(desk: Desk):
+    assert not desk.start()
+    count = len(desk.calls("Start"))
+    assert not desk.start(needs_clipboard=True)  # asks again, and the user refuses
+    assert not desk.start(needs_clipboard=True)
+    assert len(desk.calls("Start")) == count + 1
+    assert "restore_token" not in desk.calls("SelectDevices")[-1][2]

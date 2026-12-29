@@ -9,6 +9,7 @@ from pydantic import SecretStr
 from starlette.websockets import WebSocketDisconnect
 
 from cgd import protocol as p
+from cgd.api import server
 from cgd.api.auth import Auth, load_or_create_token
 from cgd.api.server import create_app
 from cgd.config import Settings
@@ -357,3 +358,16 @@ def test_own_clicks_do_not_approve_anything(client: TestClient):
 def test_a_password_is_sent_but_never_printed():
     event = p.DecideApproval(step_id=1, decision="once", secret=SecretStr("geheim9"))
     assert "geheim9" not in repr(event) and '"secret":"geheim9"' in event.model_dump_json()
+
+
+def test_only_the_user_lets_programs_tell_their_windows(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    changed: list[bool] = []
+    monkeypatch.setattr(server, "show_windows", lambda: changed.append(True))
+    assert client.post("/api/control/windows").status_code == 401
+    evil = {**BEARER, "Origin": "https://evil.example"}
+    assert client.post("/api/control/windows", headers=evil).status_code == 401
+    assert not changed
+    checks = client.post("/api/control/windows", headers=BEARER).json()
+    assert changed == [True] and checks

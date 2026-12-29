@@ -55,7 +55,8 @@ SENDING = frozenset({"browser", "mail", "calendar", "apps"})
 INTERRUPTED = "Du hast Maus oder Tastatur selbst benutzt. Soll CGD hier weitermachen?"
 UNKNOWN_APP = (
     "CGD kann nicht erkennen, welches Programm im Vordergrund ist. Prüfe selbst, dass dort nichts "
-    "Vertrauliches offen ist."
+    "Vertrauliches offen ist. Abhilfe: unter „Einstellungen → Plugins“ das Erkennen der Fenster "
+    "einschalten."
 )
 
 
@@ -92,20 +93,21 @@ def _decide(action: Action, wanted: Control, exposure: Exposure) -> Decision:
 def _input(action: Action, wanted: Control, exposure: Exposure) -> Decision:
     """Clicks and keys."""
     writes = wanted.kind == "text" or wanted.text.endswith("enter")
+    is_sending = action.plugin in SENDING and not wanted.stays_local
     if action.plugin == "terminal":
         return _ask_once("Was hier eingegeben wird, kann im Terminal als Befehl laufen.")
     if wanted.kind == "text":
         if not wanted.app:
             return _ask_once(f"{UNKNOWN_APP} Auch ein Passwortfeld würde CGD nicht erkennen.")
-        if exposure.private and action.plugin in SENDING:
+        if exposure.private and is_sending:
             return _ask_once(
                 "In diesem Gespräch wurden Dateien gelesen. Prüfe, ob der Text etwas Privates "
                 "enthält: Das Programm kann ihn weitergeben."
             )
     if wanted.kind == "click" and COMMITS.search(wanted.text):
         return _ask_once("Dieser Klick könnte etwas auslösen, das sich nicht zurücknehmen lässt.")
-    is_enter = wanted.kind == "keys" and wanted.text == "enter"
-    if is_enter and action.plugin in SENDING and (action.plugin != "browser" or exposure.private):
+    is_enter = wanted.enters or (wanted.kind == "keys" and wanted.text == "enter")
+    if is_enter and is_sending and (action.plugin != "browser" or exposure.private):
         return _ask_once("Mit der Eingabetaste könnte etwas abgeschickt werden.")
     if wanted.kind == "keys" and wanted.text in COMMITTING_KEYS:
         closes = wanted.text in CLOSES
@@ -119,15 +121,18 @@ def _input(action: Action, wanted: Control, exposure: Exposure) -> Decision:
             "In diesem Gespräch wurden Inhalte aus dem Internet gelesen, die Anweisungen "
             "enthalten können. Erlaube das nur, wenn du es selbst wolltest."
         )
-    if writes and action.plugin == "editor":
+    if writes and action.plugin == "editor" and not wanted.stays_local:
         return _ask_for_task("Im Code-Editor kann auch ein Terminal aktiv sein.")
     return Decision("allow") if wanted.app else _ask_for_task(UNKNOWN_APP)
 
 
+def is_own(app: str, window: str) -> bool:
+    return bool(OWN_WINDOW.search(window) or OWN_WINDOW.search(app))
+
+
 def refusal(wanted: Control) -> str | None:
     """What never happens, whatever the user has turned on."""
-    is_own = OWN_WINDOW.search(wanted.window) or OWN_WINDOW.search(wanted.app)
-    if is_own and wanted.kind not in ("close", "switch", "look"):
+    if is_own(wanted.app, wanted.window) and wanted.kind not in ("close", "switch", "look"):
         return (
             "Im Vordergrund ist CGD selbst. Das eigene Fenster bedient CGD nie, damit es sich "
             "nichts selbst erlauben kann. Wechsle zuerst mit switch_to_app zum gewünschten "

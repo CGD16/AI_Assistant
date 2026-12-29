@@ -22,6 +22,7 @@ class FakeDesktop:
         self.played: list[list[Any]] = []
         self.went_on: list[bool] = []
         self.is_started = False
+        self.has_clipboard = True
         self.was_forgotten = False
         self.on_play: Callable[[list[list[Any]]], None] = lambda events: None
 
@@ -37,8 +38,9 @@ class FakeDesktop:
             "has_focus": True,
         }  # fmt: skip
 
-    def start(self, cancelled: Callable[[], bool]) -> None:
+    def start(self, cancelled: Callable[[], bool], *, needs_clipboard: bool = False) -> bool:
         self.is_started = True
+        return self.has_clipboard
 
     def play(
         self,

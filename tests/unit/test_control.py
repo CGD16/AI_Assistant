@@ -32,7 +32,7 @@ APPS = [
     app("org.gnome.TextEditor", "Texteditor", "TextEditor", "gnome-text-editor"),
     app("org.gnome.Ptyxis", "Terminal", "TerminalEmulator", "ptyxis"),
     app("thunderbird", "Thunderbird", "Email", "thunderbird"),
-    app("org.gnome.Calculator", "Rechner", "", "gnome-calculator"),
+    app("org.gnome.Calculator", "Rechner", "Calculator", "gnome-calculator"),
 ]
 
 
@@ -74,6 +74,12 @@ def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bench:
     monkeypatch.setattr(desktop, "installed", installed)
     monkeypatch.setattr(control, "SETTLE_SECONDS", 0)
     monkeypatch.setattr(control, "CLOSE_SECONDS", 0.3)
+    monkeypatch.setattr(control, "SWITCH_SECONDS", 0.2)
+
+    def start(app: App) -> None:
+        pytest.fail(f"{app.name} would really be started.")
+
+    monkeypatch.setattr(control, "start", start)
     return Bench(tmp_path, ["Neuer Beitrag", "Jetzt kaufen"], "firefox")
 
 
@@ -277,8 +283,8 @@ def test_no_click_where_something_else_has_appeared(bench: Bench):
     bench.run("look_at_screen")
     action = bench.prepare("click", target="Beitrag", number=1)
     bench.desktop.texts = ["██████████", "Jetzt kaufen"]
-    with pytest.raises(ToolError, match="etwas anderes"):
-        bench.execute(action)
+    text = bench.execute(action)
+    assert text.startswith("Noch nicht geklickt") and "[1]" in text
     assert not bench.desktop.played
 
 
@@ -291,8 +297,8 @@ def test_nothing_is_typed_into_another_window(bench: Bench):
 
 
 def test_text_and_shortcuts_become_keys(bench: Bench):
-    bench.run("type_text", text="Ä€\n")
-    assert bench.pressed() == [0xC4, 0x010020AC, 0xFF0D]
+    bench.run("type_text", text="Ä€5", then_press="enter")
+    assert bench.pressed() == [0xC4, 0x20AC, ord("5"), 0xFF0D]
     bench.desktop.played.clear()
     bench.run("press_keys", keys="Umschalt+Strg+T")
     held = [(e[1], e[2]) for e in bench.desktop.played if e[0] == "key"]
@@ -325,17 +331,163 @@ def test_the_first_step_waits_for_the_user_and_later_ones_do_not(bench: Bench):
     assert bench.desktop.went_on == [False, True, False, False]
 
 
-def test_after_an_approval_the_program_comes_back_to_the_front(bench: Bench):
-    action = replace(bench.prepare("press_keys", keys="ctrl+w"), approved=True)
-    bench.desktop.app = "cgd"  # where the user has clicked
+@pytest.fixture
+def running(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Names of the programs that are running."""
+    names = ["Firefox", "Terminal"]
+
+    def is_running(app: App) -> bool:
+        return app.name in names
+
+    monkeypatch.setattr(control, "is_running", is_running)
+    monkeypatch.setattr(control, "SWITCH_SECONDS", 0.2)
+    monkeypatch.setattr(control, "START_SECONDS", 0.3)
+    return names
+
+
+def chooses(bench: Bench) -> list[str]:
+    """Lets the search of the overview bring up programs, and notes them."""
+    chosen: list[str] = []
 
     def search(events: list[list[Any]]) -> None:
-        if ["key", 0xFF0D, 1] in events:
-            bench.desktop.app = "firefox"
+        if ["overview", False] in events:
+            typed = [chr(e[1]) for e in events if e[0] == "key" and e[2] and e[1] < 0x100]
+            name = "".join(typed)
+            chosen.append(name)
+            bench.desktop.app = next(a.id for a in APPS if a.name == name)
+            bench.tools.set_own_focus("window", False)
 
     bench.desktop.on_play = search
+    return chosen
+
+
+def test_after_an_approval_the_program_comes_back_to_the_front(bench: Bench, running: list[str]):
+    chosen = chooses(bench)
+    action = replace(bench.prepare("press_keys", keys="ctrl+w"), approved=True)
+    bench.tools.set_own_focus("window", True)  # where the user has clicked
     bench.execute(action)
-    assert bench.pressed()[-2:] == [0xFFE3, ord("w")]
+    assert chosen == ["Firefox"] and bench.pressed()[-2:] == [0xFFE3, ord("w")]
+
+
+# The whole chain: to the front, input, check
+
+
+def test_a_question_in_the_window_of_cgd_does_not_forget_the_program(
+    bench: Bench, running: list[str]
+):
+    bench.desktop.app = ""
+    bench.run("switch_to_app", name="Firefox")
+    click = bench.prepare("click", number=1)
+    bench.desktop.app = "cgd"  # the user has clicked there to permit it
+    bench.desktop.on_play = lambda events: setattr(bench.desktop, "app", "")
+    assert "Klick auf" in bench.execute(replace(click, approved=True))
+
+
+def test_a_calculation_starts_the_calculator_and_is_really_entered(
+    bench: Bench, running: list[str], monkeypatch: pytest.MonkeyPatch
+):
+    started: list[str] = []
+
+    def start(app: App) -> None:
+        started.append(app.name)
+        bench.desktop.app = app.id
+
+    monkeypatch.setattr(control, "start", start)
+    decision = bench.decide("type_text", text="3+5", app="Rechner", then_press="enter")
+    assert decision.outcome == "allow"  # Enter only calculates there
+    bench.desktop.on_play = lambda events: setattr(bench.desktop, "texts", ["3+5 = 8", "8"])
+    text = bench.run("type_text", text="3+5", app="Rechner", then_press="enter")
+    assert started == ["Rechner"]
+    assert bench.pressed() == [0xFF1B, ord("3"), ord("+"), ord("5"), 0xFF0D]  # emptied first
+    assert "Prüfe am Bild" in text and "8" in text
+
+
+def test_a_running_program_is_brought_up_first(bench: Bench, running: list[str]):
+    chosen = chooses(bench)
+    bench.desktop.app = "cgd"
+    running.append("Texteditor")
+    bench.run("type_text", text="Hallo", app="Texteditor")
+    assert chosen == ["Texteditor"] and bench.pressed()[-5:] == [ord(c) for c in "Hallo"]
+
+
+def test_nothing_is_entered_if_the_program_does_not_come_up(bench: Bench, running: list[str]):
+    bench.desktop.app = "org.gnome.Ptyxis"
+    action = bench.prepare("type_text", text="xyz", app="Firefox")
+    with pytest.raises(ToolError, match="Firefox ist geöffnet, aber im Vordergrund ist noch Term"):
+        bench.execute(action)
+    assert ord("z") not in bench.pressed()
+
+
+def test_a_program_that_does_not_tell_its_window_asks_and_then_works(
+    bench: Bench, running: list[str]
+):
+    bench.desktop.app = ""
+    action = bench.prepare("type_text", text="xyz", app="Firefox")
+    with pytest.raises(ToolError, match="noch einmal auf.*Einschalten"):
+        bench.execute(action)
+    assert ord("z") not in bench.pressed()
+    again = bench.prepare("type_text", text="xyz", app="Firefox")
+    assert bench.policy.decide(again, Exposure()).outcome == "ask"
+    assert "Firefox" in again.title
+    bench.execute(replace(again, approved=True))
+    assert bench.pressed()[-3:] == [ord(c) for c in "xyz"]
+
+
+@pytest.mark.parametrize("text", ["a\nb", "2^3", "„Zitat“", "🎉", "x" * 200])
+def test_what_keys_cannot_do_is_pasted(bench: Bench, text: str):
+    bench.run("type_text", text=text)
+    assert bench.desktop.played[0] == ["paste", text, [0xFFE3, ord("v")]]
+
+
+def test_without_the_clipboard_nothing_is_lost_silently(bench: Bench):
+    bench.desktop.has_clipboard = False
+    with pytest.raises(ToolError, match="Zwischenablage erlauben"):
+        bench.run("type_text", text="2^3")
+    assert not bench.desktop.played
+    bench.run("type_text", text="a\nb")  # a new line that sends nothing
+    assert bench.pressed() == [ord("a"), 0xFFE1, 0xFF0D, ord("b")]
+
+
+def test_no_effect_is_reported(bench: Bench):
+    bench.run("look_at_screen")
+    assert "nichts geändert" in bench.run("press_keys", keys="f5")
+    bench.desktop.on_play = lambda events: setattr(bench.desktop, "texts", ["Lieber Garten"])
+    assert "ist auf dem Bildschirm zu sehen" in bench.run("type_text", text="Lieber Garten")
+
+
+def test_enter_after_a_text_asks_where_it_could_send_something(bench: Bench):
+    bench.exposure = Exposure(private=True)
+    for app, expected in (("Rechner", "allow"), ("Firefox", "ask"), ("Thunderbird", "ask")):
+        decision = bench.decide("type_text", text="3+5", app=app, then_press="enter")
+        assert decision.outcome == expected
+
+
+def test_what_the_user_did_before_the_first_input_is_no_interruption(bench: Bench):
+    """After only looking, activity since the last question counted as an interruption."""
+    for name, arguments in (("look_at_screen", {}), ("press_keys", {"keys": "f5"})):
+        bench.execute(replace(bench.prepare(name, **arguments), turn_id=7))
+    assert bench.desktop.went_on == [False]
+    bench.tools.user_answered()  # a click on an approval in between
+    bench.execute(replace(bench.prepare("press_keys", keys="f5"), turn_id=7))
+    assert bench.desktop.went_on == [False, False]
+
+
+def test_the_failed_step_is_named(bench: Bench):
+    bench.desktop.user_is_active = True
+    with pytest.raises(Interrupted, match="Schritt „Eingabe in Firefox“: Durch Nutzer"):
+        bench.run("type_text", text="Hallo", app="Firefox")
+
+
+def test_names_come_before_descriptions(monkeypatch: pytest.MonkeyPatch):
+    code = app("code", "Visual Studio Code", "TextEditor", "code")
+    code = replace(code, names=frozenset({"visual studio code", "text editor"}))
+    plain = replace(APPS[1], titles=frozenset({"texteditor", "text editor"}))
+
+    def installed(hidden: str = "") -> Any:
+        return iter([code, plain])
+
+    monkeypatch.setattr(desktop, "installed", installed)
+    assert desktop.find("Text Editor").name == "Texteditor"
 
 
 def test_what_is_confidential_is_not_shown_after_an_action(bench: Bench):
@@ -396,7 +548,7 @@ def test_closing_by_keys_only_if_the_right_program_is_in_front(
     assert bench.pressed() == [0xFFE9, 0xFFC1]
     bench.desktop.played.clear()
     bench.desktop.app = "org.gnome.Ptyxis"
-    with pytest.raises(ToolError, match="nicht sicher erkennen"):
+    with pytest.raises(ToolError, match="im Vordergrund ist noch Terminal"):
         bench.execute(action)
     assert 0xFFC1 not in bench.pressed()
 
@@ -439,3 +591,40 @@ def test_a_control_action_cannot_be_combined_with_something_else(bench: Bench):
         ToolCall("x", {}), Risk.READ, "", command="ls", control=Control("look", "Firefox")
     )
     assert bench.policy.decide(action, Exposure()).outcome == "deny"
+
+
+def test_a_new_calculation_does_not_continue_the_old_one(bench: Bench):
+    bench.desktop.app = "org.gnome.Calculator"
+    bench.run("type_text", text="12*11", app="Rechner")
+    assert bench.pressed()[0] == 0xFF1B
+    bench.desktop.played.clear()
+    bench.run("type_text", text="*2", app="Rechner")
+    assert bench.pressed() == [ord("*"), ord("2")]
+    bench.desktop.app = "firefox"
+    bench.desktop.played.clear()
+    bench.run("type_text", text="12", app="Firefox")
+    assert bench.pressed() == [ord("1"), ord("2")]
+
+
+def test_inputs_without_any_effect_come_to_an_end(bench: Bench):
+    bench.run("look_at_screen")
+    for _ in range(control.FUTILE_AT_MOST):
+        assert "nichts geändert" in bench.run("click", number=1)
+    bench.desktop.played.clear()
+    with pytest.raises(ToolError, match="versucht es deshalb nicht weiter"):
+        bench.run("click", number=1)
+    assert not bench.desktop.played
+    bench.execute(replace(bench.prepare("click", number=1), turn_id=99))  # the next request
+
+
+def test_only_editors_that_can_contain_a_terminal_ask(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+):
+    apps = [*APPS, app("code", "VS Code", "TextEditor", "code")]
+
+    def installed(hidden: str = "") -> Any:
+        return iter(apps)
+
+    monkeypatch.setattr(desktop, "installed", installed)
+    assert bench.decide("type_text", text="Hallo", app="Texteditor").outcome == "allow"
+    assert bench.decide("type_text", text="Hallo", app="VS Code").outcome == "ask"

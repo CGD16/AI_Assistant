@@ -26,7 +26,7 @@ from cgd.speech.recognition import MAX_SECONDS, SAMPLE_RATE, SpeechRecognizer
 from cgd.speech.synthesis import MAX_CHARACTERS, SpeechSynthesizer
 from cgd.tools.action_log import ActionLog
 from cgd.tools.attachments import Attachments
-from cgd.tools.control import ControlTools
+from cgd.tools.control import WINDOWS, ControlTools, show_windows
 from cgd.tools.memory import MemoryTools
 
 log = logging.getLogger(__name__)
@@ -191,7 +191,16 @@ def create_app(
     async def control_checks() -> list[p.CheckView]:
         """What the mouse and keyboard control needs, and what is missing."""
         checks = await asyncio.to_thread(control.checks)
-        return [p.CheckView(name=name, is_met=is_met, hint=hint) for name, is_met, hint in checks]
+        return [
+            p.CheckView(name=name, is_met=is_met, hint=hint, can_fix=name == WINDOWS and not is_met)
+            for name, is_met, hint in checks
+        ]
+
+    @app.post("/api/control/windows", dependencies=only_user)
+    async def recognise_windows() -> list[p.CheckView]:
+        with _problems():
+            await asyncio.to_thread(show_windows)
+        return await control_checks()
 
     @app.get("/api/status", dependencies=protected)
     async def status() -> p.Status:
@@ -394,6 +403,7 @@ def _handle(
             if event.decision != "deny" and control.could_be_own_click:
                 raise RequestError(OWN_CLICK)
             secret = event.secret.get_secret_value()
+            control.user_answered()
             orchestrator.decide(send, event.step_id, event.decision, secret)
         case p.WindowFocus():
             control.set_own_focus(send, event.has_focus)

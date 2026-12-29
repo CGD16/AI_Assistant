@@ -32,9 +32,11 @@ from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope
 from cgd.policy.plugins import Plugins
 from cgd.storage.store import SqliteStore
+from cgd.tools import control
+from cgd.tools import desktop as desktop_tools
 from cgd.tools.action_log import ActionLog
 from cgd.tools.control import ControlTools
-from cgd.tools.desktop import DesktopTools
+from cgd.tools.desktop import App, DesktopTools
 from cgd.tools.fake_desktop import FakeDesktop
 from cgd.tools.files import FileTools
 from cgd.tools.memory import MemoryTools
@@ -862,8 +864,8 @@ def test_a_claimed_action_has_to_be_carried_out(store: SqliteStore, workspace: P
 # Mouse, keyboard and plugins
 
 
-def request(name: str, **arguments: Any) -> list[ModelEvent]:
-    return [ToolCallRequested(ToolCall(name, arguments)), END]
+def request(tool: str, /, **arguments: Any) -> list[ModelEvent]:
+    return [ToolCallRequested(ToolCall(tool, arguments)), END]
 
 
 async def waiting(client: Client) -> p.StepView:
@@ -1014,3 +1016,39 @@ def test_a_secret_that_the_model_wants_to_type_is_not_saved(store: SqliteStore, 
 
     run(store, model, scenario, FakeDesktop(["x"], "Rechner"))
     assert key not in repr(store.turns(1)) and key not in repr(model.requests[1])
+
+
+def test_only_opening_a_program_is_not_enough(
+    store: SqliteStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    turned_on(tmp_path)
+    monkeypatch.setattr(control, "START_SECONDS", 0)
+    monkeypatch.setattr(control, "SWITCH_SECONDS", 0)
+    question = "Wechsle zum Rechner und gib 3 + 5 ein"
+    calculator = App(
+        Path("/a/x.desktop"), "Rechner", frozenset({"rechner"}), frozenset({"Calculator"}), "x"
+    )
+
+    def installed(hidden: str = "") -> Iterator[App]:
+        return iter([calculator])
+
+    monkeypatch.setattr(desktop_tools, "installed", installed)
+    opening = request("switch_to_app", name="Rechner")
+    done = [TextDelta("Der Rechner ist offen."), END]
+    entering = request("type_text", text="3+5", app="Rechner")
+    model = FakeModel(opening, done, entering, [TextDelta("Das Ergebnis ist 8."), END])
+    lazy = FakeModel(opening, done, done)
+
+    async def scenario(o: Orchestrator) -> None:
+        client = Client()
+        o.attach(client, None)
+        o.submit(client, question, Profile.CHAT)
+        notices.append((await client.finished()).notice)
+
+    notices: list[str | None] = []
+    desktop = FakeDesktop(["0"], "Rechner")
+    run(store, model, scenario, desktop)
+    assert "nur geöffnet" in model.requests[2].messages[-1].content
+    assert ["key", ord("3"), 1] in desktop.played and notices == [None]
+    run(store, lazy, scenario, FakeDesktop(["0"], "Rechner"))
+    assert notices[1] and "eingegeben wurde nichts" in notices[1]

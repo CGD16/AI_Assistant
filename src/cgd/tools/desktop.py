@@ -90,6 +90,7 @@ class App:
     names: frozenset[str]
     kinds: frozenset[str]
     command: str  # name of the program file
+    titles: frozenset[str] = frozenset()  # without what it only says about its kind
 
     @property
     def id(self) -> str:
@@ -202,14 +203,20 @@ def _gio(*arguments: str) -> None:
         raise ToolError("Das Programm ließ sich nicht starten.")
 
 
+def start(app: App) -> None:
+    _gio("launch", str(app.file))
+
+
 def find(wanted: str) -> App:
     apps = list(installed())
     text = wanted.strip().casefold()
     if text in KINDS and any(KINDS[text] in a.kinds for a in apps):
         return _usual(KINDS[text])
-    hits = [a for a in apps if text in a.names] or [
-        a for a in apps if any(text in name for name in a.names)
-    ]
+    hits = (
+        [a for a in apps if text in a.titles]
+        or [a for a in apps if text in a.names]
+        or [a for a in apps if any(text in name for name in a.names)]
+    )
     if len({a.name for a in hits}) == 1:
         return hits[0]
     names = ", ".join(sorted({a.name for a in hits or apps}, key=str.casefold)[:80])
@@ -242,7 +249,8 @@ def installed(hidden: str = "") -> Iterator[App]:
                 own = {n.casefold() for n in names} | {file.stem.rpartition(".")[2].casefold()}
                 kinds = frozenset(entry.get("Categories", "").split(";"))
                 command = Path(entry["Exec"].split()[0].strip('"')).name
-                yield App(file, names[0], frozenset(own), kinds, command)
+                titles = frozenset(entry[k].casefold() for k in keys[:2] if entry.get(k))
+                yield App(file, names[0], frozenset(own), kinds, command, titles)
 
 
 def identify(name: str, process: int) -> App | None:

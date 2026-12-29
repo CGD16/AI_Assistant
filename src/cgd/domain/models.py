@@ -105,6 +105,8 @@ class Control:
     window: str = ""  # its title
     text: str = ""  # what is pressed, typed or clicked
     is_password: bool = False  # the cursor is in a password field
+    enters: bool = False  # the text is followed by Enter
+    stays_local: bool = False  # the program calculates or edits, but cannot send anything
     needs_input: bool = True  # mouse, keyboard or screen, not only a message to the program
 
 

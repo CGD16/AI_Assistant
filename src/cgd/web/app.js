@@ -829,12 +829,34 @@ async function switchPlugin(id, isOn) {
 
 async function showChecks() {
   $("checks").replaceChildren(el("p", "hint", "Systemstatus wird geprüft …"));
-  const checks = await api("/api/control");
+  listChecks(await api("/api/control"));
+}
+
+async function fixCheck(button) {
+  button.disabled = true;
+  let problem = "Keine Verbindung zum Dienst.";
+  try {
+    const response = await fetch("/api/control/windows", { method: "POST" });
+    const answer = await response.json();
+    problem = response.ok ? "" : answer.detail;
+    if (response.ok) listChecks(answer);
+  } catch { /* the message above fits */ }
+  button.disabled = false;
+  $("settings-error").textContent = problem;
+}
+
+function listChecks(checks) {
   const list = el("ul");
   list.append(...(checks ?? []).map((check) => {
     const item = el("li", check.is_met ? "met" : "missing");
     item.append(el("strong", "", `${check.is_met ? "✓" : "✗"} ${check.name}`),
       el("span", "", check.hint));
+    if (check.can_fix) {
+      const fix = el("button", "", "Einschalten");
+      fix.type = "button";
+      fix.addEventListener("click", () => fixCheck(fix));
+      item.append(fix);
+    }
     return item;
   }));
   $("checks")?.replaceChildren(checks ? list : el("p", "hint", "Der Systemstatus ist nicht lesbar."));

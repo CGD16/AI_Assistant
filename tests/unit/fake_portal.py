@@ -1,11 +1,14 @@
 """Stands in for GNOME on a private bus: grants remote control and records what arrives.
 
 Runs with the Python of the system. In its folder, touching the file "user" is an input of the
-user, "closed" ends the session, and "refuse" makes the dialog say no.
+user, "closed" ends the session, and "refuse" makes the dialog say no. With "slow", GNOME notices
+own events late, as while it opens the overview, and with "clipboard", the user permits that too.
 """
 
 import json
+import os
 import sys
+import threading
 import time
 from importlib import import_module
 from pathlib import Path
@@ -42,7 +45,18 @@ PORTAL_XML = f"""<node>
 <interface name="org.freedesktop.portal.ScreenCast">
 <method name="SelectSources">{SESSION}{OPTIONS}{HANDLE}</method>
 <property name="version" type="u" access="read"/>
+</interface>
+<interface name="org.freedesktop.portal.Clipboard">
+<method name="RequestClipboard">{SESSION}{OPTIONS}</method>
+<method name="SetSelection">{SESSION}{OPTIONS}</method>
+<method name="SelectionWrite">{SESSION}<arg type="u" direction="in"/>
+<arg type="h" direction="out"/></method>
+<method name="SelectionWriteDone">{SESSION}<arg type="u" direction="in"/>
+<arg type="b" direction="in"/></method>
+<property name="version" type="u" access="read"/>
 </interface></node>"""
+SHELL_XML = """<node><interface name="org.gnome.Shell">
+<property name="OverviewActive" type="b" access="read"/></interface></node>"""
 SESSION_XML = """<node><interface name="org.freedesktop.portal.Session">
 <method name="Close"/></interface></node>"""
 IDLE_XML = """<node><interface name="org.gnome.Mutter.IdleMonitor">
@@ -50,11 +64,43 @@ IDLE_XML = """<node><interface name="org.gnome.Mutter.IdleMonitor">
 
 bus = Gio.bus_get_sync(Gio.BusType.SESSION)
 last_own = time.time()
+is_open = False  # the overview
 sessions: dict[str, str] = {}  # and who opened them
 
 
-def called(*event: Any) -> None:
+def notice() -> None:
     global last_own
+    last_own = time.time()
+
+
+def toggle(opens: bool) -> None:
+    global is_open
+    is_open = opens
+    notice()
+
+
+def later(work: Any, *values: Any) -> None:
+    """GNOME reacts after the call has returned."""
+
+    def run() -> bool:
+        work(*values)
+        return False
+
+    GLib.timeout_add(300 if (FOLDER / "slow").exists() else 1, run)
+
+
+def ask_for_text(sender: str, session: str) -> None:
+    body = GLib.Variant("(osu)", (session, "text/plain;charset=utf-8", 5))
+    bus.emit_signal(sender, PATH, "org.freedesktop.portal.Clipboard", "SelectionTransfer", body)
+
+
+def receive(pipe: int) -> None:
+    with os.fdopen(pipe, "rb") as file:
+        text = file.read()
+    (FOLDER / "pasted").write_bytes(text)
+
+
+def called(*event: Any) -> None:
     _, sender, _, _, method, arguments, answer = event[:7]
     values = arguments.unpack()
     if method == "GetIdletime":
@@ -67,7 +113,21 @@ def called(*event: Any) -> None:
         sessions.clear()
         return answer.return_value(None)
     if method.startswith("Notify"):
-        last_own = time.time()
+        later(notice)
+        if values[2:] == (0xFFEB, 1):
+            later(toggle, not is_open)
+        if values[2:] == (0xFF0D, 1) and is_open and not (FOLDER / "unknown").exists():
+            later(toggle, False)
+        if values[2:] == (ord("v"), 1):
+            later(ask_for_text, sender, values[0])
+        return answer.return_value(None)
+    if method == "SelectionWrite":
+        reader, writer = os.pipe()
+        threading.Thread(target=receive, args=(reader,)).start()
+        handles = Gio.UnixFDList.new_from_array([writer])
+        result = GLib.Variant("(h)", (0,))
+        return answer.return_value_with_unix_fd_list(result, handles)
+    if method in ("SelectionWriteDone", "RequestClipboard", "SetSelection"):
         return answer.return_value(None)
     name = sender[1:].replace(".", "_")
     request = f"{PATH}/request/{name}/{values[-1]['handle_token']}"
@@ -80,6 +140,8 @@ def called(*event: Any) -> None:
         results["session_handle"] = GLib.Variant("s", session)
     if method == "Start":
         results["devices"] = GLib.Variant("u", 3)
+        if (FOLDER / "clipboard").exists():
+            results["clipboard_enabled"] = GLib.Variant("b", True)
         results["restore_token"] = GLib.Variant("s", f"token{time.monotonic_ns()}")
         size = {"size": GLib.Variant("(ii)", (2000, 1000))}
         results["streams"] = GLib.Variant("a(ua{sv})", [(7, size)])
@@ -90,6 +152,8 @@ def called(*event: Any) -> None:
 
 
 def read(*event: Any) -> Any:
+    if event[4] == "OverviewActive":
+        return GLib.Variant("b", is_open)
     return GLib.Variant("u", {"version": 2, "AvailableDeviceTypes": 7}[event[4]])
 
 
@@ -107,6 +171,9 @@ for interface in Gio.DBusNodeInfo.new_for_xml(PORTAL_XML).interfaces:
     bus.register_object(PATH, interface, called, read, None)
 for interface in Gio.DBusNodeInfo.new_for_xml(IDLE_XML).interfaces:
     bus.register_object(IDLE, interface, called, None, None)
+for interface in Gio.DBusNodeInfo.new_for_xml(SHELL_XML).interfaces:
+    bus.register_object("/org/gnome/Shell", interface, called, read, None)
+Gio.bus_own_name_on_connection(bus, "org.gnome.Shell", 0, None, None)
 Gio.bus_own_name_on_connection(bus, "org.freedesktop.portal.Desktop", 0, None, None)
 Gio.bus_own_name_on_connection(bus, "org.gnome.Mutter.IdleMonitor", 0, None, None)
 GLib.timeout_add(20, watch)

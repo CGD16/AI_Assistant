@@ -114,6 +114,9 @@ class ToolRegistry:
         self, action: Action, save_undo: Callable[[str], None], cancelled: Callable[[], bool]
     ) -> ToolOutput:
         output = self._execute(action, save_undo, cancelled)
+        if action.call.name == "open_app":
+            name = action.title.partition(": ")[2]
+            output = replace(output, text=f"{output.text} {self._control.opened(name)}")
         # Files and programs may contain keys, which the model must neither see nor pass on.
         return replace(output, text=without_keys(output.text))
 

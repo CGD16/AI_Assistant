@@ -22,9 +22,13 @@ from typing import Any
 
 PORTAL = "org.freedesktop.portal.Desktop"
 PORTAL_PATH = "/org/freedesktop/portal/desktop"
+SESSION = "org.freedesktop.portal.Session"
 REMOTE = "org.freedesktop.portal.RemoteDesktop"
 CAST = "org.freedesktop.portal.ScreenCast"
+CLIPBOARD = "org.freedesktop.portal.Clipboard"
+TEXT_TYPES = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"]
 KEYBOARD, POINTER = 1, 2
+SUPER = 0xFFEB
 MONITOR = 1
 HIDDEN_CURSOR = 1
 UNTIL_REVOKED = 2
@@ -33,8 +37,14 @@ CONSENT_SECONDS = 120  # for the dialog in which the user permits remote control
 FRAME_SECONDS = 5
 FOCUS_SECONDS = 0.8
 MAX_NODES = 4000
-# GNOME notices an own event this many seconds after it was sent, at the latest.
+# GNOME usually notices an own event within this many seconds after it was sent.
 DELAY = 0.05
+# While it is busy, for example with opening the overview, it takes longer. Activity until then may
+# be the late echo of an own event. It comes from the user if more follows while CGD holds still.
+GRACE = 0.8
+CONFIRM = 0.2
+OVERVIEW_SECONDS = 4
+PASTE_SECONDS = 3
 # After so many own events, it listens for the user that long. Own events hide those of the user
 # that happen at the same moment, so there must be enough time without any.
 BURST = 6
@@ -73,10 +83,15 @@ class Desktop:
         self.size = (0, 0)
         self.token = ""
         self.last_own = 0.0  # when the last own event was sent
+        self.was_echoed = True  # whether GNOME has already counted it as activity
         self.last_user = 0.0  # when the user was last noticed
         self.position: tuple[float, float] | None = None
+        self.has_clipboard = False
+        self.clipboard_refused = False
+        self._text = ""  # what a program gets when it pastes
+        self._transfers = 0
         self._count = 0
-        self._closed = 0
+        self._signals: list[int] = []
 
     # D-Bus
 
@@ -137,8 +152,17 @@ class Desktop:
 
     # Session
 
-    def start(self, token: str) -> dict[str, Any]:
+    def start(self, token: str, needs_clipboard: bool) -> dict[str, Any]:
         """Ask GNOME for control. With a valid token of an earlier session, it does not ask."""
+        found = self._start(token)
+        if needs_clipboard and not self.has_clipboard and not self.clipboard_refused:
+            # The permission of the token is from a time or a dialog without the clipboard.
+            self.close()
+            found = self._start("")
+            self.clipboard_refused = not self.has_clipboard
+        return {**found, "has_clipboard": self.has_clipboard}
+
+    def _start(self, token: str) -> dict[str, Any]:
         self.pump()
         if self.session:
             return {"token": self.token, "is_new": False}
@@ -147,9 +171,11 @@ class Desktop:
             REMOTE, "CreateSession", "(a{sv})", {"session_handle_token": variant("s", "cgd")}
         )
         session = found["session_handle"]
-        self._closed = self.bus.signal_subscribe(
-            PORTAL, "org.freedesktop.portal.Session", "Closed", session, None, 0, self._ended
-        )
+        listen = self.bus.signal_subscribe
+        self._signals = [
+            listen(PORTAL, SESSION, "Closed", session, None, 0, self._ended),
+            listen(PORTAL, CLIPBOARD, "SelectionTransfer", PORTAL_PATH, None, 0, self._hand_over),
+        ]
         self.session = session
         try:
             options = {
@@ -165,17 +191,28 @@ class Desktop:
                 "cursor_mode": variant("u", HIDDEN_CURSOR),
             }
             self.request(CAST, "SelectSources", "(oa{sv})", session, sources)
+            with suppress(self.glib.Error):  # older versions have no clipboard
+                arguments = variant("(oa{sv})", (session, {}))
+                self.call(PORTAL, PORTAL_PATH, CLIPBOARD, "RequestClipboard", arguments)
             results = self.request(REMOTE, "Start", "(osa{sv})", session, "", {})
             if results.get("devices", 0) & (KEYBOARD | POINTER) != KEYBOARD | POINTER:
-                raise Problem("Im Fenster von GNOME wurden Maus und Tastatur nicht freigegeben.")
+                raise Problem(
+                    "Im Fenster von GNOME wurden Maus und Tastatur nicht freigegeben. Beim "
+                    "nächsten Versuch fragt GNOME wieder: Wähle dort den Bildschirm und schalte "
+                    "„Fernzugriff zulassen“ ein."
+                )
             if not results.get("streams"):
-                raise Problem("Im Fenster von GNOME wurde kein Bildschirm ausgewählt.")
+                raise Problem(
+                    "Im Fenster von GNOME wurde kein Bildschirm ausgewählt. Beim nächsten Versuch "
+                    "fragt GNOME wieder."
+                )
         except BaseException:
             self.close()
             raise
         self.stream, properties = results["streams"][0]
         self.size = tuple(properties.get("size", (0, 0)))
         self.token = results.get("restore_token", "")
+        self.has_clipboard = bool(results.get("clipboard_enabled", False))
         self.position = None
         return {"token": self.token, "is_new": True}
 
@@ -188,10 +225,10 @@ class Desktop:
         session, self.session = self.session, ""
         if session:
             with suppress(self.glib.Error):  # already gone
-                self.call(PORTAL, session, "org.freedesktop.portal.Session", "Close")
-        if self._closed:
-            self.bus.signal_unsubscribe(self._closed)
-            self._closed = 0
+                self.call(PORTAL, session, SESSION, "Close")
+        while self._signals:
+            self.bus.signal_unsubscribe(self._signals.pop())
+        self._text = ""
         return {}
 
     def _check_session(self) -> None:
@@ -203,24 +240,41 @@ class Desktop:
 
     def last_activity(self) -> float:
         """When anybody last used mouse or keyboard, on the clock of `time.monotonic`."""
-        now = time.monotonic()
         name = "org.gnome.Mutter.IdleMonitor"
         path = "/org/gnome/Mutter/IdleMonitor/Core"
-        return now - self.call(name, path, name, "GetIdletime")[0] / 1000
+        while True:
+            now = time.monotonic()
+            idle = self.call(name, path, name, "GetIdletime")[0] / 1000
+            if time.monotonic() - now < 0.02:  # otherwise GNOME was busy: too inaccurate
+                return now - idle
+            if self.stop.is_set():
+                raise Stopped("stop")
 
     def check_user(self, since: float) -> None:
         """Any activity that does not follow directly from an own event comes from the user."""
         activity = self.last_activity()
-        if activity > max(since, self.last_own) + DELAY:
-            self.last_user = activity
-            raise Stopped("user")
+        if activity <= max(since, self.last_own) + DELAY:
+            self.was_echoed |= activity > self.last_own - 0.01
+            return
+        if not self.was_echoed and activity <= self.last_own + GRACE:
+            end = time.monotonic() + CONFIRM
+            while time.monotonic() < end:
+                time.sleep(0.01)
+                if self.last_activity() > activity + 0.08:
+                    break
+            else:
+                self.last_own = activity  # only a late echo
+                self.was_echoed = True
+                return
+        self.last_user = self.last_activity()
+        raise Stopped("user")
 
     def wait_for_user(self, quiet: float, patience: float) -> None:
         """Wait until the user has not used mouse and keyboard for a while."""
         deadline = time.monotonic() + patience
         while True:
             activity = self.last_activity()
-            if activity > self.last_own + DELAY:
+            if activity > self.last_own + (DELAY if self.was_echoed else GRACE):
                 self.last_user = activity
             if time.monotonic() - self.last_user >= quiet:
                 return
@@ -265,6 +319,12 @@ class Desktop:
                 if event[0] == "wait":
                     self.listen(event[1] / 1000, since)
                     continue
+                if event[0] == "overview":
+                    self._overview(event[1], since)
+                    continue
+                if event[0] == "paste":
+                    self._paste(event[1], event[2], since)
+                    continue
                 if event[0] in ("key", "button"):
                     opposite = [event[0], event[1], 0]
                     if event[2]:
@@ -283,6 +343,61 @@ class Desktop:
                 if self.session:
                     self._send(event)
         return {}
+
+    def _overview(self, opens: bool, since: float) -> None:
+        """Open the overview, or wait until it has closed because a program was chosen in it.
+
+        Nothing is typed before it is really open: that would end up in the program in front.
+        """
+        shell = ("org.gnome.Shell", "/org/gnome/Shell", "org.gnome.Shell", "OverviewActive")
+        if opens and not self.read(*shell):
+            for state in (1, 0):
+                self._send(["key", SUPER, state])
+        end = time.monotonic() + OVERVIEW_SECONDS
+        while bool(self.read(*shell)) != opens:
+            if time.monotonic() > end:
+                if opens:
+                    raise Problem("Die Übersicht von GNOME hat sich nicht geöffnet.")
+                for state in (1, 0):  # closes it again
+                    self._send(["key", SUPER, state])
+                raise Problem("Die Suche von GNOME hat das Programm nicht gefunden.")
+            self.listen(0.05, since)
+
+    def _paste(self, text: str, shortcut: list[int], since: float) -> None:
+        """Offer a text to the clipboard, and let the program in front take it from there."""
+        self._text, self._transfers = text, 0
+        types = self.glib.Variant("as", TEXT_TYPES)
+        arguments = self.glib.Variant("(oa{sv})", (self.session, {"mime_types": types}))
+        self.call(PORTAL, PORTAL_PATH, CLIPBOARD, "SetSelection", arguments)
+        self.listen(0.15, since)
+        before = self._transfers  # GNOME itself may already have taken it
+        for state, codes in ((1, shortcut), (0, list(reversed(shortcut)))):
+            for code in codes:
+                self._send(["key", code, state])
+        end = time.monotonic() + PASTE_SECONDS
+        while self._transfers == before and time.monotonic() < end:
+            self.listen(0.05, since)
+        self.listen(0.3, since)
+
+    def _hand_over(self, *event: Any) -> None:
+        session, _, serial = event[5].unpack()
+        if session != self.session:
+            return
+        variant = self.glib.Variant
+        result, handles = self.bus.call_with_unix_fd_list_sync(
+            PORTAL, PORTAL_PATH, CLIPBOARD, "SelectionWrite",
+            variant("(ou)", (session, serial)), None,
+            self.gio.DBusCallFlags.NONE, 5000, None, None,
+        )  # fmt: skip
+        is_written = True
+        try:
+            with os.fdopen(handles.get(result.unpack()[0]), "wb") as file:
+                file.write(self._text.encode())
+        except OSError:
+            is_written = False
+        arguments = variant("(oub)", (session, serial, is_written))
+        self.call(PORTAL, PORTAL_PATH, CLIPBOARD, "SelectionWriteDone", arguments)
+        self._transfers += 1
 
     def _smooth(self, events: list[list[Any]]) -> Iterator[list[Any]]:
         """Move the pointer visibly, so that the user sees what will be clicked."""
@@ -322,6 +437,7 @@ class Desktop:
                 raise Stopped("closed") from e
             raise Problem(f"GNOME hat eine Eingabe abgelehnt: {e.message}") from e
         self.last_own = time.monotonic()
+        self.was_echoed = False
 
     # Looking
 
@@ -396,6 +512,7 @@ class Desktop:
             sees_user = False
         return {
             "portal": self.read(PORTAL, PORTAL_PATH, REMOTE, "version") or 0,
+            "has_clipboard": bool(self.read(PORTAL, PORTAL_PATH, CLIPBOARD, "version")),
             "has_devices": (devices or 0) & 3 == 3,
             "has_screen": bool(self.read(PORTAL, PORTAL_PATH, CAST, "version")),
             "has_frames": _has_gstreamer(),
@@ -445,7 +562,7 @@ def _answer(desktop: Desktop, request: dict[str, Any]) -> dict[str, Any]:
         case "focus":
             return desktop.focus()
         case "start":
-            return desktop.start(request["token"])
+            return desktop.start(request["token"], request["needs_clipboard"])
         case "play":
             return desktop.play(
                 request["events"], request["quiet"], request["patience"], request["goes_on"]

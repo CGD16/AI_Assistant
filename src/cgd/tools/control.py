@@ -5,7 +5,9 @@ import re
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -13,20 +15,32 @@ from pydantic import Field
 
 from cgd.domain.errors import Interrupted, ToolError
 from cgd.domain.models import Action, Control, Origin, Risk, ToolCall, ToolOutput
-from cgd.policy.control import refusal
+from cgd.policy.control import is_own, refusal
 from cgd.policy.plugins import CONTROL, Plugins
 from cgd.policy.secrets import without_secrets
 from cgd.tools.action_log import ActionLog
 from cgd.tools.arguments import Arguments
-from cgd.tools.desktop import App, application_of, find, identify
+from cgd.tools.desktop import App, application_of, find, identify, start
 from cgd.tools.gnome import Steering
-from cgd.tools.screen import View, has_changed, is_different, read
+from cgd.tools.screen import View, differs, has_changed, read
 
 LEFT, RIGHT = 0x110, 0x111
 VERTICAL = 0
 SETTLE_SECONDS = 0.7  # until a program has reacted
 CLOSE_SECONDS = 5
 OWN = "CGD"
+START_SECONDS = 8  # until the window of a program that was started is active
+SWITCH_SECONDS = 2.5
+TYPED_AT_MOST = 80  # characters; longer texts are pasted if possible
+EURO = 0x20AC
+LOCAL_KINDS = frozenset({"Calculator", "Spreadsheet", "WordProcessor", "Presentation"})
+LOCAL_APPS = frozenset({"org.gnome.TextEditor"})  # other editors can contain a terminal
+FUTILE_AT_MOST = 3  # inputs in a row that change nothing on the screen
+WINDOWS = "Fenster und Passwortfelder erkennen"
+NOT_TELLING = (
+    "Abhilfe: unter „Einstellungen → Plugins“ bei „Fenster und Passwortfelder erkennen“ auf "
+    "„Einschalten“ klicken und das Programm neu starten."
+)
 IDLE_SECONDS = 120  # afterwards, the remote control is ended
 OWN_CLICK_SECONDS = 2.0  # so long, a click in the window of CGD could be its own
 
@@ -78,21 +92,38 @@ class Scroll(Arguments):
     steps: Annotated[int, Field(ge=1, le=30)] = 5
 
 
-class PressKeys(Arguments):
-    """Press a key or a shortcut in the active program, such as "ctrl+t", "ctrl+s", "enter".
+APP = Field(
+    max_length=100,
+    description="The application to do this in. It is started or brought to the front first",
+)
 
-    Useful: ctrl+t new tab, ctrl+l address bar, ctrl+s save, ctrl+c copy, ctrl+v paste, alt+tab
-    switch window.
+
+class PressKeys(Arguments):
+    """Press a key or a shortcut in an application, such as "ctrl+t", "ctrl+s", "tab", "escape".
+
+    Useful: ctrl+n new document, ctrl+t new tab, ctrl+l address bar, ctrl+s save, ctrl+c copy,
+    ctrl+v paste.
     """
 
     keys: Annotated[str, Field(min_length=1, max_length=40)]
+    app: Annotated[str, APP] = ""
     times: Annotated[int, Field(ge=1, le=20)] = 1
 
 
 class TypeText(Arguments):
-    """Type text where the cursor is. Never passwords, codes, card numbers or keys."""
+    """Enter text, numbers or a formula into an application, all at once.
 
-    text: Annotated[str, Field(min_length=1, max_length=2000)]
+    Starts the application or brings it to the front, enters the text where the cursor is, and
+    shows the result. Also for calculators ("3+5" with then_press "enter"), tables (a tab between
+    cells, a new line between rows), editors and address bars. Never for passwords, codes, card
+    numbers or keys.
+    """
+
+    text: Annotated[str, Field(min_length=1, max_length=20_000)]
+    app: Annotated[str, APP] = ""
+    then_press: Annotated[
+        Literal["", "enter", "tab"], Field(description="Key to press after the text")
+    ] = ""
 
 
 class EnterPassword(Arguments):
@@ -129,7 +160,12 @@ class ControlTools:
         self._log = log
         self._pause = pause
         self._view: View | None = None
-        self._turn: int | None = None  # that has used mouse or keyboard last
+        self._turn: int | None = None  # in which mouse or keyboard were really used last
+        self._current_turn: int | None = None
+        self._goes_on = False  # with something begun before; see `Steering.play`
+        self._stops: Callable[[], bool] = lambda: False
+        self._chosen: App | None = None  # brought to the front, but does not tell its name
+        self._futile = 0  # inputs in a row without any visible effect
         self._last_use = float("-inf")
         self._lock = threading.Lock()
         self._timer: threading.Timer | None = None
@@ -151,6 +187,10 @@ class ControlTools:
     def set_own_focus(self, window: object, has_focus: bool) -> None:
         """The windows of CGD say this themselves, because GNOME does not tell for each program."""
         (self._own_focus.add if has_focus else self._own_focus.discard)(window)
+
+    def user_answered(self) -> None:
+        """The user has clicked in the window of CGD, which is no interruption."""
+        self._turn = None
 
     def close(self) -> None:
         if self._timer:
@@ -184,6 +224,8 @@ class ControlTools:
     ) -> Action:
         kind, title, text, detail = self._describe(arguments)
         app, window, plugin, is_password = "", "", "", False
+        named = getattr(arguments, "app", "")
+        target = find(named) if named else None
         if self._plugins.is_on(CONTROL):  # otherwise, not even the active window is looked at
             app, window, plugin, is_password = self._focus()
             if isinstance(arguments, EnterPassword) and not is_password:
@@ -191,9 +233,24 @@ class ControlTools:
                     "Es ist kein Passwortfeld zu erkennen, in dem der Cursor steht. Bitte den "
                     "Nutzer, das Passwort selbst einzugeben."
                 )
-        if app:
-            title += f" in {app}"
-        wanted = Control(kind, app, window, text, is_password)
+            if target and app != target.name:
+                # It does not matter what is in front now, except if the target does not tell.
+                is_unsure = not app and self._chosen == target
+                app, window, is_password = "" if is_unsure else target.name, "", False
+        if target:
+            app = app if self._plugins.is_on(CONTROL) else target.name
+            plugin = target.plugin
+        if name := app or (target.name if target else ""):
+            title += f" in {name}"
+        wanted = Control(
+            kind,
+            app,
+            window,
+            text,
+            is_password,
+            enters=isinstance(arguments, TypeText) and arguments.then_press == "enter",
+            stays_local=bool(app) and _stays_local(target or identify(app, 0)),
+        )
         risk = Risk.READ if kind == "look" else Risk.REVERSIBLE
         return Action(call, risk, title, detail, control=wanted, plugin=plugin)
 
@@ -215,8 +272,9 @@ class ControlTools:
                 times = f" ({arguments.times}-mal)" if arguments.times > 1 else ""
                 return "keys", f"Tasten drücken: {shown(keys)}{times}", keys, ""
             case TypeText():
-                size = f"{len(arguments.text)} Zeichen"
-                return "text", f"Text tippen ({size})", arguments.text, arguments.text
+                then = f", dann {shown(arguments.then_press)}" if arguments.then_press else ""
+                title = f"Text eingeben ({len(arguments.text)} Zeichen{then})"
+                return "text", title, arguments.text, arguments.text
             case EnterPassword():
                 return "secret", "Passwort eintragen", "", ""
             case _:
@@ -225,12 +283,14 @@ class ControlTools:
     def _focus(self) -> tuple[str, str, str, bool]:
         """Program, title, plugin, and whether the cursor is in a password field."""
         if self._own_focus:
-            return OWN, OWN, "", False
+            return OWN, OWN, "", False  # what was chosen comes back after an approval
         found = self._steering.focus()
         if not found["app"]:
-            return "", "", "", False
+            return "", "", self._chosen.plugin if self._chosen else "", False
         app = identify(found["app"], found["pid"])
         name = app.name if app else found["app"]
+        if not is_own(name, found["title"]):
+            self._chosen = None  # in front of CGD, the user only answers a question
         return name, found["title"], app.plugin if app else "apps", found["is_password"]
 
     def _place(self, arguments: Click) -> tuple[int, int, str]:
@@ -244,11 +304,12 @@ class ControlTools:
             return *item.centre, item.text
         if arguments.x is None or arguments.y is None:
             raise ToolError("Gib entweder number an oder x und y.")
-        if not arguments.target.strip():
-            raise ToolError("Gib mit target an, was sich an dieser Stelle befindet.")
         width, height = view.size
         x, y = arguments.x * (width - 1) // 1000, arguments.y * (height - 1) // 1000
-        return x, y, view.label_at(x, y)
+        label = view.label_at(x, y)
+        if not (label or arguments.target.strip()):
+            raise ToolError("Gib mit target an, was sich an dieser Stelle befindet.")
+        return x, y, label
 
     # Carrying out
 
@@ -256,6 +317,9 @@ class ControlTools:
         self, action: Action, arguments: Steps, cancelled: Callable[[], bool]
     ) -> ToolOutput:
         assert action.control
+        if action.turn_id != self._current_turn:
+            self._futile = 0
+        self._current_turn = action.turn_id
         needed = [action.plugin] if action.plugin else []
         if action.control.needs_input:
             needed.append(CONTROL)
@@ -287,83 +351,160 @@ class ControlTools:
             app = find(wanted.app)
             _quit(app)
             return ToolOutput(_closed(app))
-        self._steering.start(stops)
+        self._stops = stops
+        # Whatever the user did before the first own input is no interruption. What they did
+        # afterwards is, unless they have just clicked to permit this.
+        self._goes_on = action.turn_id == self._turn and not action.approved
+        needs_clipboard = isinstance(arguments, TypeText) and not _is_typeable(arguments.text)
+        with _step("Zugriff auf Maus, Tastatur und Bildschirm"):
+            can_paste = self._steering.start(stops, needs_clipboard=needs_clipboard)
+        if needs_clipboard and not can_paste:
+            raise ToolError(
+                "Der Text enthält Zeichen, die sich nur über die Zwischenablage eingeben lassen. "
+                "Eingegeben wurde nichts. Der Nutzer muss in der Freigabe von GNOME „Zugriff auf "
+                "die Zwischenablage erlauben“ einschalten. Dazu die Maus- & Tastatursteuerung "
+                "unter „Einstellungen → Plugins“ aus- und wieder einschalten: Dann fragt GNOME neu."
+            )
         self._end_later()
         try:
-            goes_on = action.turn_id == self._turn and not action.approved
-            self._turn = action.turn_id
-
-            def play(events: list[list[Any]], *, goes_on: bool = True) -> None:
-                self._last_use = time.monotonic() + len(events)  # for as long as it lasts
-                try:
-                    self._steering.play(events, stops, quiet=self._pause, goes_on=goes_on)
-                finally:
-                    self._last_use = time.monotonic()
-
-            match arguments:
-                case LookAtScreen():
-                    pass
-                case SwitchToApp():
-                    self._bring_up(find(wanted.app), play, goes_on)
-                case CloseApp():
-                    app = find(wanted.app)
-                    self._bring_up(app, play, goes_on)
-                    if self._focus()[0] != app.name:
-                        raise ToolError(
-                            f"CGD kann nicht sicher erkennen, ob {app.name} im Vordergrund ist, "
-                            "und schließt deshalb nichts. Der Nutzer kann das Fenster selbst "
-                            "schließen."
-                        )
-                    play(_pressed("alt+f4"))
-                    return ToolOutput(_closed(app))
-                case EnterPassword():
-                    self._return(wanted, play)
-                    if self._focus()[:2] != (wanted.app, wanted.window) or not self._focus()[3]:
-                        raise ToolError("Das Passwortfeld ist nicht mehr im Vordergrund.")
-                    play(_typed(action.secret))
-                    return ToolOutput(
-                        "Erledigt: Das Passwort steht jetzt im Feld, eingegeben vom Nutzer. "
-                        "Abgeschickt wurde noch nichts."
-                    )
-                case _:
-                    if action.approved:
-                        goes_on = self._return(wanted, play)
-                    self._same_place(wanted)
-                    play(self._events(arguments), goes_on=goes_on)
-            if not isinstance(arguments, LookAtScreen):
-                _sleep(SETTLE_SECONDS, stops)
-            return self._look(f"{action.title}: erledigt.")
+            return self._operate(action, wanted, arguments, can_paste)
+        except Interrupted:
+            self._turn = None
+            raise
         finally:
             self._end_later()
 
-    def _return(self, wanted: Control, play: Callable[..., None]) -> bool:
+    def _operate(
+        self, action: Action, wanted: Control, arguments: Steps, can_paste: bool
+    ) -> ToolOutput:
+        """In the front, input, check. An error says which of these steps has failed."""
+        named = getattr(arguments, "app", "") or (
+            wanted.app if isinstance(arguments, SwitchToApp | CloseApp) else ""
+        )
+        app = find(named) if named else None
+        if app:
+            self._bring_up(app)
+        elif action.approved:
+            self._return(wanted)  # the click was in the window of CGD
+        match arguments:
+            case LookAtScreen():
+                return self._look(f"{action.title}: erledigt.")
+            case SwitchToApp():
+                return self._look(f"{wanted.app} ist im Vordergrund. Eingegeben wurde noch nichts.")
+            case CloseApp():
+                assert app
+                if self._focus()[0] != app.name:
+                    raise ToolError(
+                        f"CGD kann nicht sicher erkennen, ob {app.name} im Vordergrund ist, "
+                        f"und schließt deshalb nichts. {NOT_TELLING}"
+                    )
+                with _step("Schließen"):
+                    self._play(_pressed("alt+f4"))
+                return ToolOutput(_closed(app))
+            case EnterPassword():
+                if not _is_typeable(action.secret):
+                    raise ToolError(
+                        "Das Passwort enthält Zeichen, die CGD nicht zuverlässig tippen kann. "
+                        "Eingegeben wurde nichts. Der Nutzer muss es selbst in das Feld eingeben."
+                    )
+                if self._focus()[:2] != (wanted.app, wanted.window) or not self._focus()[3]:
+                    raise ToolError("Das Passwortfeld ist nicht mehr im Vordergrund.")
+                self._play(_typed(action.secret))
+                return ToolOutput(
+                    "Erledigt: Das Passwort steht jetzt im Feld, eingegeben vom Nutzer. "
+                    "Abgeschickt wurde noch nichts."
+                )
+            case _:
+                pass
+        if self._futile >= FUTILE_AT_MOST:
+            raise ToolError(
+                f"Die letzten {self._futile} Eingaben haben auf dem Bildschirm nichts geändert. "
+                "CGD versucht es deshalb nicht weiter. Sag dem Nutzer, was geklappt hat, welcher "
+                "Schritt ohne Wirkung blieb und was er selbst tun kann."
+            )
+        with _step("Prüfen, wohin die Eingabe geht"):
+            self._same_place(wanted, app)
+        before = self._steering.frame()
+        if isinstance(arguments, Click):
+            x, y, _ = self._place(arguments)
+            if self._view and has_changed(self._view, before, x, y):
+                return self._look(
+                    "Noch nicht geklickt: An dieser Stelle ist inzwischen etwas anderes. So sieht "
+                    "es jetzt aus."
+                )
+        with _step(f"Eingabe in {app.name}" if app else "Eingabe"):
+            self._play(self._events(arguments, app, can_paste))
+        _sleep(SETTLE_SECONDS, self._stops)
+        output = self._look("")
+        text = arguments.text if isinstance(arguments, TypeText) else ""
+        effect = self._effect(before, text, is_shortcut=isinstance(arguments, PressKeys))
+        return replace(output, text=f"{action.title}: {effect}{output.text}")
+
+    def _effect(self, before: bytes, text: str, *, is_shortcut: bool) -> str:
+        """What can be said about the success of an input."""
+        if self._view is None:
+            return "ausgeführt."
+        has_changed_nothing = not differs(before, self._view)
+        self._futile = self._futile + 1 if has_changed_nothing else 0
+        if text and self._view.contains(text):
+            return "erledigt. Der Text ist auf dem Bildschirm zu sehen."
+        if has_changed_nothing and is_shortcut:
+            return (
+                "ausgeführt. Auf dem Bildschirm hat sich nichts geändert. Bei manchen Tasten, etwa "
+                "zum Kopieren oder Speichern, ist das normal. Wiederhole es nicht, sondern sag dem "
+                "Nutzer, dass keine Wirkung zu sehen war."
+            )
+        if has_changed_nothing:
+            return (
+                "ausgeführt, aber auf dem Bildschirm hat sich nichts geändert. Wahrscheinlich kam "
+                "die Eingabe nicht an. Klicke zuerst in das Feld und versuche es noch einmal."
+            )
+        return "ausgeführt. Prüfe am Bild, ob das Ergebnis stimmt."
+
+    def _play(self, events: list[list[Any]]) -> None:
+        self._last_use = time.monotonic() + len(events)  # for as long as it lasts
+        try:
+            goes_on, self._goes_on = self._goes_on, True
+            self._steering.play(events, self._stops, quiet=self._pause, goes_on=goes_on)
+            self._turn = self._current_turn
+        finally:
+            self._last_use = time.monotonic()
+
+    def _return(self, wanted: Control) -> None:
         """After the user has clicked in the window of CGD, which is in front since then."""
-        if self._focus()[0] == wanted.app and not self._own_focus:
-            return False
-        if app := identify(wanted.app, 0):
-            self._bring_up(app, play, False)
-            return True
-        play([*_pressed("alt+tab"), ["wait", 600]], goes_on=False)
-        if self._view and is_different(self._view, self._steering.frame()):
-            raise ToolError("Nach der Freigabe ist etwas anderes zu sehen. Sieh erst neu hin.")
-        return True
+        if not self._own_focus and self._focus()[0] == wanted.app:
+            return
+        app = identify(wanted.app, 0) if wanted.app != OWN else None
+        if app := app or self._chosen:
+            self._bring_up(app)
+        elif wanted.app != OWN:
+            with _step("Zurück zum vorherigen Fenster"):
+                self._play([*_pressed("alt+tab"), ["wait", 600]])
 
-    def _same_place(self, wanted: Control) -> None:
+    def _same_place(self, wanted: Control, app: App | None) -> None:
         """What the user has permitted must not end up in another program or in a password field."""
-        app, window, _, is_password = self._focus()
-        if (app, window, is_password) != (wanted.app, wanted.window, wanted.is_password):
-            raise ToolError("Inzwischen ist etwas anderes im Vordergrund. Sieh erst neu hin.")
+        name, window, _, is_password = self._focus()
+        if app and wanted.app and not name:
+            raise ToolError(
+                f"{app.name} ist offen, verrät aber nicht, ob es im Vordergrund ist und ob der "
+                "Cursor in einem Passwortfeld steht. Eingegeben wurde noch nichts. Rufe dieselbe "
+                f"Funktion noch einmal auf, dann wird der Nutzer gefragt. {NOT_TELLING}"
+            )
+        if name != wanted.app or is_password != wanted.is_password:
+            raise ToolError(
+                f"Inzwischen ist {name or 'ein anderes Fenster'} im Vordergrund. Eingegeben wurde "
+                "nichts. Sieh erst neu hin."
+            )
+        if not app and window != wanted.window:
+            raise ToolError("Das Fenster hat gewechselt. Sieh erst neu hin.")
+        if reason := refusal(replace(wanted, window=window)):
+            raise ToolError(reason)
 
-    def _events(self, arguments: Steps) -> list[list[Any]]:
+    def _events(self, arguments: Steps, app: App | None, can_paste: bool) -> list[list[Any]]:
         match arguments:
             case Click():
                 x, y, _ = self._place(arguments)
                 assert self._view
-                if has_changed(self._view, self._steering.frame(), x, y):
-                    self._view = None
-                    raise ToolError(
-                        "An dieser Stelle ist inzwischen etwas anderes. Rufe look_at_screen auf."
-                    )
                 width, height = self._view.size
                 button = {"left": LEFT, "right": RIGHT}[arguments.button]
                 click = [["button", button, 1], ["wait", 40], ["button", button, 0]]
@@ -376,16 +517,69 @@ class ControlTools:
                 keys = _pressed(canonical(arguments.keys))
                 return [event for _ in range(arguments.times) for event in (*keys, ["wait", 40])]
             case TypeText():
-                return _typed(arguments.text)
+                is_terminal = self._focus()[2] == "terminal"
+                then = [["wait", 150], *_pressed(arguments.then_press)]
+                text = arguments.text.replace("\r\n", "\n").replace("\r", "\n")
+                is_simple = _is_typeable(text) and "\n" not in text and len(text) <= TYPED_AT_MOST
+                if can_paste and not is_simple:
+                    shortcut = "ctrl+shift+v" if is_terminal else "ctrl+v"
+                    events = [["paste", text, _codes(shortcut)]]
+                else:
+                    # In many programs, Enter alone would send a message instead of a new line.
+                    events = _typed(text, "enter" if is_terminal else "shift+enter")
+                if _starts_anew(text, app):
+                    events = [*_pressed("escape"), ["wait", 100], *events]
+                return [*events, *(then if arguments.then_press else [])]
             case _:
                 return []
 
-    def _bring_up(self, app: App, play: Callable[..., None], goes_on: bool) -> None:
-        """Through the search of GNOME, which other programs are not allowed to use directly."""
-        if self._focus()[0] == app.name:
+    def _bring_up(self, app: App) -> None:
+        """Start a program or bring it to the front, and wait until its window is active.
+
+        Other programs may not switch windows directly, so this uses the search of GNOME.
+        """
+        if not self._own_focus and self._focus()[0] == app.name:
             return
-        play([*_pressed("super"), ["wait", 500]], goes_on=goes_on)
-        play([*_typed(app.name), ["wait", 700], *_pressed("enter"), ["wait", 900]])
+        is_new = not is_running(app)
+        if is_new:
+            start(app)
+            if self._comes_up(app, START_SECONDS):
+                return
+        with _step(f"{app.name} in den Vordergrund holen"):
+            search = [["overview", True], ["wait", 300], *_typed(app.name), ["wait", 900]]
+            self._play([*search, *_pressed("enter"), ["overview", False], ["wait", 300]])
+            if self._comes_up(app, SWITCH_SECONDS):
+                return
+            name = self._focus()[0]
+            if name:
+                state = "gestartet" if is_new else "geöffnet"
+                raise ToolError(
+                    f"{app.name} ist {state}, aber im Vordergrund ist noch {name}. Eingegeben "
+                    f"wurde nichts. Der Nutzer kann kurz in das Fenster von {app.name} klicken."
+                )
+        self._chosen = app
+
+    def _comes_up(self, app: App, seconds: float) -> bool:
+        """Wait for the window. Ends early if GNOME cannot tell which one is active."""
+        begin = time.monotonic()
+        while (waited := time.monotonic() - begin) < seconds and not self._stops():
+            name = self._focus()[0]
+            if name == app.name:
+                return not self._own_focus
+            if not name and waited > seconds / 2:
+                break
+            time.sleep(0.1)
+        return False
+
+    def opened(self, name: str) -> str:
+        """What the model has to know after a program was started."""
+        note = f"Eingegeben wurde noch nichts. Das geht mit type_text oder press_keys, app={name}."
+        if not self._plugins.is_on(CONTROL):
+            return note
+        self._stops = lambda: False
+        app = find(name)
+        is_active = self._comes_up(app, START_SECONDS)
+        return f"{'Sein Fenster ist im Vordergrund. ' if is_active else ''}{note}"
 
     def _look(self, done: str) -> ToolOutput:
         """What the screen shows now, unless something confidential is in front."""
@@ -456,7 +650,8 @@ class ControlTools:
                 "sofort beendest."
                 if found.get("has_permission")
                 else "Fehlt noch. Bei der ersten Aktion fragt GNOME: Wähle den Bildschirm und "
-                "schalte „Fernsteuerung erlauben“ ein.",
+                "schalte „Fernzugriff zulassen“ ein, am besten auch „Zugriff auf die "
+                "Zwischenablage erlauben“.",
             ),
             (
                 "Eingabewächter",
@@ -466,16 +661,27 @@ class ControlTools:
                 else "GNOME meldet keine Aktivität. Ohne den Wächter steuert CGD nichts.",
             ),
             (
-                "Fenster und Passwortfelder erkennen",
+                WINDOWS,
                 bool(found.get("sees_windows")),
                 "Die Schnittstelle für Bedienungshilfen ist an."
                 if found.get("sees_windows")
                 else "Aus: Browser und viele andere Programme verraten CGD nicht, welches Fenster "
                 "vorn ist. CGD fragt dann öfter nach und schließt manche Programme nicht. "
-                "Einschalten: gsettings set org.gnome.desktop.interface toolkit-accessibility "
-                "true, dann die Programme neu starten.",
+                "Nach dem Einschalten musst du die Programme neu starten.",
             ),
         ]
+
+
+def show_windows() -> None:
+    """Turn on the interface through which programs tell about their windows."""
+    interface = "org.gnome.desktop.interface"
+    command = ["gsettings", "set", interface, "toolkit-accessibility", "true"]
+    try:
+        done = subprocess.run(command, capture_output=True, timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ToolError("Die Einstellung von GNOME ließ sich nicht ändern.") from e
+    if done.returncode:
+        raise ToolError("Die Einstellung von GNOME ließ sich nicht ändern.")
 
 
 def canonical(keys: str) -> str:
@@ -497,22 +703,60 @@ def shown(keys: str) -> str:
     return "+".join(german.get(part, part.capitalize()) for part in keys.split("+"))
 
 
+def _codes(keys: str) -> list[int]:
+    return [MODIFIERS.get(p) or KEYS.get(p) or _symbol(p) for p in keys.split("+")]
+
+
 def _pressed(keys: str) -> list[list[Any]]:
-    codes = [MODIFIERS.get(p) or KEYS.get(p) or _symbol(p) for p in keys.split("+")]
+    if not keys:
+        return []
+    codes = _codes(keys)
     return [*(["key", c, 1] for c in codes), *(["key", c, 0] for c in reversed(codes))]
 
 
-def _typed(text: str) -> list[list[Any]]:
-    named = {"\n": KEYS["enter"], "\t": KEYS["tab"]}
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    codes = [named.get(c) or _symbol(c) for c in text if c.isprintable() or c in named]
-    return [["key", code, state] for code in codes for state in (1, 0)]
+def _typed(text: str, new_line: str = "enter") -> list[list[Any]]:
+    events: list[list[Any]] = []
+    for character in text.replace("\r\n", "\n").replace("\r", "\n"):
+        if character == "\n":
+            events += _pressed(new_line)
+        elif character == "\t" or character.isprintable():
+            code = KEYS["tab"] if character == "\t" else _symbol(character)
+            events += [["key", code, 1], ["key", code, 0]]
+    return events
 
 
 def _symbol(character: str) -> int:
     """The number of a character in the key symbols of X11, which Wayland uses as well."""
     code = ord(character)
-    return code if code < 0x100 else 0x0100_0000 | code
+    return EURO if character == "€" else code if code < 0x100 else 0x0100_0000 | code
+
+
+def _is_typeable(text: str) -> bool:
+    """Whether a German or English keyboard has a key for each character.
+
+    GNOME drops all others without any error. That includes accents such as ^, which wait there
+    for the next letter.
+    """
+    return all(c in "\n\t\räöüÄÖÜß§°€" or (c.isascii() and c not in "^`~") for c in text)
+
+
+def _stays_local(app: App | None) -> bool:
+    """Whether Enter only calculates or starts a new line there, but sends and runs nothing."""
+    return app is not None and (bool(app.kinds & LOCAL_KINDS) or app.id in LOCAL_APPS)
+
+
+def _starts_anew(text: str, app: App | None) -> bool:
+    """Whether a calculation would otherwise be appended to what the calculator still shows."""
+    return app is not None and "Calculator" in app.kinds and text.lstrip()[:1] not in "+-*/×÷^%="
+
+
+@contextmanager
+def _step(name: str) -> Generator[None]:
+    """Name the step that has failed, so that the user knows what is missing."""
+    try:
+        yield
+    except ToolError as e:
+        raise type(e)(f"Gescheitert beim Schritt „{name}“: {e}") from e
 
 
 def _sleep(seconds: float, stops: Callable[[], bool]) -> None:

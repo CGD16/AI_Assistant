@@ -22,6 +22,7 @@ MAX_ITEMS = 160
 GAP = 1.6
 SURROUNDINGS = (90, 30)  # pixels around a place that must not have changed before a click
 MAX_DIFFERENCE = 12  # of 255, on average
+VISIBLE = 40  # of 255, for a single point
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +61,12 @@ class View:
             if near
             else ""
         )
+
+    def contains(self, text: str) -> bool:
+        """Whether the beginning of a text can be read on the screen, as far as recognised."""
+        found = _letters("".join(item.text for item in self.items))
+        wanted = _letters(text)[:20]
+        return len(wanted) > 3 and wanted in found
 
     def describe(self) -> str:
         """Every text with its number and its place, from 0 to 1000 in both directions."""
@@ -111,13 +118,17 @@ def has_changed(view: View, png: bytes, x: int, y: int) -> bool:
     return ImageStat.Stat(difference).mean[0] > MAX_DIFFERENCE
 
 
-def is_different(view: View, png: bytes) -> bool:
-    """Whether another window is in front now, apart from small changes such as a clock."""
-    now = decode(png)
-    if now.size != view.size:
+def differs(before: bytes, view: View) -> bool:
+    """Whether anything visible has changed since a picture was taken."""
+    old = decode(before)
+    if old.size != view.size:
         return True
-    difference = ImageChops.difference(view.image, now).convert("L").resize((40, 24))
-    return ImageStat.Stat(difference).mean[0] > MAX_DIFFERENCE
+    difference = ImageChops.difference(old, view.image).convert("L")
+    return ImageStat.Stat(difference).extrema[0][1] > VISIBLE
+
+
+def _letters(text: str) -> str:
+    return "".join(c for c in text.casefold() if c.isalnum())
 
 
 def _recognise(image: Image.Image) -> tuple[str, int]:

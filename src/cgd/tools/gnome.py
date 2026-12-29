@@ -38,7 +38,9 @@ class Steering(Protocol):
 
     def focus(self) -> dict[str, Any]: ...
 
-    def start(self, cancelled: Callable[[], bool]) -> None: ...
+    def start(self, cancelled: Callable[[], bool], *, needs_clipboard: bool = False) -> bool:
+        """Whether texts can be pasted. Asks the user again only if that is needed."""
+        ...
 
     def play(
         self,
@@ -80,15 +82,17 @@ class Gnome:
     def focus(self) -> dict[str, Any]:
         return self._ask({"op": "focus"})
 
-    def start(self, cancelled: Callable[[], bool]) -> None:
+    def start(self, cancelled: Callable[[], bool], *, needs_clipboard: bool = False) -> bool:
         try:
             token = self._token_file.read_text()
         except OSError:
             token = ""
-        answer = self._ask({"op": "start", "token": token}, cancelled, STARTED_BY_USER)
+        request = {"op": "start", "token": token, "needs_clipboard": needs_clipboard}
+        answer = self._ask(request, cancelled, STARTED_BY_USER)
         if answer["is_new"]:
             # Each token is only good for one start.
             self._save_token(answer["token"])
+        return answer["has_clipboard"]
 
     def _save_token(self, token: str) -> None:
         if not token:
