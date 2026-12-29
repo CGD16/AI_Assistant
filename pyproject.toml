@@ -22,6 +22,7 @@ dependencies = [
     "trafilatura>=2.0",
     "uvicorn>=0.38",
     "websockets>=15",
+    "wordfreq>=3.1",
 ]
 
 [project.scripts]

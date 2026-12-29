@@ -1,7 +1,10 @@
-"""Rewrites Markdown so that it can be read aloud in German."""
+"""Rewrites Markdown so that it can be read aloud, and says which part is in which language."""
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
+
+from cgd.speech.languages import Segment, divide, sentences
+from cgd.speech.voices import MAIN_LANGUAGE, VOICES
 
 MONTHS = [
     "Januar",
@@ -100,8 +103,6 @@ DAYS = {
     "So": "Sonntag",
 }
 SYMBOLS = {
-    "→": ", ",
-    "⇒": ", ",
     "≈": "ungefähr ",
     "~": "ungefähr ",
     "≥": " mindestens ",
@@ -204,17 +205,22 @@ _LINE: list[_Rule] = [
     (r"^\s*(?:[-*_]\s*){3,}$", ""),
     (r"!\[([^\]]*)\]\([^)]*\)", r"\1"),
 ]
+# For every language.
 _TEXT: list[_Rule] = [
     (r"(?<=[.!?])\s+[*_]*Quellen?[*_]*\s*:.*$", ""),
     (r"\[([^\]]+)\]\([^)]*\)", r"\1"),
     (r"<?https?://([^/\s>)]+)[^\s>)]*>?", _host),
-    (r"(?<=\d)\s?[*x×]\s?(?=\d)", " mal "),
+    (r"(?<=\d)\s?[*x×]\s?(?=\d)", " × "),
     (r"[`*]+|~~|(?<!\w)_+|_+(?!\w)", ""),
     (r"(?<![\w/.])(?:~|\.{1,2})?/(?:[\w.\-]+/)*[\w.\-]*\w/?", _path),
     (r"(?<![\w/.])[^\W\d][\w.\-]*/(?:[\w.\-]+/)*[\w\-]+\.[a-z]\w{0,4}\b", _path),
     (r"(?<=\w)_(?=\w)", " "),
     # Emoji and other pictures, their modifiers included.
     (r"[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]", ""),
+    (r"[→⇒]", ", "),
+]
+# The voices of other languages read numbers and dates without help.
+_GERMAN: list[_Rule] = [
     (r"\b(\d{4})-(\d\d)-(\d\d)\b", _iso_date),
     (r"\b(\d{1,2})\.\s?(\d{1,2})\.(?:\s?(\d{4})\b)?(?!\d)", _date),
     (rf"{_ARTICLE}(\d{{1,2}})\.\s+(?=\w)", _day),
@@ -233,9 +239,12 @@ _TEXT: list[_Rule] = [
     (r"\bS\.\s?(?=\d)", "Seite "),
     (r"(?<=\d)\s?ff\.", " folgende"),
     (_alternatives(SYMBOLS), lambda m: SYMBOLS[m[0]]),
-    (r"\s[-–—]\s", ", "),
     (r"(?<![\w.,])(\d+),(\d+)\b(?![.,]\d)", _decimal),
     (r"(?<![\w.,:/])\d{2,6}(?!\w|[.,:/]\d)", _number),
+]
+_REWRITING = {"de": _GERMAN}
+_END: list[_Rule] = [
+    (r"\s[-–—]\s", ", "),
     (r"[|\\<>{}\[\]^]", " "),
     (r"\s+", " "),
     (r"\s+(?=[,.;:!?])", ""),
@@ -254,9 +263,9 @@ _LINK = r"(?:\[[^\]]+\]\([^)]*\)|<?https?://\S+)"
 _SOURCES = re.compile(rf"Quellen?\b[*_]*\s*:|(?:\d+\.\s+)?{_LINK}(?:[\s,;|·]+{_LINK})*\.?$")
 
 
-def speakable(markdown: str) -> str:
-    """What is said for this text. Empty if there is nothing worth saying."""
-    lines: list[str] = []
+def segments(markdown: str, languages: Collection[str] = tuple(VOICES)) -> list[Segment]:
+    """What is said for this text, divided by language. Empty if there is nothing worth saying."""
+    found: list[Segment] = []
     for line in markdown.splitlines():
         line = _apply(_LINE, line)
         plain = line.strip(" *_")
@@ -265,7 +274,32 @@ def speakable(markdown: str) -> str:
         if plain.startswith("|"):
             line = ", ".join(cell.strip() for cell in plain.strip("|").split("|") if cell.strip())
         line = _apply(_TEXT, line).strip()
-        if re.search(r"\w", line):
-            # Without a full stop, the voice would run into the next line.
-            lines.append(line if line[-1] in ".!?:,;" else f"{line}.")
-    return " ".join(lines)
+        parts = [
+            Segment(part.language, _apply([*_REWRITING.get(part.language, ()), *_END], part.text))
+            for part in sentences(line, languages, MAIN_LANGUAGE)
+        ]
+        text = "".join(part.text for part in parts).rstrip()
+        if not re.search(r"\w", text):
+            continue
+        # Without a full stop, the voice would run into the next line.
+        end = " " if text[-1] in ".!?:,;" else ". "
+        parts[-1] = Segment(parts[-1].language, parts[-1].text.rstrip() + end)
+        for part in parts:
+            _join(found, divide(part, languages, MAIN_LANGUAGE))
+    if found:
+        found[0] = Segment(found[0].language, found[0].text.lstrip())
+        found[-1] = Segment(found[-1].language, found[-1].text.rstrip())
+    return found
+
+
+def _join(found: list[Segment], more: list[Segment]) -> None:
+    """Every change of the voice can be heard, so there are only the necessary ones."""
+    for segment in more:
+        if found and found[-1].language == segment.language:
+            found[-1] = Segment(segment.language, found[-1].text + segment.text)
+        else:
+            found.append(segment)
+
+
+def speakable(markdown: str) -> str:
+    return "".join(segment.text for segment in segments(markdown))

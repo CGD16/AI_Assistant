@@ -72,8 +72,8 @@ def install_speech(settings: Settings) -> None:
         print("Das Modell für die Spracheingabe wird geladen (1,6 GB) …", flush=True)
         speech.install()
     voice = speech_synthesizer(settings)
-    if not voice.is_installed:
-        print("Die Stimme zum Vorlesen wird geladen (114 MB) …", flush=True)
+    if not voice.is_complete:
+        print("Die Stimmen zum Vorlesen werden geladen (bis zu 175 MB) …", flush=True)
         voice.install()
     print("Spracheingabe und Vorlesen sind installiert und funktionieren ohne Internet.")
 

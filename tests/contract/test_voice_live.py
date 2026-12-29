@@ -62,3 +62,12 @@ def test_the_assistant_hears_its_name_and_ignores_other_speech():
         assert sum("Dateien" in command for command in called) >= 4, (name, called)
     found.clear()
     assert commands("Hallo zusammen, die Sitzung beginnt gleich.") == []
+
+
+@needs_models
+@pytest.mark.skipif(not VOICE.is_complete, reason="needs `cgd get-speech`")
+def test_english_terms_are_understood_in_a_german_sentence():
+    sentence = "Der Branch wurde nach dem Pull Request gelöscht, und die Settings sind neu."
+    heard = [SPEECH.transcribe(record(sentence)).lower().replace("-", " ") for _ in range(5)]
+    for expected in ("branch", "pull request", "settings", "gelöscht"):
+        assert sum(expected in text for text in heard) >= 3, (expected, heard)

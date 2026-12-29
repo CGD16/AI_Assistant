@@ -199,7 +199,8 @@ In use today:
 | Interface | HTML, CSS and JavaScript without a build step | Chat in the app and in the browser |
 | Speech recognition | faster-whisper with Whisper large-v3-turbo | Turns speech into text on the GPU |
 | Calling by name | Silero VAD and Whisper | Notices "Hey CGD" without a separate model |
-| Speech synthesis | Piper with the German voice Thorsten | Reads answers aloud on the processor |
+| Speech synthesis | Piper with the German voice Thorsten and the English voice John | Reads answers aloud on the processor |
+| Language detection | wordfreq | Finds the English words in a German text for the right voice |
 | App window | PySide6 with Qt WebEngine | Shows the interface in its own window |
 | Sandbox | bubblewrap, systemd | Runs programs without internet or access to personal files |
 
@@ -516,7 +517,7 @@ Say what you want in everyday language. CGD chooses the tools, a file name, a fi
 
 ### Speaking instead of typing
 
-Install the speech models once (1.6 GB for listening, 114 MB for reading aloud; listening needs about 1.3 GB of GPU memory while in use):
+Install the speech models once (1.6 GB for listening, 175 MB for reading aloud; listening needs about 1.3 GB of GPU memory while in use):
 
 ```bash
 python cgd.py get-speech
@@ -530,9 +531,13 @@ Recognition runs on this computer without internet access, and recordings are ne
 
 Tick *Vorlesen* below the input field, and CGD reads its answers aloud while it is still writing them. It also says when it needs your approval. Below every finished answer, a *Vorlesen* button reads that answer again. *Stimme aus*, Escape, a new question or the start of a recording end the reading.
 
-The voice runs on the processor, without internet access and without GPU memory. Code, sources and web addresses are left out or shortened, because they are only useful on the screen. The voice speaks German; English sentences sound odd. To have the box ticked from the start, set `speak_answers = true` in `~/.config/cgd/config.toml`.
+The voice runs on the processor, without internet access and without GPU memory. Code, sources and web addresses are left out or shortened, because they are only useful on the screen. To have the box ticked from the start, set `speak_answers = true` in `~/.config/cgd/config.toml`.
 
-`python cgd.py get-speech` installs the voice. If you ran it before reading aloud existed, run it again; only the voice is downloaded then.
+English sentences and English terms inside a German sentence, such as "Ich habe das *Deployment* im Ordner *Documents* gestartet", are spoken by an English voice. Words that both languages have, such as "in", "die" or "also", stay in the language of their sentence. So do English words that the German voice says properly, such as "Browser" or "Software", because every change of the voice can be heard. Two different voices speak, so a change is short but not inaudible, and rare terms or names can be assigned wrongly.
+
+The voice of each language is set in [voices.py](src/cgd/speech/voices.py). A further language, such as French, needs one line there. Words that are assigned wrongly can be added to the lists in [languages.py](src/cgd/speech/languages.py).
+
+`python cgd.py get-speech` installs the voices. If you ran it before, run it again; only what is missing is downloaded. Without the English voice, the German one reads everything.
 
 ### Calling CGD by its name
 

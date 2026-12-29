@@ -883,6 +883,10 @@ Kokoro does not list German, and Voxtral-TTS is limited to non-commercial use **
 
 - The page divides the streamed Markdown into sentences and plays them in order through Web Audio, with at most three parts prepared ahead. This works in the app and the browser without a separate voice client.
 - Numbers, dates, units and abbreviations are rewritten before they are spoken. The rules come from a round trip in which Whisper listens to Piper: "28. Dezember" was split at the full stop, and 1234 was understood in only 10 of 20 attempts as digits, but in 20 of 20 as words **[M]**.
+- **Several languages** (`speech/languages.py`, `speech/voices.py`): Piper has no `<lang>` tag, so a text is divided by language, each part is spoken by the voice of its language, and the parts are joined to one WAV. Silence at the joints is cut to 40 ms, the loudness is made equal, and a part inside a sentence gets a comma, so that the voice does not fall. The page needs no change.
+  - Each sentence first gets a main language, and then single words are compared by their frequency in both languages (`wordfreq`). A word switches only if it is at least ten times as frequent in the other language. Words that are common in both never switch, and short lists correct the rest: German words that look English ("Gift", "Hut") and loanwords that the German voice says wrongly ("Cache", "Plugin").
+  - In 30,000 German sentences from Tatoeba, about 85 parts switched, nearly all of them English terms or foreign names, and 4 sentences were taken for English. In 24 mixed sentences with 38 English terms, Whisper understood 75–82 % of the terms, and 46 % with the German voice alone; pure English sentences had 0–3 % and 40 % word errors **[M]**. Whisper is only a substitute for a listener.
+  - An utterance takes about 0.15 s on the CPU, and loading both voices 0.65 s once **[M]**.
 - Only the window that sent the question speaks. A recording with *Sprechen* silences the voice.
 
 **Conversation mode** (`web/stage.js`): only another presentation of the same page, switched by a class on `body`. The chat goes on behind it and is saved as usual; `style.css` hides everything except the status, the way back, requests for approval and problems.
@@ -960,7 +964,7 @@ Versions are the current PyPI releases on 2026-12-28 **[S]**. Commit the `uv.loc
 | Browser | Playwright | Interactive sites | Robust, own profile | Fragile per site | browser-use | 1 GB RAM | High | Phase 5 |
 | Smart home | Home Assistant | Devices | One integration instead of dozens | A separate system | MQTT directly | Any small host | Medium | Phase 8 |
 
-Piper's GPL-3.0 licence is irrelevant for private use, and Piper is now a dependency of CGD. The recordings behind the voice `thorsten-high` are CC0, but the model was fine-tuned from the English voice `lessac` **[S]**, whose terms have not been checked. If you intend to distribute CGD under another licence, clarify this first, or keep the TTS engine as a separately installed process.
+Piper's GPL-3.0 licence is irrelevant for private use, and Piper is now a dependency of CGD. The recordings behind the voice `thorsten-high` are CC0, but the model was fine-tuned from the English voice `lessac` **[S]**, whose terms have not been checked. The English voice `john` was trained on public domain recordings from LibriVox, but fine-tuned from the voice `kristin`, whose origin has not been checked. The data of `wordfreq` is CC BY-SA 4.0. If you intend to distribute CGD under another licence, clarify this first, or keep the TTS engine as a separately installed process.
 
 ### 12.2 Considered and not selected
 

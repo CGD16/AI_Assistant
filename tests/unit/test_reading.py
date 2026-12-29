@@ -2,7 +2,7 @@ import time
 
 import pytest
 
-from cgd.speech.reading import speakable
+from cgd.speech.reading import segments, speakable
 
 
 @pytest.mark.parametrize(
@@ -68,3 +68,17 @@ def test_strange_text_does_not_take_long(part: str):
     start = time.perf_counter()
     speakable(part * (2000 // len(part)))
     assert time.perf_counter() - start < 0.5
+
+
+def test_an_english_sentence_keeps_its_numbers():
+    assert speakable("The meeting starts at 10:30 with 25 people.") == (
+        "The meeting starts at 10:30 with 25 people."
+    )
+
+
+def test_neighbouring_lines_in_one_language_stay_together():
+    found = segments("- Guten Morgen\n- Es ist 9 Uhr\n\nThe weather is nice today.")
+    assert [(part.language, part.text.strip()) for part in found] == [
+        ("de", "Guten Morgen. Es ist 9 Uhr."),
+        ("en", "The weather is nice today."),
+    ]
