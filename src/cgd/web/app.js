@@ -249,7 +249,7 @@ function showVoice() {
   line.classList.toggle("on", isListening);
   const { voice, grantable } = asked.step;
   const say = (words) => `„${stage.isOpen ? "" : `Hey ${assistantName}, `}${words}“`;
-  let hint = `Sag ${say("ja, mach das")}${grantable ? `, ${say("für diese Aufgabe erlauben")}` : ""} oder ${say("ablehnen")}.`;
+  let hint = `Sag zum Beispiel ${say("ja, mach das")}, ${say("du darfst das")}${grantable ? `, ${say("für diese Aufgabe erlauben")}` : ""} oder ${say("ablehnen")}.`;
   if (voice === "never") hint = `Erlauben geht hier nur per Klick, ${say("ablehnen")} auch per Stimme.`;
   else if (voice === "critical") {
     hint = voiceCritical ? `Kritische Aktion: Sag ausdrücklich ${say("erlauben")} oder ${say("ablehnen")}.`

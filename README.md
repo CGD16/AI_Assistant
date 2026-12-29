@@ -581,13 +581,13 @@ When a card asks for approval, you can click or answer aloud: in the conversatio
 
 | You say | What happens |
 |---|---|
-| "Ja", "Ja, mach das", "Erlauben" | permits this one step |
+| "Ja, mach das", "Erlauben", "Du darfst das", "Du hast meine Erlaubnis", "Ich stimme zu", "Leg los", "Das ist in Ordnung" | permits this one step |
 | "Für diese Aufgabe erlauben", "Für diese Sitzung erlauben" | permits steps of this kind until the current task ends, if the card offers it, otherwise only this step. There is no approval for a whole session. |
-| "Nein", "Ablehnen", "Abbrechen" | refuses the step; CGD goes on without it |
+| "Nein", "Ablehnen", "Abbrechen", "Du darfst das nicht", "Lieber nicht" | refuses the step; CGD goes on without it |
 | "Stopp" | ends the whole task |
 
-- **Only a clear answer counts.** Fixed rules decide, not the language model. "Okay", a question, or a sentence such as "Ja, das Wetter war schön" permits nothing, and the card stays open. An answer that began before the card was visible does not count either.
-- **Critical actions need a click:** deleting, sending, buying, shell commands and input in a terminal, sensitive data, clicks on many selected entries, and changing more than 10 files at once. *Einstellungen → Freigaben per Stimme* permits them by voice as well. Then "Ja" is still not enough, you have to say "Erlauben".
+- **Only a clear answer counts.** It can be worded freely and have several sentences, up to 30 words, as long as nothing else is in it. Fixed rules decide, not the language model. "Okay", a question, or a sentence such as "Ja, das Wetter war schön" permits nothing, and the card stays open. An answer that began before the card was visible does not count either.
+- **Critical actions need a click:** deleting, sending, buying, shell commands and input in a terminal, sensitive data, clicks on many selected entries, and changing more than 10 files at once. *Einstellungen → Freigaben per Stimme* permits them by voice as well. Then "Ja" is still not enough, you have to say that you permit it, such as "Erlauben" or "Du darfst das".
 - **Always a click:** entering passwords and turning on plugins. Refusing works by voice everywhere.
 - **After five minutes** a request can only be permitted with a click (`voice_approval_s` in the configuration file). Refusing by voice still works.
 - Each request can be answered once, whether by click or by voice. The list of actions in the settings shows which of the two it was.

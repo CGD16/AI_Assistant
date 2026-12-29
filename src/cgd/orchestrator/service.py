@@ -391,7 +391,9 @@ class Orchestrator:
             return
         spoken = spoken_answer(text)
         if spoken is None:
-            raise RequestError("Das war keine klare Antwort auf die Freigabe.")
+            raise RequestError(
+                "Das war keine klare Antwort. Sag zum Beispiel „Du darfst das“ oder „Nein“."
+            )
         decision = spoken.decision
         if decision != "deny":
             if step.plugin or step.needs_secret:
