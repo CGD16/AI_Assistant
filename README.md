@@ -271,6 +271,7 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 - [x] Read PDF, Office files and images.
 - [x] Launch applications.
 - [x] Introduce permission management.
+- [x] Ask only before what cannot be taken back, with approvals for a step, a task or a session.
 - [x] Undo changes to files.
 - [x] Run programs in a sandbox.
 - [x] Switch areas of the computer on and off as plugins.
@@ -293,6 +294,7 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 - [x] Implement wake-word detection.
 - [x] Support streaming responses.
 - [x] Add interruption handling.
+- [x] Approve steps by voice.
 
 **Expected result:** A voice-enabled personal AI assistant.
 
@@ -417,18 +419,18 @@ Import rules between these packages are checked with `cd src && uv run lint-impo
 
 Security is a fundamental requirement.
 
-CGD follows a permission-based execution model. What applies today is described for [files](#what-the-assistant-may-do-with-files), [programs and commands](#running-programs-and-starting-applications), [plugins](#plugins-what-the-assistant-may-use) and [sensitive data](#opening-sensitive-data-for-one-session).
+CGD follows a permission-based execution model. What applies today is described under [When CGD asks](#when-cgd-asks), and in more detail for [files](#what-the-assistant-may-do-with-files), [programs and commands](#running-programs-and-starting-applications), [plugins](#plugins-what-the-assistant-may-use) and [sensitive data](#opening-sensitive-data-for-one-session).
 
 Important principles:
 
 - Local processing whenever practical.
 - Secure storage of API keys and credentials.
 - No unrestricted shell access by default.
-- Explicit approval for destructive operations.
+- Few questions, but one before CGD deletes or buys something, or sends something without your order, as far as it recognises this.
 - Validation of tool inputs and outputs.
 - Isolation of potentially dangerous operations.
 - Logging of tool executions.
-- Protection against prompt injection and malicious external content.
+- Limits on the damage of hidden instructions in web pages, mails and files. They cannot be ruled out, see [what this means](#when-cgd-asks).
 - Clear separation between model-generated instructions and trusted system permissions.
 
 The LLM may propose actions, but fixed rules in code validate and authorize them.
@@ -534,7 +536,7 @@ What belongs to a plugin that is on runs without questions: reading, searching, 
 | Remembering something you did not ask for, and forgetting | this step |
 | After web pages were read: opening an unknown address that carries data, or a page with scripts | this step |
 
-*Für diese Sitzung erlauben* lasts until you leave the conversation, quit CGD, or say "Sperr das wieder". It is not saved.
+*Für diese Sitzung erlauben* lasts until you leave the conversation, quit CGD, or say "Sperr das wieder". It is not saved, and the terminal client does not offer it. A request that nobody answers expires after 30 minutes, and the step is not carried out.
 
 **What this means:** a web page, an e-mail or a file can contain hidden instructions, and the model might follow them. Clicks, text and changes to files are then no longer stopped by a question, only the steps in the table. Search queries can contain words from your files or from the memory. What sends, deletes or buys is recognised by the labels of buttons and by key combinations, which has gaps: an unlabelled symbol, Enter on a selected button, or a web messenger whose title is not visible. Turn off plugins that you do not need, and use Escape or the mouse to stop CGD.
 
@@ -702,7 +704,7 @@ Passwords, keys, `.env` files, bank and identity data are closed. You can open t
 | "Du darfst diese Sitzung die Daten vorlesen und bearbeiten" | All sensitive data are open for reading, reading aloud and editing. |
 | "Du darfst in dieser Sitzung die Passwörter vorlesen" | Only credentials, only reading. "Bankdaten" or a file name such as ".env" narrow it down in the same way. |
 | "Kannst du mal in die .env schauen?" | Nothing is opened. The assistant asks at the end of its answer, and "Ja" opens it. |
-| "Sperr das wieder", "Vergiss die Freigabe" | Closed at once, like the button *Sperren*. |
+| "Sperr das wieder", "Vergiss die Freigabe" | Closed at once, like the button *Sperren*. This also ends approvals that you gave [for the session](#when-cgd-asks). |
 
 Fixed rules decide this, not the language model. A question, a condition, a quotation, a pasted text or a file cannot open anything. The assistant cannot tell voices apart, so while it listens, anyone in the room could say it.
 
@@ -781,7 +783,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Reading, creating, moving, changing and deleting files, with undo | Works |
 | Carrying out tasks in several steps, with file names and applications chosen by itself | Works |
 | Creating Word, Excel, OpenDocument and PDF files | Works |
-| System status, shell commands with approval | Works |
+| System status, shell commands | Works; commands that change something need approval |
 | Internet search and reading web pages, with sources | Works |
 | Running programs in a sandbox, starting applications | Works |
 | App as a download | Open, for now started with `python cgd.py` |
@@ -792,7 +794,8 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Reading answers aloud | Works |
 | Calling CGD by its name | Works |
 | Interrupting by voice | Works |
-| Approving by voice | New, tested with synthetic speech |
+| Asking only before what cannot be taken back, approvals for a task or session | New, tested with a simulated desktop |
+| Approving by voice, in free wording | New, tested with synthetic speech |
 | Hands-free conversation mode with a face | Works |
 | Remembering and forgetting on request | Works |
 | Searching past conversations and documents | Open, Phase 4 |
