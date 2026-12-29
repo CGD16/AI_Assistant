@@ -1121,7 +1121,7 @@ flowchart LR
 | Files | Python `pathlib` inside configured roots; move to trash instead of deleting | `list_dir`, `read_file`, `search_files`, `write_file`, `move_files` | Read / reversible |
 | Shell | No general shell at first. Named commands with argument lists, never `shell=True`. Later `run_sandboxed` | `git_status`, `run_tests` | Reversible |
 | Applications | `gio launch`, D-Bus, `systemctl --user` | `open_app`, `system_info` | Reversible |
-| Desktop control | Portal RemoteDesktop with AT-SPI | None at first | Admin |
+| Desktop control | Portal RemoteDesktop with AT-SPI, see [15](#15-security-and-permissions) | `look_at_screen`, `click`, `press_keys`, `type_text`, `close_app` | Reversible; closing destructive |
 | Web research | Search → fetch → extract → cite | `web_search`, `fetch_url` | Read, output untrusted |
 | Browser | Playwright with a **separate** profile, without your logins | Phase 5 | External |
 | Calendar, tasks | CalDAV | `list_events`, `create_event` | Read / reversible |
@@ -1157,7 +1157,22 @@ Files that are not plain text are parsed by `cgd/tools/extract.py`, a separate p
 
 Files added to a message are uploaded to `POST /api/files`, which needs the same sign-in and `Origin` check as everything else, and stored as copies in the working directory (`cgd/tools/attachments.py`). The message only names them, and the model reads them with `read_file`. They are therefore subject to the same rules as every other file.
 
-`cgd/tools/desktop.py` starts applications and opens files with `gio`, outside the sandbox and with the user's rights. Files that could execute code are not opened. Both always ask.
+`cgd/tools/desktop.py` starts applications and opens files with `gio`, outside the sandbox and with the user's rights. Files that could execute code are not opened.
+
+**Plugins** (`cgd/policy/plugins.py`) are switches in front of all other rules. Every action belongs to one or more of them; if one is off, the decision is "ask" with the name of the plugin, and approving turns it on. The tool then prepares the action again, because before that it was not even allowed to look at the active window. A damaged file turns everything off.
+
+**Mouse and keyboard** (`cgd/tools/control.py`, rules in `cgd/policy/control.py`):
+
+- `gnome_helper.py` runs as a program of its own with the Python of the system, which has the libraries of GNOME. It uses the portals RemoteDesktop and ScreenCast, and AT-SPI for the active window. Lines of JSON connect it to `gnome.py`. xdotool does not work on Wayland, and ydotool would need access to `/dev/uinput`, with which any program could type.
+- **Priority of the user.** The idle monitor of Mutter tells when mouse or keyboard were last used, without saying what was pressed. Mutter also counts events of the portal **[S]**. The helper therefore remembers when it sent its last event, and any activity more than 50 ms later comes from the user. It listens after every click and every six keys. A single short key press at exactly the moment of an own event can be missed; moving the mouse cannot.
+- An interruption is a step state of its own. Until a control action succeeds again, every further one in the same answer asks, and a refusal applies to all of them.
+- **A click** needs a view of the screen, and the surroundings must still look the same. Before typing, the active window must be the one that was approved. The model names what it clicks on; both this and the recognised text are searched for words such as "buy" or "delete".
+- **CGD must not approve its own actions.** The page reports whether it has the keyboard focus, and then nothing is typed or clicked. In addition, the service ignores approvals and switches for two seconds after an own event.
+- **Secrets.** `policy/secrets.py` finds them by their form. Lines on the screen that contain one are painted over before the model sees the picture; in files and program output, keys and tokens are replaced, and files with the replacement cannot be written back. A call that would type a secret is refused, and its arguments are not saved. `enter_password` takes the password from the approval card to the field without passing the model, the database or a log.
+- The origin `screen` counts as private and as web content. The model only sees the newest view; saved is only the first line of the result.
+- **Closing** prefers the action `quit` that programs of GNOME offer on D-Bus. Otherwise the window is brought to the front, checked, and closed with Alt+F4. If it cannot be checked, nothing is closed.
+
+Not verified on a real GNOME session by automatic tests: they use a stand-in for the portal on a private bus and a web page instead of the desktop. Remaining gaps: recognition by text misses what is misread or phrased differently, and other windows on the shared screen are visible to the model too.
 
 The app window (`cgd/clients/window.py`) shows the local interface with Qt WebEngine. It cannot leave the address of the local service; links open in the normal browser.
 

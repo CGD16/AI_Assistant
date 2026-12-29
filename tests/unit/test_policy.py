@@ -5,12 +5,15 @@ import pytest
 from cgd.domain.models import Action, Decision, Exposure, Risk, ToolCall
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope, is_secret
+from cgd.policy.plugins import Plugins
 from cgd.policy.web import canonical, refusal, urls_in
 
 CALL = ToolCall("x", {})
 DOCS, WORK, DATA = Path("/h/Documents"), Path("/h/work"), Path("/h/Documents/cgd-data")
 NOTES = DOCS / "notizen"
-POLICY = AssistantPolicy(FileScope([DOCS], WORK, DATA, [NOTES, Path("/h/fremd")]))
+POLICY = AssistantPolicy(
+    FileScope([DOCS], WORK, DATA, [NOTES, Path("/h/fremd")]), Plugins(Path("/h/plugins"))
+)
 
 
 def outcome(risk: Risk, reads: tuple[Path, ...] = (), writes: tuple[Path, ...] = ()) -> str:

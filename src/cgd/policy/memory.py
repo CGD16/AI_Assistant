@@ -38,7 +38,7 @@ def is_credential(text: str) -> bool:
     return bool(
         SECRETS.search(text)
         or RANDOM.search(text)
-        or any(_is_card_number(m[0]) for m in CARD.finditer(text))
+        or any(is_card_number(m[0]) for m in CARD.finditer(text))
     )
 
 
@@ -68,7 +68,7 @@ def _same(a: str, b: str) -> bool:
     return a == b or (min(len(a), len(b)) > 3 and (a.startswith(b) or b.startswith(a)))
 
 
-def _is_card_number(text: str) -> bool:
+def is_card_number(text: str) -> bool:
     digits = [int(c) for c in reversed(text) if c.isdigit()]
     total = sum(d if i % 2 == 0 else sum(divmod(2 * d, 10)) for i, d in enumerate(digits))
     return total % 10 == 0

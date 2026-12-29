@@ -19,10 +19,12 @@ from cgd.domain.models import (
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope
 from cgd.policy.memory import is_credential, revealed
+from cgd.policy.plugins import Plugins
 from cgd.storage.store import SqliteStore
 from cgd.tools.memory import Forget, MemoryTools, Remember
 
-POLICY = AssistantPolicy(FileScope([], Path("/h/work"), Path("/h/data")))
+SCOPE = FileScope([], Path("/h/work"), Path("/h/data"))
+POLICY = AssistantPolicy(SCOPE, Plugins(Path("/h/plugins")))
 NOW = datetime.now(UTC)
 
 

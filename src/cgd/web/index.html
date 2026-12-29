@@ -81,6 +81,15 @@
     <label><input type="radio" name="avatar" value="male"><img src="/static/avatars/male.jpeg" alt="">Männlich</label>
     <label><input type="radio" name="avatar" value="female"><img src="/static/avatars/female.jpeg" alt="">Weiblich</label>
   </fieldset>
+  <section aria-labelledby="plugins-heading">
+    <h3 id="plugins-heading">Plugins</h3>
+    <p class="hint">Hier legst du fest, was CGD benutzen darf. Ausgeschaltetes fasst es nicht an. Passwörter, Schlüssel und Bankdaten bleiben immer gesperrt.</p>
+    <ul id="plugins"></ul>
+    <details id="actions-taken">
+      <summary>Zuletzt am Desktop ausgeführt</summary>
+      <ul></ul>
+    </details>
+  </section>
   <p id="settings-error" role="alert"></p>
   <div class="step-actions"><button id="settings-close" type="button">Schließen</button></div>
 </dialog>

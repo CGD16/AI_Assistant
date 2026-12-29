@@ -27,7 +27,7 @@ NEGATED = re.compile(r"\b(?:nicht|nichts|kein\w*|noch|nie)\b", re.IGNORECASE)
 LOOKING = frozenset(
     {
         "list_directory", "read_file", "search_files", "web_search", "fetch_url", "system_status",
-        "remember", "forget",
+        "remember", "forget", "look_at_screen",
     }
 )  # fmt: skip
 

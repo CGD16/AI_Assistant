@@ -1,6 +1,7 @@
 """Starts installed desktop applications. They run outside the sandbox, like a click on the icon."""
 
 import os
+import re
 import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -46,6 +47,12 @@ KINDS = {
     "konsole": "TerminalEmulator",
 }  # fmt: skip
 
+# Which plugin an application belongs to, by its category. The first one that fits counts.
+PLUGINS = (
+    ("TerminalEmulator", "terminal"), ("WebBrowser", "browser"), ("Email", "mail"),
+    ("Calendar", "calendar"), ("FileManager", "files"), ("TextEditor", "editor"), ("IDE", "editor"),
+)  # fmt: skip
+
 
 class OpenApp(Arguments):
     """Start an installed desktop application by its name, for example Firefox.
@@ -77,11 +84,20 @@ class OpenUrl(Arguments):
 
 
 @dataclass(frozen=True, slots=True)
-class _App:
+class App:
     file: Path
     name: str
     names: frozenset[str]
     kinds: frozenset[str]
+    command: str  # name of the program file
+
+    @property
+    def id(self) -> str:
+        return self.file.stem
+
+    @property
+    def plugin(self) -> str:
+        return next((plugin for kind, plugin in PLUGINS if kind in self.kinds), "apps")
 
 
 class DesktopTools:
@@ -95,8 +111,9 @@ class DesktopTools:
                 call, Risk.REVERSIBLE, f"Im Browser öffnen: {url}", url=url, app=Path("open")
             )
         if isinstance(arguments, OpenApp):
-            app = _find(arguments.name)
-            return Action(call, Risk.REVERSIBLE, f"Programm starten: {app.name}", app=app.file)
+            app = find(arguments.name)
+            title = f"Programm starten: {app.name}"
+            return Action(call, Risk.REVERSIBLE, title, app=app.file, plugin=app.plugin)
         path = self._scope.locate(arguments.path)
         title = f"Öffnen: {display(path)}"
         # Says nothing about files that will be refused anyway.
@@ -109,6 +126,7 @@ class DesktopTools:
         return Action(
             call, Risk.REVERSIBLE, title, reads=(path,), app=app.file if app else Path("open"),
             is_active=path.suffix.lower() in PAGES and not (app and "TextEditor" in app.kinds),
+            plugin=app.plugin if app else "files" if path.is_dir() else "apps",
         )  # fmt: skip
 
     def execute(self, action: Action, arguments: OpenApp | OpenFile | OpenUrl) -> str:
@@ -128,13 +146,13 @@ class DesktopTools:
         return f"{display(path)} wurde mit {action.title.rpartition(' mit ')[2]} geöffnet."
 
 
-def _application(path: Path, wanted: str) -> _App | None:
+def _application(path: Path, wanted: str) -> App | None:
     """The application to open a file with; None for the default one of the desktop."""
     suffix = path.suffix.lower()
     is_program = path.is_file() and os.access(path, os.X_OK) and suffix not in SOURCE | PAGES
     if suffix in PROGRAMS or is_program:
         raise ToolError(f"{display(path)} kann Code ausführen und wird nicht geöffnet.")
-    app = _find(wanted) if wanted else None
+    app = find(wanted) if wanted else None
     if path.is_dir() or suffix not in SOURCE | PAGES:
         return app
     allowed = {"TextEditor", "WebBrowser"} if suffix in PAGES else {"TextEditor"}
@@ -143,13 +161,13 @@ def _application(path: Path, wanted: str) -> _App | None:
     return app or _usual("WebBrowser" if suffix in PAGES else "TextEditor")
 
 
-def _usual(kind: str) -> _App:
+def _usual(kind: str) -> App:
     if kind == "WebBrowser":
         default = _default_browser()
         # The user's own choice counts, even if it does not appear in the menu.
-        if app := next((a for a in _installed(default) if a.file.stem == default), None):
+        if app := next((a for a in installed(default) if a.file.stem == default), None):
             return app
-    apps = [a for a in _installed() if kind in a.kinds]
+    apps = [a for a in installed() if kind in a.kinds]
     if not apps:
         raise ToolError("Dafür ist kein passendes Programm installiert.")
     return next((a for name in EDITORS for a in apps if a.file.stem == name), apps[0])
@@ -184,8 +202,8 @@ def _gio(*arguments: str) -> None:
         raise ToolError("Das Programm ließ sich nicht starten.")
 
 
-def _find(wanted: str) -> _App:
-    apps = list(_installed())
+def find(wanted: str) -> App:
+    apps = list(installed())
     text = wanted.strip().casefold()
     if text in KINDS and any(KINDS[text] in a.kinds for a in apps):
         return _usual(KINDS[text])
@@ -200,7 +218,7 @@ def _find(wanted: str) -> _App:
     raise ToolError(f"„{wanted}“ ist nicht installiert. Installiert sind: {names}")
 
 
-def _installed(hidden: str = "") -> Iterator[_App]:
+def installed(hidden: str = "") -> Iterator[App]:
     """Everything in the menu, and also the application with the file name `hidden`."""
     home = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share"
     system = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
@@ -213,7 +231,7 @@ def _installed(hidden: str = "") -> Iterator[_App]:
                 continue  # an earlier directory overrides later ones
             seen.add(key)
             entry = _entry(file)
-            if entry.get("Type") != "Application" or "Exec" not in entry:
+            if entry.get("Type") != "Application" or not entry.get("Exec"):
                 continue
             is_hidden = entry.get("NoDisplay") == "true" and file.stem != hidden
             if is_hidden or "true" in (entry.get("Hidden"), entry.get("Terminal")):
@@ -223,7 +241,39 @@ def _installed(hidden: str = "") -> Iterator[_App]:
             if names:
                 own = {n.casefold() for n in names} | {file.stem.rpartition(".")[2].casefold()}
                 kinds = frozenset(entry.get("Categories", "").split(";"))
-                yield _App(file, names[0], frozenset(own), kinds)
+                command = Path(entry["Exec"].split()[0].strip('"')).name
+                yield App(file, names[0], frozenset(own), kinds, command)
+
+
+def identify(name: str, process: int) -> App | None:
+    """The application that a window belongs to."""
+    wanted = _started_as(process)
+    if app := next((a for a in installed(wanted) if wanted and a.id == wanted), None):
+        return app
+    text = name.casefold()
+    if not text:
+        return None
+    return next((a for a in installed() if text in {*a.names, a.id.casefold(), a.command}), None)
+
+
+def _started_as(process: int) -> str:
+    """GNOME puts every application it starts into a group that carries its name."""
+    if not process:
+        return ""
+    try:
+        group = Path(f"/proc/{process}/cgroup").read_text()
+    except OSError:
+        return ""
+    return application_of(group.strip().rpartition("/")[2])
+
+
+def application_of(unit: str) -> str:
+    """From "app-gnome-org.gnome.Calculator-1234.scope" to "org.gnome.Calculator"."""
+    pattern = r"(?:app-(?:(?:gnome|flatpak)-)?|dbus-:[\d.]+-)(.+?)[-@][\w\\]+\.(?:scope|service)"
+    match = re.fullmatch(pattern, unit)
+    if match is None:
+        return ""
+    return re.sub(r"\\x([0-9a-f]{2})", lambda m: chr(int(m[1], 16)), match[1])
 
 
 def _entry(file: Path) -> dict[str, str]:

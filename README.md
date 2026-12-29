@@ -6,7 +6,7 @@ CGD is a personal AI assistant designed to go beyond traditional chatbot capabil
 
 The long-term vision is to develop an AI system that acts as an intelligent interface between the user and their digital environment.
 
-**Status:** Phases 1 to 3 are almost complete, Phase 4 has begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. It carries out everyday requests by itself and asks before it replaces or deletes anything. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
+**Status:** Phases 1 to 3 are almost complete, Phase 4 has begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. It carries out everyday requests by itself and asks before it replaces or deletes anything. If you turn it on, it also operates other programs with mouse and keyboard, and lets go as soon as you touch them yourself. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
 
 ---
 
@@ -513,7 +513,7 @@ Say what you want in everyday language. CGD chooses the tools, a file name, a fi
 - Python, JSON, TOML and shell files with syntax errors are not saved; the assistant has to correct them first. Libraries that a Python program needs but that are missing are pointed out. Whether a program does what you want is not guaranteed.
 - Word, OpenDocument and PDF files need LibreOffice. They can be created, but not changed afterwards.
 - If the model claims to have done something without doing it, it is told to really do it. If that does not help, a note below the answer says so.
-- It cannot install software, change system settings, empty the trash, or operate and close applications.
+- It cannot install software, change system settings, or empty the trash.
 
 ### Speaking instead of typing
 
@@ -586,7 +586,47 @@ A shell command is for what no other tool can do. It has internet access and wor
 
 A program in the sandbox has no internet access and sees only system files and `~/cgd-workspace`, without the credentials listed above. It cannot change the originals: new and changed files are placed in a new folder such as `~/cgd-workspace/ergebnis-1`, which can be undone. It is stopped after 60 seconds, or when it uses more than 4 GB of memory or writes more than 500 MB; in the last case, its files are discarded.
 
-Applications run outside the sandbox with your normal rights. The assistant can start them but not operate them.
+Applications run outside the sandbox with your normal rights.
+
+### Plugins: what the assistant may use
+
+*Einstellungen → Plugins* lists the areas of the computer with a switch each, and shows which rights apply at the moment.
+
+| Plugin | At first |
+|---|---|
+| Files, internet search, browser, code editor, terminal and commands, other programs | on, with the approvals described above |
+| Email, calendar | off |
+| Mouse and keyboard control | off |
+
+What is off is not touched. If a task needs it, the assistant shows a card with *Einschalten und fortfahren* instead of giving up. Only you can use the switches: clicks in the window of CGD do not count for two seconds after the assistant has used the mouse itself.
+
+### Operating programs with mouse and keyboard
+
+With this plugin on, the assistant looks at the screen, clicks, scrolls, types, uses shortcuts and switches windows, for example "Mach in Firefox einen neuen Tab auf" or "Schließ den Texteditor". It does so only if no file, command or search can solve the task.
+
+**Requirements:** GNOME with Wayland, developed for Fedora 45. The control uses the RemoteDesktop portal, so it needs neither administrator rights nor ydotool, udev rules or a service. The settings show what is missing and how to get it. The first time, GNOME asks which screen to share: also switch on remote control there. While the control is active, GNOME shows a sign in the top bar that ends it.
+
+```bash
+sudo dnf install python3-gobject pipewire-gstreamer tesseract tesseract-langpack-deu
+# So that browsers and other programs tell which window is in front; restart them afterwards
+gsettings set org.gnome.desktop.interface toolkit-accessibility true
+```
+
+Without the second command, CGD often cannot tell which program is in front. It then asks before it looks or types, does not recognise password fields, and does not close programs with Alt+F4.
+
+**You always have priority.** As soon as you move the mouse, click, scroll or press any key, the assistant lets go, marks the step as *durch dich unterbrochen* and asks before it goes on. Escape, moving the mouse into a corner, *Abbrechen* and the sign in the top bar therefore all work as an emergency stop. It begins only when mouse and keyboard have been untouched for 3 seconds; `control_pause_s` in the configuration file changes this (2 to 30).
+
+| | |
+|---|---|
+| At once | looking, scrolling, switching windows, harmless clicks and shortcuts, typing |
+| Asks every time | closing a program, clicks that sound like buying, sending, deleting or permitting, everything in a terminal |
+| Asks once per task | clicks and keys after reading web pages, or if the program in front is unknown |
+| Never | its own window, password managers, keyrings, banking and ID windows, dialogs of the system, shortcuts that start commands or end the session |
+
+- **Closing** works like the close button: the program is asked to end, and can still ask whether to save. It is never killed.
+- **Passwords, keys, bank and card details** are never typed or read out by the assistant. On the screen, it blacks out what it recognises as such before the model sees the picture. If a login needs a password, you type it into the approval card. It goes straight into the password field, for this one time, and neither the model nor any file gets to see it.
+- **What it did** is listed in the settings, without typed text, and kept in `~/.local/share/cgd/actions.jsonl`. Pictures and texts of the screen are not saved.
+- The recognition of credentials, risky buttons and confidential windows works by their texts and has gaps. Do not leave anything on the shared screen that must not be seen.
 
 ### Internet search
 
@@ -638,7 +678,7 @@ This applies only here; in the chat, "Hey CGD" is still needed. Everything that 
 
 ### Stored data
 
-Conversations and the memory are stored unencrypted in `~/.local/share/cgd/cgd.db`.
+Conversations and the memory are stored unencrypted in `~/.local/share/cgd/cgd.db`. The same folder contains the switches of the plugins, the list of actions on the desktop, and the permission of GNOME for remote control, which is deleted when you turn the control off.
 
 Conversations are deleted with the × next to a conversation in the sidebar, or with `/löschen` in the terminal. This removes the text from the database file as well, together with the backups for undoing changes. Files the assistant created or changed stay as they are, copies of added files are only deleted if you choose so, and what was remembered stays in the memory. Only you can delete conversations; the assistant has no tool for it. Backups of the computer and snapshots of the file system are not covered.
 
@@ -670,6 +710,8 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Hands-free conversation mode with a face | Works |
 | Remembering and forgetting on request | Works |
 | Searching past conversations and documents | Open, Phase 4 |
+| Plugins with switches and rights | Works |
+| Operating programs with mouse and keyboard, closing them | New, tested with a stand-in for GNOME |
 | Automation, perception | Planned, Phases 5 to 8 |
 
 Known limits: PDF files on the internet cannot be read yet, only downloaded ones.

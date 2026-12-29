@@ -9,6 +9,7 @@ from cgd.domain.models import (
     Exposure,
     Fact,
     ModelEvent,
+    PluginState,
     Profile,
     SessionInfo,
     Step,
@@ -34,6 +35,16 @@ class ChatModel(Protocol):
 class Policy(Protocol):
     def decide(self, action: Action, exposure: Exposure) -> Decision:
         """Deterministic and without a model: this is what limits the assistant."""
+        ...
+
+
+class Plugins(Protocol):
+    """What the user has opened for the assistant. Only a click of the user changes it."""
+
+    def state(self, plugin: str) -> PluginState: ...
+
+    def turn(self, plugin: str, is_on: bool) -> None:
+        """Raises `StorageError` if the choice could not be saved; then nothing changes."""
         ...
 
 

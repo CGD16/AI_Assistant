@@ -1,0 +1,170 @@
+"""When the assistant may look at the screen, use mouse and keyboard, and close programs."""
+
+import re
+
+from cgd.domain.models import Action, Control, Decision, Exposure
+from cgd.policy.plugins import CONTROL, PLUGINS, Plugins
+from cgd.policy.secrets import is_secret_text
+
+# Programs in which everything is a secret, and windows in which the user grants permissions.
+FORBIDDEN_APPS = re.compile(
+    r"""
+    gnome-shell | polkit | pinentry | keyring | seahorse | passwörter\ und\ schlüssel | kwallet
+    | keepass | bitwarden | 1password | lastpass | dashlane | enpass | proton\ ?pass | keeper
+    | secrets$ | authenticator | xdg-desktop-portal | ausweisapp | gcr-prompter
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
+FORBIDDEN_WINDOWS = re.compile(
+    r"""
+    about:logins | password-manager | passwor[dt](?:s|-?manager|verwaltung)\b | passwörter
+    | zugangsdaten | schlüsselbund | \b(?:online|direkt|internet)?-?banking\b | sparkasse
+    | volksbank | commerzbank | deutsche\ bank | \bING\b | paypal | ausweis | reisepass
+    | kreditkarte | \.env\b
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
+OWN_WINDOW = re.compile(r"(?:^|– )CGD\b|^cgd$", re.IGNORECASE)
+
+# Labels of buttons and links that commit the user to something.
+COMMITS = re.compile(
+    r"""
+    kauf | bestell | bezahl | zahlungspflichtig | buchen | überweis | abonn | spenden
+    | \b(?:ab)?senden\b | abschicken | veröffentlich | \bposten\b | teilen | einreichen
+    | lösch | entfern | verwerfen | nicht\ speichern | zurücksetzen | formatier | leeren
+    | \berlaube | zulassen | zustimm | akzeptier | bestätig | install | anmelden | registrier
+    | \bbuy\b | order | \bpay\b | checkout | subscribe | donate | \bsend\b | submit | publish
+    | \bpost\b | share | delete | remove | discard | don.t\ save | reset | erase | \bempty\b
+    | allow | grant | accept | agree | confirm | sign\ (?:in|up) | log\ ?in | unlock | entsperr
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
+CLOSES = frozenset({"alt+f4", "ctrl+q", "ctrl+w", "ctrl+shift+w", "ctrl+shift+q", "ctrl+f4"})
+COMMITTING_KEYS = CLOSES | {
+    "delete", "shift+delete", "ctrl+delete", "ctrl+enter", "ctrl+shift+enter", "alt+enter",
+    "ctrl+d", "ctrl+p",
+}  # fmt: skip
+# Everything else with these keys starts programs, runs commands, locks or ends the session.
+SYSTEM_KEYS = re.compile(r"(?:.*\+)?super(?:\+.*)?|ctrl\+alt\+.*|alt\+f[1238]|.*sysrq.*|.*print.*")
+HARMLESS_SYSTEM_KEYS = frozenset(
+    {"super+tab", "shift+super+tab", "super+up", "super+down", "super+left", "super+right"}
+)
+# Programs that pass on what is typed to others.
+SENDING = frozenset({"browser", "mail", "calendar", "apps"})
+
+INTERRUPTED = "Du hast Maus oder Tastatur selbst benutzt. Soll CGD hier weitermachen?"
+UNKNOWN_APP = (
+    "CGD kann nicht erkennen, welches Programm im Vordergrund ist. Prüfe selbst, dass dort nichts "
+    "Vertrauliches offen ist."
+)
+
+
+def control(action: Action, wanted: Control, exposure: Exposure, plugins: Plugins) -> Decision:
+    if wanted.kind == "text" and is_secret_text(wanted.text):
+        reason = "Der Text sieht nach Zugangs- oder Finanzdaten aus. So etwas tippt CGD nie."
+        return Decision("deny", reason, hides=True)
+    for plugin in (CONTROL if wanted.needs_input else "", action.plugin):
+        if plugin and not plugins.is_on(plugin):
+            return turned_off(plugin)
+    if reason := refusal(wanted):
+        return Decision("deny", reason)
+    decision = _decide(action, wanted, exposure)
+    if exposure.was_interrupted:
+        return _ask_once(f"{INTERRUPTED} {decision.reason}".strip())
+    return decision
+
+
+def _decide(action: Action, wanted: Control, exposure: Exposure) -> Decision:
+    if wanted.kind == "close":
+        reason = "Das Programm wird normal beendet. Ungespeichertes kann verloren gehen."
+        return Decision("ask", reason, grantable=False)
+    if wanted.kind == "secret":
+        return _ask_once(
+            f"Nur für dieses eine Mal in „{wanted.window or wanted.app}“. Gib es hier selbst ein: "
+            "Es geht direkt in das Passwortfeld, die KI sieht es nicht, und es wird nicht "
+            "gespeichert. Prüfe, dass das Fenster das richtige ist."
+        )
+    if wanted.kind in ("look", "scroll", "switch"):
+        return Decision("allow") if wanted.app else _ask_for_task(UNKNOWN_APP)
+    return _input(action, wanted, exposure)
+
+
+def _input(action: Action, wanted: Control, exposure: Exposure) -> Decision:
+    """Clicks and keys."""
+    writes = wanted.kind == "text" or wanted.text.endswith("enter")
+    if action.plugin == "terminal":
+        return _ask_once("Was hier eingegeben wird, kann im Terminal als Befehl laufen.")
+    if wanted.kind == "text":
+        if not wanted.app:
+            return _ask_once(f"{UNKNOWN_APP} Auch ein Passwortfeld würde CGD nicht erkennen.")
+        if exposure.private and action.plugin in SENDING:
+            return _ask_once(
+                "In diesem Gespräch wurden Dateien gelesen. Prüfe, ob der Text etwas Privates "
+                "enthält: Das Programm kann ihn weitergeben."
+            )
+    if wanted.kind == "click" and COMMITS.search(wanted.text):
+        return _ask_once("Dieser Klick könnte etwas auslösen, das sich nicht zurücknehmen lässt.")
+    is_enter = wanted.kind == "keys" and wanted.text == "enter"
+    if is_enter and action.plugin in SENDING and (action.plugin != "browser" or exposure.private):
+        return _ask_once("Mit der Eingabetaste könnte etwas abgeschickt werden.")
+    if wanted.kind == "keys" and wanted.text in COMMITTING_KEYS:
+        closes = wanted.text in CLOSES
+        return _ask_once(
+            "Das schließt etwas. Ungespeichertes kann verloren gehen."
+            if closes
+            else "Diese Tasten könnten etwas löschen oder abschicken."
+        )
+    if exposure.web:
+        return _ask_for_task(
+            "In diesem Gespräch wurden Inhalte aus dem Internet gelesen, die Anweisungen "
+            "enthalten können. Erlaube das nur, wenn du es selbst wolltest."
+        )
+    if writes and action.plugin == "editor":
+        return _ask_for_task("Im Code-Editor kann auch ein Terminal aktiv sein.")
+    return Decision("allow") if wanted.app else _ask_for_task(UNKNOWN_APP)
+
+
+def refusal(wanted: Control) -> str | None:
+    """What never happens, whatever the user has turned on."""
+    is_own = OWN_WINDOW.search(wanted.window) or OWN_WINDOW.search(wanted.app)
+    if is_own and wanted.kind not in ("close", "switch", "look"):
+        return (
+            "Im Vordergrund ist CGD selbst. Das eigene Fenster bedient CGD nie, damit es sich "
+            "nichts selbst erlauben kann. Wechsle zuerst mit switch_to_app zum gewünschten "
+            "Programm."
+        )
+    is_forbidden = FORBIDDEN_APPS.search(wanted.app) or FORBIDDEN_WINDOWS.search(wanted.window)
+    if is_forbidden and wanted.kind not in ("close", "secret"):
+        return (
+            "Das ist ein Fenster mit Zugangsdaten, Bank- oder Ausweisdaten oder einer Freigabe des "
+            "Systems. Das sieht und bedient CGD nicht."
+        )
+    if wanted.kind in ("text", "keys") and wanted.is_password and wanted.text != "tab":
+        return (
+            "Der Cursor steht in einem Passwortfeld. Dort tippt CGD nichts. Der Nutzer kann es "
+            "selbst ausfüllen, oder du rufst enter_password auf."
+        )
+    if wanted.kind == "keys":
+        keys = wanted.text
+        if SYSTEM_KEYS.fullmatch(keys) and keys not in HARMLESS_SYSTEM_KEYS:
+            return f"{keys} ist gesperrt, weil es Programme startet oder die Sitzung beendet."
+    return None
+
+
+def turned_off(plugin: str) -> Decision:
+    name = PLUGINS[plugin].name
+    return Decision(
+        "ask",
+        f"Das Plugin „{name}“ ist ausgeschaltet. Du kannst es hier einschalten und jederzeit unter "
+        "„Einstellungen → Plugins“ wieder ausschalten.",
+        grantable=False,
+        plugin=plugin,
+    )
+
+
+def _ask_once(reason: str) -> Decision:
+    return Decision("ask", reason, grantable=False)
+
+
+def _ask_for_task(reason: str) -> Decision:
+    return Decision("ask", reason, grant="control")

@@ -30,8 +30,12 @@ from cgd.orchestrator.context import IMAGE_TOKENS
 from cgd.orchestrator.service import MAX_ROUNDS, Orchestrator, fitting
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope
+from cgd.policy.plugins import Plugins
 from cgd.storage.store import SqliteStore
+from cgd.tools.action_log import ActionLog
+from cgd.tools.control import ControlTools
 from cgd.tools.desktop import DesktopTools
+from cgd.tools.fake_desktop import FakeDesktop
 from cgd.tools.files import FileTools
 from cgd.tools.memory import MemoryTools
 from cgd.tools.registry import ToolRegistry
@@ -100,12 +104,14 @@ def run(
     store: SqliteStore,
     model: Any,
     scenario: Callable[[Orchestrator], Awaitable[None]],
+    desktop: FakeDesktop | None = None,
     **settings: Any,
 ) -> None:
     async def go() -> None:
         config = Settings(**settings)
         config.write_dir.mkdir(exist_ok=True)
         scope = FileScope([], config.write_dir, config.data_dir)
+        plugins = Plugins(config.data_dir / "plugins.json")
         tools = ToolRegistry(
             FileTools(scope, config.data_dir / "undo"),
             WebTools(config.searxng_url),
@@ -113,9 +119,18 @@ def run(
             DesktopTools(scope),
             MemoryTools(store),
             SystemTools(scope),
+            ControlTools(desktop or FakeDesktop(), plugins, ActionLog(config.data_dir / "log"), 3),
         )
         orchestrator = Orchestrator(
-            model, store, config, "sys", "summarise", tools, AssistantPolicy(scope), store
+            model,
+            store,
+            config,
+            "sys",
+            "summarise",
+            tools,
+            AssistantPolicy(scope, plugins),
+            store,
+            plugins,
         )
         try:
             await scenario(orchestrator)
@@ -252,7 +267,7 @@ def test_long_sessions_are_summarised_while_idle(store: SqliteStore):
             await client.finished()
             await asyncio.sleep(0.05)
 
-    limits = {"summarise_above_tokens": 1000, "keep_recent_tokens": 700}
+    limits: dict[str, Any] = {"summarise_above_tokens": 1000, "keep_recent_tokens": 700}
     run(store, model, scenario, summarise_after_idle_s=0, **limits)
     summary = store.summary(1)
     assert summary and (summary.up_to_turn, summary.text) == (2, "Kurz")
@@ -842,3 +857,160 @@ def test_a_claimed_action_has_to_be_carried_out(store: SqliteStore, workspace: P
     assert (workspace / "a.md").read_text() == "neu" and len(model.requests) == 4
     assert "kein Werkzeug" in model.requests[1].messages[-1].content
     assert store.turns(1)[0].answer == "Jetzt liegt sie in a.md."
+
+
+# Mouse, keyboard and plugins
+
+
+def request(name: str, **arguments: Any) -> list[ModelEvent]:
+    return [ToolCallRequested(ToolCall(name, arguments)), END]
+
+
+async def waiting(client: Client) -> p.StepView:
+    async with asyncio.timeout(3):
+        while True:
+            for event in reversed(client.events):
+                if isinstance(event, p.StepChanged):
+                    if event.step.state is StepState.WAITING:
+                        return event.step
+                    break
+            await asyncio.sleep(0.01)
+
+
+def turned_on(tmp_path: Path) -> None:
+    (tmp_path / "data").mkdir(exist_ok=True)
+    (tmp_path / "data" / "plugins.json").write_text('{"control": true}')
+
+
+def test_a_plugin_can_be_turned_on_in_the_middle_of_a_task(store: SqliteStore, tmp_path: Path):
+    (tmp_path / "data").mkdir()
+    desktop = FakeDesktop(["Hallo Welt"], "Rechner")
+    model = FakeModel(request("look_at_screen"), [TextDelta("Ich sehe Hallo Welt."), END])
+
+    async def scenario(o: Orchestrator) -> None:
+        client = Client()
+        o.attach(client, None)
+        o.submit(client, "Was siehst du?", Profile.CHAT)
+        step = await waiting(client)
+        assert step.plugin == "Maus- & Tastatursteuerung" and not desktop.is_started
+        with pytest.raises(RequestError):
+            o.decide(client, step.id, "once")
+        o.decide(client, step.id, "enable")
+        await client.finished()
+
+    run(store, model, scenario, desktop)
+    result = model.requests[1].messages[-1]
+    assert "Hallo Welt" in result.content and len(result.images) == 1
+    saved = store.turns(1)[0].steps
+    # What was on the screen is not kept.
+    assert len(saved) == 1 and saved[0].result == "Bildschirm ansehen in Rechner: erledigt."
+    assert '"control": true' in (tmp_path / "data" / "plugins.json").read_text()
+
+
+def test_who_does_not_turn_it_on_is_not_asked_again(store: SqliteStore):
+    model = FakeModel(
+        request("look_at_screen"), request("press_keys", keys="f5"), [TextDelta("Schade."), END]
+    )
+
+    async def scenario(o: Orchestrator) -> None:
+        client = Client()
+        o.attach(client, None)
+        o.submit(client, "Was siehst du?", Profile.CHAT)
+        o.decide(client, (await waiting(client)).id, "deny")
+        await client.finished()
+
+    run(store, model, scenario)
+    states = [s.state for s in store.turns(1)[0].steps]
+    assert states == [StepState.DENIED, StepState.DENIED]
+
+
+def test_the_model_only_sees_the_newest_screen(store: SqliteStore, tmp_path: Path):
+    turned_on(tmp_path)
+    desktop = FakeDesktop(["Erste Seite"], "Rechner")
+
+    def changed(events: list[list[Any]]) -> None:
+        desktop.texts = ["Zweite Seite"]
+
+    desktop.on_play = changed
+    model = FakeModel(
+        request("look_at_screen"), request("press_keys", keys="f5"), [TextDelta("Fertig."), END]
+    )
+
+    async def scenario(o: Orchestrator) -> None:
+        client = Client()
+        o.attach(client, None)
+        o.submit(client, "Lade neu", Profile.CHAT)
+        await client.finished()
+
+    run(store, model, scenario, desktop)
+    first, second = (m for m in model.requests[2].messages if m.role == "tool")
+    assert "Erste" not in first.content and not first.images
+    assert "Zweite Seite" in second.content and second.images
+
+
+def test_after_an_interruption_nothing_goes_on_without_the_user(store: SqliteStore, tmp_path: Path):
+    turned_on(tmp_path)
+    desktop = FakeDesktop(["Seite"], "Rechner")
+    desktop.user_is_active = True
+    model = FakeModel(
+        request("press_keys", keys="f5"),
+        request("scroll", direction="down"),
+        request("press_keys", keys="f6"),
+        [TextDelta("Du hast übernommen."), END],
+    )
+
+    async def scenario(o: Orchestrator) -> None:
+        client = Client()
+        o.attach(client, None)
+        o.submit(client, "Lade neu", Profile.CHAT)
+        step = await waiting(client)
+        assert "weitermachen" in step.warning
+        o.decide(client, step.id, "deny")
+        await client.finished()
+
+    run(store, model, scenario, desktop)
+    states = [s.state for s in store.turns(1)[0].steps]
+    assert states == [StepState.INTERRUPTED, StepState.DENIED, StepState.DENIED]
+    assert not desktop.played
+
+
+def test_a_password_reaches_only_the_program(store: SqliteStore, tmp_path: Path):
+    turned_on(tmp_path)
+    desktop = FakeDesktop(["Anmelden"], "Rechner")
+    desktop.is_password = True
+    model = FakeModel(request("enter_password"), [TextDelta("Fertig."), END])
+    events: list[p.ServerEvent] = []
+
+    async def scenario(o: Orchestrator) -> None:
+        client = Client()
+        o.attach(client, None)
+        o.submit(client, "Melde mich an", Profile.CHAT)
+        step = await waiting(client)
+        assert step.needs_secret
+        with pytest.raises(RequestError, match="Passwort"):
+            o.decide(client, step.id, "once")
+        o.decide(client, step.id, "once", "gEheim!9")
+        await client.finished()
+        events.extend(client.events)
+
+    run(store, model, scenario, desktop)
+    assert ["key", ord("g"), 1] in desktop.played
+    seen = repr(model.requests) + repr(events)
+    files = b"".join(f.read_bytes() for f in tmp_path.rglob("*") if f.is_file())
+    assert "gEheim" not in seen and b"gEheim" not in files
+
+
+def test_a_secret_that_the_model_wants_to_type_is_not_saved(store: SqliteStore, tmp_path: Path):
+    turned_on(tmp_path)
+    key = "sk-ant-api03-abcdefghijklmnop"
+    model = FakeModel(request("type_text", text=key), [TextDelta("Das darf ich nicht."), END])
+
+    async def scenario(o: Orchestrator) -> None:
+        client = Client()
+        o.attach(client, None)
+        o.submit(client, "Tippe es", Profile.CHAT)
+        await client.finished()
+        assert key not in repr(client.events)
+
+    run(store, model, scenario, FakeDesktop(["x"], "Rechner"))
+    assert key not in repr(store.turns(1)) and key not in repr(model.requests[1])

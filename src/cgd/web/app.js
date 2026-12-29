@@ -247,7 +247,7 @@ $("listen").addEventListener("change", () => {
 
 const STATES = {
   waiting: "Freigabe nötig", running: "läuft …", ok: "erledigt", error: "fehlgeschlagen",
-  denied: "nicht ausgeführt", unknown: "unterbrochen",
+  denied: "nicht ausgeführt", unknown: "unterbrochen", interrupted: "durch dich unterbrochen",
 };
 
 function showStep(box, step) {
@@ -273,19 +273,38 @@ function showStep(box, step) {
     card.append(details);
   }
   const actions = el("div", "step-actions");
+  let secret = null;
   const action = (label, className, event) => {
     const button = el("button", className, label);
     button.type = "button";
     button.addEventListener("click", () => {
       if (!isOpen()) return;
       $("error").textContent = "";
+      const isEntered = secret && event.decision !== "deny";
+      if (isEntered && !secret.value) { secret.focus(); return; }
       for (const b of actions.children) b.disabled = true;
-      send({ ...event, step_id: step.id });
+      send({ ...event, step_id: step.id, ...(isEntered && { secret: secret.value }) });
+      if (secret) secret.value = "";
     });
     actions.append(button);
+    return button;
   };
   if (step.warning) card.append(el("p", "step-warning", step.warning));
-  if (waiting) {
+  if (waiting && step.plugin) {
+    action("Einschalten und fortfahren", "primary", { type: "approval.decide", decision: "enable" });
+    action("Nicht einschalten", "", { type: "approval.decide", decision: "deny" });
+  } else if (waiting && step.needs_secret) {
+    secret = el("input", "secret");
+    secret.type = "password";
+    secret.maxLength = 500;
+    secret.autocomplete = "off";
+    secret.setAttribute("aria-label", "Passwort");
+    secret.placeholder = "Passwort, nur für dieses eine Mal";
+    card.append(secret);
+    const enter = action("Eintragen", "primary", { type: "approval.decide", decision: "once" });
+    secret.addEventListener("keydown", (event) => { if (event.key === "Enter") enter.click(); });
+    action("Ablehnen", "", { type: "approval.decide", decision: "deny" });
+  } else if (waiting) {
     action("Erlauben", "primary", { type: "approval.decide", decision: "once" });
     if (step.grantable) {
       action("Für diese Aufgabe erlauben", "", { type: "approval.decide", decision: "task" });
@@ -488,6 +507,13 @@ const number = (value, digits = 0) =>
 const isOpen = () => socket?.readyState === WebSocket.OPEN;
 const send = (event) => socket.send(JSON.stringify(event));
 
+// CGD must never use mouse and keyboard in its own window, where the user grants permissions.
+function reportFocus() {
+  if (isOpen()) send({ type: "window.focus", has_focus: document.hasFocus() });
+}
+window.addEventListener("focus", reportFocus);
+window.addEventListener("blur", reportFocus);
+
 function connect() {
   socket = new WebSocket(`ws://${location.host}/ws`);
   socket.onopen = () => {
@@ -496,6 +522,7 @@ function connect() {
     attachFromAddress();
     refreshSessions();
     refreshStatus();
+    reportFocus();
   };
   socket.onclose = () => {
     unsent = null; // The next snapshot shows whether it was accepted.
@@ -713,6 +740,7 @@ $("settings-open").addEventListener("click", () => {
   $("settings-error").textContent = "";
   openMenu(false);
   $("settings").showModal();
+  refreshPlugins();
 });
 $("settings-close").addEventListener("click", () => $("settings").close());
 $("avatars").addEventListener("change", async (event) => {
@@ -732,6 +760,85 @@ $("avatars").addEventListener("change", async (event) => {
   if (problem) refreshStatus(); // shows again what is really saved
   else showPreferences({ avatar });
 });
+
+async function refreshPlugins() {
+  const found = await api("/api/plugins");
+  if (found) showPlugins(found);
+  else $("settings-error").textContent = "Keine Verbindung zum Dienst.";
+}
+
+function showPlugins({ plugins, actions }) {
+  const focused = document.activeElement?.id;
+  $("plugins").replaceChildren(...plugins.map(pluginItem));
+  if (focused?.startsWith("plugin-")) $(focused)?.focus();
+  $("actions-taken").querySelector("ul").replaceChildren(...(actions.length
+    ? actions.map((a) => {
+      const item = el("li", "", `${a.action} · ${a.app}: ${a.outcome}`);
+      item.prepend(el("time", "", new Date(a.time).toLocaleString("de-DE", {
+        day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
+      })));
+      return item;
+    })
+    : [el("li", "", "Noch nichts.")]));
+  if (plugins.some((x) => x.id === "control" && x.is_on)) showChecks();
+}
+
+function pluginItem(plugin) {
+  const item = el("li");
+  const label = el("label");
+  const toggle = el("input");
+  toggle.type = "checkbox";
+  toggle.id = `plugin-${plugin.id}`;
+  toggle.setAttribute("role", "switch");
+  toggle.checked = plugin.is_on;
+  toggle.addEventListener("change", () => switchPlugin(plugin.id, toggle.checked));
+  label.append(el("span", "", plugin.name), toggle);
+  const rights = el("p", "rights");
+  rights.append(...(plugin.rights.length ? plugin.rights : ["Kein Zugriff"])
+    .map((right) => el("span", plugin.rights.length ? "right" : "", right)));
+  item.append(label, el("p", "hint", plugin.hint), rights);
+  if (plugin.id === "control") {
+    const checks = el("div");
+    checks.id = "checks";
+    if (!plugin.is_on) {
+      const check = el("button", "", "Systemstatus prüfen");
+      check.type = "button";
+      check.addEventListener("click", showChecks);
+      checks.append(check);
+    }
+    item.append(checks);
+  }
+  return item;
+}
+
+async function switchPlugin(id, isOn) {
+  let problem = "Keine Verbindung zum Dienst.";
+  try {
+    const response = await fetch(`/api/plugins/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ is_on: isOn }),
+    });
+    const answer = await response.json();
+    problem = response.ok ? "" : answer.detail;
+    if (response.ok) showPlugins(answer);
+  } catch { /* the message above fits */ }
+  if (problem) await refreshPlugins(); // shows again what really applies
+  $("settings-error").textContent = problem;
+}
+
+async function showChecks() {
+  $("checks").replaceChildren(el("p", "hint", "Systemstatus wird geprüft …"));
+  const checks = await api("/api/control");
+  const list = el("ul");
+  list.append(...(checks ?? []).map((check) => {
+    const item = el("li", check.is_met ? "met" : "missing");
+    item.append(el("strong", "", `${check.is_met ? "✓" : "✗"} ${check.name}`),
+      el("span", "", check.hint));
+    return item;
+  }));
+  $("checks")?.replaceChildren(checks ? list : el("p", "hint", "Der Systemstatus ist nicht lesbar."));
+}
 
 let isFirstStatus = true;
 async function refreshStatus() {

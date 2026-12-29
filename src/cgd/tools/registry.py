@@ -1,5 +1,6 @@
 import re
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from inspect import cleandoc
 from typing import Any
 
@@ -7,7 +8,9 @@ from pydantic import ValidationError
 
 from cgd.domain.errors import ToolError
 from cgd.domain.models import Action, ToolCall, ToolOutput, ToolSchema
+from cgd.policy.secrets import REMOVED, without_keys
 from cgd.tools.arguments import Arguments
+from cgd.tools.control import STEPS, ControlTools
 from cgd.tools.desktop import DesktopTools, OpenApp, OpenFile, OpenUrl
 from cgd.tools.files import (
     CopyFile,
@@ -48,6 +51,7 @@ TOOLS: Mapping[str, type[Arguments]] = {
         OpenUrl,
         Remember,
         Forget,
+        *STEPS,
     )
 }
 
@@ -63,6 +67,7 @@ class ToolRegistry:
         desktop: DesktopTools,
         memory: MemoryTools,
         system: SystemTools,
+        control: ControlTools,
     ):
         self._files = files
         self._web = web
@@ -70,6 +75,7 @@ class ToolRegistry:
         self._desktop = desktop
         self._memory = memory
         self._system = system
+        self._control = control
         # The order is fixed: the tool list is part of the cached beginning of every prompt.
         self._schemas = tuple(
             ToolSchema(name, cleandoc(kind.__doc__ or ""), _parameters(kind))
@@ -86,6 +92,13 @@ class ToolRegistry:
             return self._web.prepare(call, arguments)
         if isinstance(arguments, Remember | Forget):
             return self._memory.prepare(call, arguments)
+        if isinstance(arguments, STEPS):
+            return self._control.prepare(call, arguments)
+        if isinstance(arguments, WriteFile | EditFile) and REMOVED in str(call.arguments):
+            raise ToolError(
+                f"Der Text enthält „{REMOVED}“. Das würde echte Zugangsdaten in der Datei "
+                "überschreiben. Ändere nur andere Stellen, mit edit_file."
+            )
         with _os_errors():
             match arguments:
                 case RunCode():
@@ -100,7 +113,16 @@ class ToolRegistry:
     def execute(
         self, action: Action, save_undo: Callable[[str], None], cancelled: Callable[[], bool]
     ) -> ToolOutput:
+        output = self._execute(action, save_undo, cancelled)
+        # Files and programs may contain keys, which the model must neither see nor pass on.
+        return replace(output, text=without_keys(output.text))
+
+    def _execute(
+        self, action: Action, save_undo: Callable[[str], None], cancelled: Callable[[], bool]
+    ) -> ToolOutput:
         arguments = self._arguments(action.call)
+        if isinstance(arguments, STEPS):
+            return self._control.execute(action, arguments, cancelled)
         if isinstance(arguments, WebSearch | FetchUrl):
             return self._web.execute(action, arguments)
         if isinstance(arguments, Remember | Forget):

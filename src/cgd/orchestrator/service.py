@@ -12,11 +12,12 @@ from datetime import UTC, datetime
 from cgd import protocol as p
 from cgd.config import Settings
 from cgd.domain.claims import LOOKING, claims_to_act, claims_to_have_looked, only_announces
-from cgd.domain.errors import ModelError, RequestError, StorageError, ToolError
+from cgd.domain.errors import Interrupted, ModelError, RequestError, StorageError, ToolError
 from cgd.domain.memory import asks_to_forget, asks_to_remember, claims_to_remember
 from cgd.domain.models import (
     Action,
     ChatRequest,
+    Decision,
     Exposure,
     Finished,
     Message,
@@ -36,9 +37,10 @@ from cgd.domain.models import (
     Turn,
     TurnRef,
 )
-from cgd.domain.ports import ChatModel, ConversationStore, Memory, Policy, Toolbox
+from cgd.domain.ports import ChatModel, ConversationStore, Memory, Plugins, Policy, Toolbox
 from cgd.orchestrator.context import (
     IMAGE_TOKENS,
+    brief,
     build_context,
     cost,
     estimate_tokens,
@@ -63,8 +65,19 @@ REMINDER = (
 
 LINK = re.compile(r"https?://[^\s<>()\[\]\"'`*]+[^\s<>()\[\]\"'`*.,;:!?]")
 
+HIDDEN = "[Zugangsdaten entfernt]"
+
 Send = Callable[[p.ServerEvent], None]
 """Delivers an event to one client. Must neither block nor raise."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Answer:
+    """What the user decided about an approval request."""
+
+    decision: str  # "once", "task", "enable" or "deny"
+    reason: str = "Der Nutzer hat das abgelehnt."
+    secret: str = field(default="", repr=False)
 
 
 @dataclass(eq=False, slots=True)
@@ -75,8 +88,8 @@ class _Running:
     notices: list[str] = field(default_factory=list[str])
     steps: list[Step] = field(default_factory=list[Step])
     free_tokens: int = 0  # for tool calls and their results
-    approvals: dict[int, asyncio.Future[str]] = field(
-        default_factory=dict[int, "asyncio.Future[str]"]
+    approvals: dict[int, asyncio.Future[_Answer]] = field(
+        default_factory=dict[int, "asyncio.Future[_Answer]"]
     )
     granted: set[str] = field(default_factory=set[str])  # tools approved for the whole task
     refused: set[str] = field(default_factory=set[str])  # exact calls the user has refused
@@ -103,6 +116,7 @@ class Orchestrator:
         toolbox: Toolbox,
         policy: Policy,
         memory: Memory,
+        plugins: Plugins,
     ):
         self._model = model
         self._store = store
@@ -112,6 +126,7 @@ class Orchestrator:
         self._toolbox = toolbox
         self._policy = policy
         self._memory = memory
+        self._plugins = plugins
         self._clients: dict[Send, int | None] = {}
         self._running: dict[int, _Running] = {}
         self._summarising: dict[int, asyncio.Task[None]] = {}
@@ -188,6 +203,8 @@ class Orchestrator:
                 memory=tuple(f.text for f in facts),
             ),
         )
+        # Only matters until the next question: with it, the user has said how to go on.
+        earlier = replace(earlier, was_interrupted=False)
         running = _Running(ref, p.ActiveTask(task_id=ref.turn_id, question=text), earlier)
         if context.omitted_turns:
             running.notices.append("Ältere Teile des Gesprächs passten nicht mehr in den Kontext.")
@@ -207,13 +224,18 @@ class Orchestrator:
             if running.ref.turn_id == task_id and running.task:
                 running.task.cancel()
 
-    def decide(self, client: Send, step_id: int, decision: str) -> None:
+    def decide(self, client: Send, step_id: int, decision: str, secret: str = "") -> None:
         """Answer an approval request of the session the client is attached to."""
         running = self._running.get(self._clients.get(client) or 0)
         waiting = running.approvals.get(step_id) if running else None
         if waiting is None or waiting.done():
             raise RequestError("Diese Anfrage ist schon entschieden oder abgelaufen.")
-        waiting.set_result(decision)
+        step = next(s for s in running.steps if s.id == step_id) if running else None
+        if step is None or (decision == "enable") != bool(step.plugin) and decision != "deny":
+            raise RequestError("Diese Antwort passt nicht zur Anfrage.")
+        if step.needs_secret and decision != "deny" and not secret:
+            raise RequestError("Gib zuerst das Passwort ein.")
+        waiting.set_result(_Answer(decision, secret=secret if step.needs_secret else ""))
 
     def undo(self, client: Send, step_id: int) -> None:
         session_id = self._clients.get(client) or 0
@@ -294,8 +316,11 @@ class Orchestrator:
             running.notices.append("Das Modell hat dazu nichts weiter geschrieben.")
         question = running.view.question
         is_expected = asks_to_remember(question) or asks_to_forget(question)
+        # A button may be called "Merken" as well.
         if (is_expected or claims_to_remember(running.view.text)) and not any(
-            s.state is StepState.OK and s.call.name in ("remember", "forget") for s in running.steps
+            s.state is StepState.OK
+            and (s.call.name in ("remember", "forget") or s.origin is Origin.SCREEN)
+            for s in running.steps
         ):
             # Models sometimes claim to have done it without calling the tool.
             running.notices.append("Am Gedächtnis wurde nichts geändert.")
@@ -344,53 +369,66 @@ class Orchestrator:
     async def _run_step(self, running: _Running, step: Step) -> Step:
         """Validate, authorise and execute one call. Every outcome becomes a result."""
         call = step.call
-        try:
-            action = await asyncio.to_thread(self._toolbox.prepare, call)
-            action = replace(action, turn_id=running.ref.turn_id)
-        except ToolError as e:
-            return self._new_step(running, step, StepState.ERROR, str(e))
-        step = replace(step, title=action.title, detail=action.detail)
+        while True:
+            try:
+                action = await asyncio.to_thread(self._toolbox.prepare, call)
+                action = replace(action, turn_id=running.ref.turn_id)
+            except ToolError as e:
+                return self._put_step(running, step, StepState.ERROR, str(e))
+            step = replace(step, title=action.title, detail=action.detail)
 
-        # Computed for every call, as the previous one may have brought in something new.
-        decision = self._policy.decide(action, _exposure(running.steps, running.earlier))
-        if decision.outcome == "deny":
-            return self._new_step(running, step, StepState.DENIED, decision.reason)
-        granted = decision.grantable and call.name in running.granted
-        if decision.outcome == "ask" and not granted:
-            step = replace(step, warning=decision.reason, grantable=decision.grantable)
-            key = json.dumps([call.name, dict(call.arguments)], sort_keys=True)
+            # Computed for every call, as the previous one may have brought in something new.
+            exposure = _exposure(running.steps, running.earlier)
+            decision = self._policy.decide(action, exposure)
+            if decision.hides:
+                hidden = ToolCall(call.name, dict.fromkeys(call.arguments, HIDDEN))
+                step = replace(step, call=hidden, detail="")
+            if decision.outcome == "deny":
+                return self._put_step(running, step, StepState.DENIED, decision.reason)
+            grant = decision.grant or call.name
+            if decision.outcome == "allow" or (decision.grantable and grant in running.granted):
+                break
+            key = _refusal_key(action, decision, exposure)
             if key in running.refused:
-                return self._new_step(
-                    running, step, StepState.DENIED, "Das hat der Nutzer schon abgelehnt."
-                )
-            step = self._new_step(running, step, StepState.WAITING)
+                reason = "Das hat der Nutzer schon abgelehnt."
+                return self._put_step(running, step, StepState.DENIED, reason)
+            plugin = self._plugins.state(decision.plugin).name if decision.plugin else ""
+            needs_secret = action.control is not None and action.control.kind == "secret"
+            step = replace(
+                step,
+                warning=decision.reason,
+                grantable=decision.grantable,
+                plugin=plugin,
+                needs_secret=needs_secret and not plugin,
+            )
+            step = self._put_step(running, step, StepState.WAITING)
             answer = await self._ask(running, step)
-            if answer not in ("once", "task"):
+            if answer.decision == "deny":
                 running.refused.add(key)
-                return self._change_step(
-                    running, replace(step, state=StepState.DENIED, result=answer)
-                )
-            if answer == "task" and decision.grantable:
-                running.granted.add(call.name)
-            step = self._change_step(running, replace(step, state=StepState.RUNNING))
-        else:
-            step = self._new_step(running, step, StepState.RUNNING)
+                return self._put_step(running, step, StepState.DENIED, answer.reason)
+            if decision.plugin:
+                try:
+                    self._plugins.turn(decision.plugin, True)
+                except StorageError as e:
+                    return self._put_step(running, step, StepState.ERROR, str(e))
+                continue  # with the plugin turned on, there is more to see and to decide
+            if answer.decision == "task" and decision.grantable:
+                running.granted.add(grant)
+            action = replace(action, approved=True, secret=answer.secret)
+            break
+        step = self._put_step(running, step, StepState.RUNNING)
         return await self._execute(running, step, action)
 
-    async def _ask(self, running: _Running, step: Step) -> str:
-        """Wait for the user: "once", "task", or the reason why the action must not run."""
-        waiting = asyncio.get_running_loop().create_future()
+    async def _ask(self, running: _Running, step: Step) -> _Answer:
+        waiting: asyncio.Future[_Answer] = asyncio.get_running_loop().create_future()
         running.approvals[step.id] = waiting
         try:
             async with asyncio.timeout(self._settings.approval_timeout_s):
-                answer = await waiting
-            return "Der Nutzer hat das abgelehnt." if answer == "deny" else answer
+                return await waiting
         except TimeoutError:
-            return "Die Anfrage ist ohne Antwort abgelaufen."
+            return _Answer("deny", "Die Anfrage ist ohne Antwort abgelaufen.")
         except asyncio.CancelledError:
-            self._change_step(
-                running, replace(step, state=StepState.DENIED, result="Vom Nutzer abgebrochen.")
-            )
+            self._put_step(running, step, StepState.DENIED, "Vom Nutzer abgebrochen.")
             raise
         finally:
             del running.approvals[step.id]
@@ -407,6 +445,8 @@ class Orchestrator:
         def work() -> tuple[StepState, ToolOutput]:
             try:
                 return StepState.OK, self._toolbox.execute(action, save_undo, stop.is_set)
+            except Interrupted as e:
+                return StepState.INTERRUPTED, ToolOutput(str(e))
             except (ToolError, StorageError) as e:
                 return StepState.ERROR, ToolOutput(str(e))
             except Exception:
@@ -415,7 +455,8 @@ class Orchestrator:
                 return StepState.ERROR, ToolOutput(message)
 
         job = asyncio.ensure_future(asyncio.to_thread(work))
-        if not (action.writes or action.command or action.remembers or action.forgets):
+        changes = action.writes or action.command or action.remembers or action.forgets
+        if not (changes or action.control):
             return await self._wait_for_reading(running, step, job)
         cancelled = False
         while not job.done():
@@ -456,6 +497,12 @@ class Orchestrator:
         free = running.free_tokens - cost(step_messages(running.steps))
         return max(MIN_RESULT_TOKENS, free - MIN_RESULT_TOKENS * 3)
 
+    def _put_step(self, running: _Running, step: Step, state: StepState, result: str = "") -> Step:
+        """Show a step for the first time, or again."""
+        if step.id:
+            return self._change_step(running, replace(step, state=state, result=result))
+        return self._new_step(running, step, state, result)
+
     def _new_step(self, running: _Running, step: Step, state: StepState, result: str = "") -> Step:
         step = self._store.add_step(running.ref, replace(step, state=state, result=result))
         running.steps.append(step)
@@ -463,7 +510,7 @@ class Orchestrator:
         return step
 
     def _change_step(self, running: _Running, step: Step) -> Step:
-        self._store.save_step(step)
+        self._store.save_step(replace(step, result=brief(step)))
         running.steps = [step if s.id == step.id else s for s in running.steps]
         self._show_step(running, step, text=running.view.text)
         return step
@@ -589,10 +636,31 @@ def _exposure(steps: Sequence[Step], before: Exposure) -> Exposure:
     return Exposure(
         private=before.private or any(s.origin is Origin.PRIVATE for s in steps),
         web=before.web or any(s.origin is Origin.WEB for s in steps),
+        screen=before.screen or any(s.origin is Origin.SCREEN for s in steps),
+        was_interrupted=_was_interrupted(steps),
         links=(*before.links, *(link for s in steps for link in s.links)),
         questions=before.questions,
         memory=before.memory,
     )
+
+
+def _was_interrupted(steps: Sequence[Step]) -> bool:
+    """Whether the user has taken over mouse and keyboard, and not agreed to going on since."""
+    for step in reversed(steps):
+        if step.state is StepState.INTERRUPTED:
+            return True
+        if step.state is StepState.OK and step.origin is Origin.SCREEN:
+            return False
+    return False
+
+
+def _refusal_key(action: Action, decision: Decision, exposure: Exposure) -> str:
+    """What the user need not refuse again in this answer."""
+    if decision.plugin:
+        return f"plugin {decision.plugin}"
+    if exposure.was_interrupted and action.control:
+        return "going on"
+    return json.dumps([action.call.name, dict(action.call.arguments)], sort_keys=True)
 
 
 def _only_claimed(running: _Running, context: Sequence[Message]) -> bool:
@@ -617,11 +685,13 @@ def _step_view(step: Step) -> p.StepView:
         title=step.title,
         detail=step.detail,
         state=step.state,
-        result=step.result,
+        result=brief(step),
         can_undo=_can_undo(step),
         undone=step.undone,
         warning=step.warning if step.state is StepState.WAITING else "",
         grantable=step.grantable and step.state is StepState.WAITING,
+        plugin=step.plugin if step.state is StepState.WAITING else "",
+        needs_secret=step.needs_secret and step.state is StepState.WAITING,
     )
 
 

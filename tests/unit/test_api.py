@@ -1,11 +1,14 @@
 import stat
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from starlette.websockets import WebSocketDisconnect
 
+from cgd import protocol as p
 from cgd.api.auth import Auth, load_or_create_token
 from cgd.api.server import create_app
 from cgd.config import Settings
@@ -15,13 +18,17 @@ from cgd.llm.fake import FakeModel
 from cgd.orchestrator.service import Orchestrator
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope
+from cgd.policy.plugins import Plugins
 from cgd.speech.listening import Heard, NameListener
 from cgd.speech.recognition import SpeechRecognizer
 from cgd.speech.synthesis import SpeechSynthesizer
 from cgd.storage.store import SqliteStore
 from cgd.tools import attachments
+from cgd.tools.action_log import ActionLog
 from cgd.tools.attachments import Attachments
+from cgd.tools.control import ControlTools
 from cgd.tools.desktop import DesktopTools
+from cgd.tools.fake_desktop import FakeDesktop
 from cgd.tools.files import FileTools
 from cgd.tools.memory import MemoryTools
 from cgd.tools.registry import ToolRegistry
@@ -59,6 +66,9 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         return 1.0
 
     scope = FileScope([], settings.write_dir, settings.data_dir)
+    plugins = Plugins(tmp_path / "plugins.json")
+    actions = ActionLog(tmp_path / "actions.jsonl")
+    control = ControlTools(FakeDesktop(), plugins, actions, 3)
     tools = ToolRegistry(
         FileTools(scope, settings.data_dir / "undo"),
         WebTools("http://127.0.0.1:1"),
@@ -66,9 +76,10 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         DesktopTools(scope),
         memory := MemoryTools(store),
         SystemTools(scope),
+        control,
     )
     orchestrator = Orchestrator(
-        model, store, settings, "s", "s", tools, AssistantPolicy(scope), store
+        model, store, settings, "s", "s", tools, AssistantPolicy(scope, plugins), store, plugins
     )
     app = create_app(
         settings,
@@ -79,7 +90,11 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         FakeSpeech(),
         FakeVoice(Path("/gibt/es/nicht")),
         memory,
+        plugins,
+        control,
+        actions,
     )
+    app.state.control = control
     with TestClient(app, base_url=ORIGIN) as client:
         yield client
     store.close()
@@ -306,3 +321,39 @@ def test_the_chosen_face_is_kept(client: TestClient):
     for face in ("male", "female"):
         picture = client.get(f"/static/avatars/{face}.jpeg")
         assert picture.headers["content-type"] == "image/jpeg"
+
+
+def test_plugins_are_switched_only_by_the_user(client: TestClient):
+    assert client.get("/api/plugins").status_code == 401
+    assert client.put("/api/plugins/control", json={"is_on": True}).status_code == 401
+    control: ControlTools = client.app.state.control  # type: ignore[attr-defined]
+    states = client.get("/api/plugins", headers=BEARER).json()["plugins"]
+    assert {s["id"]: s["is_on"] for s in states}["control"] is False
+    control._last_use = time.monotonic()  # pyright: ignore[reportPrivateUsage]
+    # CGD could have clicked there itself: it may close something, but not open it.
+    path = "/api/plugins/control"
+    assert client.put(path, json={"is_on": True}, headers=BEARER).status_code == 409
+    assert client.put(path, json={"is_on": False}, headers=BEARER).status_code == 200
+    control._last_use = float("-inf")  # pyright: ignore[reportPrivateUsage]
+    changed = client.put(path, json={"is_on": True}, headers=BEARER).json()
+    assert {s["id"]: s["is_on"] for s in changed["plugins"]}["control"] is True
+    assert changed["actions"][0]["action"] == "Plugin eingeschaltet"
+    assert client.put("/api/plugins/x", json={"is_on": True}, headers=BEARER).status_code == 404
+    names = [check["name"] for check in client.get("/api/control", headers=BEARER).json()]
+    assert "Eingabewächter" in names
+
+
+def test_own_clicks_do_not_approve_anything(client: TestClient):
+    control: ControlTools = client.app.state.control  # type: ignore[attr-defined]
+    with client.websocket_connect("/ws", headers=BEARER | HOST) as socket:
+        socket.send_json({"type": "window.focus", "has_focus": True})
+        control._last_use = time.monotonic()  # pyright: ignore[reportPrivateUsage]
+        socket.send_json({"type": "approval.decide", "step_id": 1, "decision": "enable"})
+        assert "zählt dieser Klick nicht" in socket.receive_json()["message"]
+        assert control._own_focus  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
+    assert not control._own_focus  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
+
+
+def test_a_password_is_sent_but_never_printed():
+    event = p.DecideApproval(step_id=1, decision="once", secret=SecretStr("geheim9"))
+    assert "geheim9" not in repr(event) and '"secret":"geheim9"' in event.model_dump_json()

@@ -3,7 +3,10 @@ import signal
 import sys
 from collections.abc import Generator
 from contextlib import contextmanager
+from getpass import getpass
 from types import FrameType
+
+from pydantic import SecretStr
 
 from cgd import protocol as p
 from cgd.clients.connection import Service, ServiceError, send
@@ -147,6 +150,7 @@ class Terminal:
             StepState.OK: "✓",
             StepState.ERROR: "✗ fehlgeschlagen:",
             StepState.DENIED: "✗ nicht ausgeführt:",
+            StepState.INTERRUPTED: "✗ durch dich unterbrochen:",
         }.get(step.state)
         if state:
             print(dim(f"\n{state} {_printable(step.title)}"))
@@ -239,11 +243,19 @@ def _ask_approval(step: p.StepView) -> p.DecideApproval | None:
     more = "[a]lle dieser Art in dieser Aufgabe, " if step.grantable else ""
     if step.warning:
         print(f"Achtung: {_printable(step.warning)}")
+    question = f"Plugin „{step.plugin}“ einschalten?" if step.plugin else "Erlauben?"
     previous = signal.signal(signal.SIGINT, signal.default_int_handler)
     try:
         while True:
-            answer = input(f"Erlauben? [j]a, {more}[n]ein: ")
+            answer = input(f"{question} [j]a, {more}[n]ein: ")
             match answer.strip().lower():
+                case "j" | "ja" if step.plugin:
+                    return p.DecideApproval(step_id=step.id, decision="enable")
+                case "j" | "ja" if step.needs_secret:
+                    if secret := getpass("Passwort (wird nicht angezeigt): "):
+                        return p.DecideApproval(
+                            step_id=step.id, decision="once", secret=SecretStr(secret)
+                        )
                 case "j" | "ja":
                     return p.DecideApproval(step_id=step.id, decision="once")
                 case "a" | "alle" if step.grantable:

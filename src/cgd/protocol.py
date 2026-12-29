@@ -7,7 +7,7 @@ the text of a running answer. The events that follow continue exactly from there
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, TypeAdapter, field_serializer
 
 from cgd.domain.models import Profile, StepState, TaskState
 
@@ -40,7 +40,14 @@ class DecideApproval(Wire):
 
     type: Literal["approval.decide"] = "approval.decide"
     step_id: int
-    decision: Literal["once", "task", "deny"]  # task: see StepView.grantable
+    # task: see StepView.grantable; enable: turns on the plugin that is named in the step
+    decision: Literal["once", "task", "deny", "enable"]
+    # For this one action. It goes to the program, and is neither saved nor shown to the model.
+    secret: Annotated[SecretStr, Field(max_length=500)] = SecretStr("")
+
+    @field_serializer("secret", when_used="json")
+    def _send(self, secret: SecretStr) -> str:
+        return secret.get_secret_value()
 
 
 class UndoStep(Wire):
@@ -48,8 +55,16 @@ class UndoStep(Wire):
     step_id: int
 
 
+class WindowFocus(Wire):
+    """Whether the user's keyboard is in this window. The assistant must never operate it."""
+
+    type: Literal["window.focus"] = "window.focus"
+    has_focus: bool
+
+
 ClientEvent = Annotated[
-    Attach | InputText | CancelTask | DecideApproval | UndoStep, Field(discriminator="type")
+    Attach | InputText | CancelTask | DecideApproval | UndoStep | WindowFocus,
+    Field(discriminator="type"),
 ]
 client_event: TypeAdapter[ClientEvent] = TypeAdapter(ClientEvent)
 
@@ -68,6 +83,8 @@ class StepView(Wire):
     undone: bool
     warning: str = ""  # what to look out for before approving
     grantable: bool = False  # approval can be extended to the whole task
+    plugin: str = ""  # name of the plugin that has to be turned on
+    needs_secret: bool = False  # the user has to enter a password
 
 
 class TurnView(Wire):
@@ -188,6 +205,40 @@ class Preferences(Wire):
     """Chosen in the interface, unlike the settings in the configuration file."""
 
     avatar: Literal["male", "female"] = "male"  # the face in the conversation mode
+
+
+class PluginView(Wire):
+    id: str
+    name: str
+    hint: str
+    is_on: bool
+    rights: tuple[str, ...]  # that apply now
+
+
+class PluginSwitch(Wire):
+    is_on: bool
+
+
+class ActionView(Wire):
+    """What the assistant did on the desktop. Never contains what was typed."""
+
+    time: datetime
+    action: str
+    app: str
+    outcome: str
+
+
+class PluginsView(Wire):
+    plugins: list[PluginView]
+    actions: list[ActionView]  # the newest first
+
+
+class CheckView(Wire):
+    """A requirement of the mouse and keyboard control."""
+
+    name: str
+    is_met: bool
+    hint: str
 
 
 class Status(Wire):

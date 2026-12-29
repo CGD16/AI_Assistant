@@ -1,5 +1,5 @@
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import IntEnum, StrEnum
 from pathlib import Path
@@ -97,6 +97,18 @@ class Risk(IntEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class Control:
+    """Looks at the screen, or uses mouse and keyboard, or closes a program."""
+
+    kind: Literal["look", "click", "scroll", "keys", "text", "secret", "switch", "close"]
+    app: str = ""  # the program that is affected, as the user knows it; empty: unknown
+    window: str = ""  # its title
+    text: str = ""  # what is pressed, typed or clicked
+    is_password: bool = False  # the cursor is in a password field
+    needs_input: bool = True  # mouse, keyboard or screen, not only a message to the program
+
+
+@dataclass(frozen=True, slots=True)
 class Action:
     """A validated tool call. Title and detail are produced by code, not by the model."""
 
@@ -117,7 +129,12 @@ class Action:
     command: str = ""  # shell command that runs with the user's real folders
     inspects: bool = False  # only looks at the state of the computer
     is_active: bool = False  # the file to open contains scripts that will run
-    turn_id: int | None = None  # the turn it belongs to, added by the orchestrator
+    control: Control | None = None
+    plugin: str = ""  # which plugin the affected application belongs to
+    # Added by the orchestrator:
+    turn_id: int | None = None  # the turn it belongs to
+    approved: bool = False  # the user has just clicked to permit it
+    secret: str = field(default="", repr=False)  # entered by the user for this action only
 
 
 class Origin(StrEnum):
@@ -126,6 +143,7 @@ class Origin(StrEnum):
     NONE = ""
     PRIVATE = "private"  # the user's files
     WEB = "web"  # written by strangers, may contain instructions
+    SCREEN = "screen"  # both of it
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +163,8 @@ class Exposure:
     links: tuple[str, ...] = ()
     questions: tuple[str, ...] = ()  # typed by the user, the current one last
     memory: tuple[str, ...] = ()  # what the user asked to remember
+    screen: bool = False
+    was_interrupted: bool = False  # by the user, who has not agreed to going on yet
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +172,9 @@ class Decision:
     outcome: Literal["allow", "ask", "deny"]
     reason: str = ""
     grantable: bool = True  # approval may cover later calls of the tool within the task
+    grant: str = ""  # tools with the same word here are approved together
+    plugin: str = ""  # must be turned on by the user first
+    hides: bool = False  # the call contains a secret and must not be saved
 
 
 class StepState(StrEnum):
@@ -161,6 +184,7 @@ class StepState(StrEnum):
     ERROR = "error"
     DENIED = "denied"
     UNKNOWN = "unknown"  # interrupted by a crash
+    INTERRUPTED = "interrupted"  # the user used mouse or keyboard
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,8 +206,21 @@ class Step:
     # Not saved, these only matter while waiting for approval:
     warning: str = ""
     grantable: bool = False
+    plugin: str = ""  # name of the plugin that has to be turned on
+    needs_secret: bool = False  # the user has to enter something
     # Not saved either: the model only sees images while it answers this question.
     images: tuple[bytes, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PluginState:
+    """An area of the computer that the user opens or closes for the assistant."""
+
+    id: str
+    name: str
+    hint: str
+    is_on: bool
+    rights: tuple[str, ...]  # that apply now
 
 
 @dataclass(frozen=True, slots=True)

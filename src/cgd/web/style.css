@@ -105,7 +105,7 @@ textarea { width: 100%; resize: none; max-height: 40vh; padding: .7rem .9rem; bo
 .step-title { overflow-wrap: anywhere; }
 .step-state { color: var(--muted); white-space: nowrap; }
 .step.waiting .step-state { color: var(--accent); font-weight: 600; }
-.step.error .step-state, .step.denied .step-state, .step.unknown .step-state { color: var(--bad); }
+.step.interrupted .step-state, .step.error .step-state, .step.denied .step-state, .step.unknown .step-state { color: var(--bad); }
 .step-result { margin: .35rem 0 0; color: var(--muted); overflow-wrap: anywhere; }
 .step-warning { margin: .5rem 0 0; padding: .1rem 0 .1rem .7rem; border-left: 3px solid var(--bad); overflow-wrap: anywhere; }
 .step summary { cursor: pointer; color: var(--muted); width: fit-content; }
@@ -150,6 +150,32 @@ dialog p { margin: .6rem 0; overflow-wrap: anywhere; }
 #avatars input { position: absolute; opacity: 0; }
 #avatars img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 7px; margin-bottom: .4rem; }
 #settings-error { color: var(--bad); }
+#settings { width: min(40rem, calc(100vw - 2rem)); max-width: none; max-height: 85dvh; }
+#settings h3 { margin: 1.4rem 0 0; font-size: 1rem; }
+#settings #avatars label { max-width: 8rem; }
+#plugins, #checks ul, #actions-taken ul { list-style: none; margin: .6rem 0; padding: 0; }
+#plugins > li { padding: .7rem 0; border-top: 1px solid var(--line); }
+#plugins > li:last-child { border-bottom: 1px solid var(--line); }
+#plugins label { display: flex; justify-content: space-between; align-items: center; gap: 1rem; font-weight: 600; cursor: pointer; }
+#plugins p { margin: .15rem 0 0; }
+[role="switch"] { appearance: none; flex: none; width: 2.6rem; height: 1.45rem; margin: 0; border-radius: 1rem; background: var(--muted); cursor: pointer; transition: background .15s; }
+[role="switch"]::before { content: ""; display: block; width: 1.05rem; height: 1.05rem; margin: .2rem; border-radius: 50%; background: var(--bg); transition: translate .15s; }
+[role="switch"]:checked { background: var(--accent); }
+[role="switch"]:checked::before { translate: 1.15rem; }
+#plugins .rights { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .4rem; color: var(--muted); font-size: .8rem; }
+.right { border: 1px solid var(--line); border-radius: 6px; padding: .05rem .45rem; }
+#checks { margin-top: .6rem; font-size: .88rem; }
+#checks button { padding: .25rem .7rem; }
+#checks li { margin-top: .45rem; overflow-wrap: anywhere; }
+#checks strong { display: block; font-weight: 600; }
+#checks span { color: var(--muted); }
+#checks .met strong { color: var(--good); }
+#checks .missing strong { color: var(--bad); }
+#actions-taken summary { cursor: pointer; width: fit-content; color: var(--muted); font-size: .9rem; }
+#actions-taken ul { max-height: 14rem; overflow-y: auto; font-size: .85rem; }
+#actions-taken li { padding: .2rem 0; overflow-wrap: anywhere; }
+#actions-taken time { margin-right: .6rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.secret { width: 100%; margin-top: .6rem; padding: .4rem .6rem; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
 
 /* Conversation mode. The stage fills the window. */
 #stage-toggle { padding: .2rem .75rem; white-space: nowrap; font-size: .85rem; }

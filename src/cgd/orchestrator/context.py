@@ -10,7 +10,7 @@ from datetime import datetime
 from itertools import groupby
 
 from cgd.domain.errors import RequestError
-from cgd.domain.models import Fact, Message, Step, StepState, Summary, TaskState, Turn
+from cgd.domain.models import Fact, Message, Origin, Step, StepState, Summary, TaskState, Turn
 
 IMAGE_TOKENS = 2000  # images are reduced to a size that needs at most this much
 INCOMPLETE = " [Antwort hier abgebrochen]"
@@ -21,6 +21,7 @@ LABELS = {
     StepState.ERROR: "Fehlgeschlagen",
     StepState.DENIED: "Nicht ausgeführt",
     StepState.UNKNOWN: "Unterbrochen",
+    StepState.INTERRUPTED: "Durch Nutzer unterbrochen",
 }
 
 
@@ -117,15 +118,25 @@ def _newest_within(turns: Sequence[Turn], budget: int) -> Sequence[Turn]:
 def step_messages(steps: Sequence[Step]) -> list[Message]:
     """How the model sees its tool calls, both while it works and in later turns."""
     messages: list[Message] = []
+    views = [step for step in steps if step.origin is Origin.SCREEN]
     for _, group in groupby(steps, key=lambda step: step.round):
         calls = list(group)
         messages.append(Message("assistant", calls[0].text_before, tuple(s.call for s in calls)))
         for step in calls:
             prefix = "" if step.state is StepState.OK else f"[{LABELS[step.state]}] "
             suffix = "\n[Der Nutzer hat das später rückgängig gemacht.]" if step.undone else ""
-            content = prefix + step.result + suffix
-            messages.append(Message("tool", content, tool_name=step.call.name, images=step.images))
+            # What the screen showed earlier is outdated and would lead to wrong clicks.
+            is_outdated = step.origin is Origin.SCREEN and step is not views[-1]
+            result = brief(step) if is_outdated else step.result
+            images = () if is_outdated else step.images
+            content = prefix + result + suffix
+            messages.append(Message("tool", content, tool_name=step.call.name, images=images))
     return messages
+
+
+def brief(step: Step) -> str:
+    """The result without what else was on the screen, which is neither saved nor shown."""
+    return step.result.partition("\n")[0] if step.origin is Origin.SCREEN else step.result
 
 
 def _question(text: str, asked_at: datetime) -> Message:

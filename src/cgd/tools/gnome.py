@@ -1,0 +1,205 @@
+"""The connection to `gnome_helper.py`, which moves the mouse and presses the keys."""
+
+import base64
+import json
+import os
+import queue
+import subprocess
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Protocol
+
+from cgd.domain.errors import Interrupted, ToolError
+
+PYTHON = "/usr/bin/python3"  # has the libraries of GNOME, unlike the one that runs CGD
+HELPER = Path(__file__).with_name("gnome_helper.py")
+ENVIRONMENT = (
+    "HOME", "LANG", "USER", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY",
+    "DISPLAY", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP",
+)  # fmt: skip
+ANSWER_SECONDS = 15
+STARTED_BY_USER = 130  # seconds, includes the dialog of GNOME
+STOPPED = {
+    "user": "Durch Nutzer unterbrochen: Der Nutzer hat Maus oder Tastatur selbst benutzt. "
+    "Mach nicht von selbst weiter, sondern sag kurz, wie weit du gekommen bist, und frage, ob du "
+    "fortfahren sollst.",
+    "stop": "Abgebrochen.",
+    "closed": "Durch Nutzer unterbrochen: Die Fernsteuerung wurde in GNOME beendet. Mach nicht von "
+    "selbst weiter.",
+}
+
+
+class Steering(Protocol):
+    """What the tools need of the desktop. The tests replace it by a page in a browser."""
+
+    def status(self) -> dict[str, Any]: ...
+
+    def focus(self) -> dict[str, Any]: ...
+
+    def start(self, cancelled: Callable[[], bool]) -> None: ...
+
+    def play(
+        self,
+        events: list[list[Any]],
+        cancelled: Callable[[], bool],
+        *,
+        quiet: float,
+        goes_on: bool,
+    ) -> None: ...
+
+    def frame(self) -> bytes: ...
+
+    def close(self) -> None: ...
+
+    def forget(self) -> None: ...
+
+
+class Gnome:
+    """Starts the helper when it is needed. Implements `Steering`."""
+
+    def __init__(self, token_file: Path):
+        self._token_file = token_file
+        self._process: subprocess.Popen[str] | None = None
+        self._answers: queue.Queue[dict[str, Any]] = queue.Queue()
+        self._lock = threading.Lock()
+        self._number = 0
+        self._status: dict[str, Any] = {"is_active": True}
+
+    @property
+    def has_permission(self) -> bool:
+        """Whether GNOME will probably not ask again."""
+        return self._token_file.is_file()
+
+    def status(self) -> dict[str, Any]:
+        if not self._lock.locked():  # otherwise, it is busy, and the last answer still holds
+            self._status = {**self._ask({"op": "status"}), "has_permission": self.has_permission}
+        return self._status
+
+    def focus(self) -> dict[str, Any]:
+        return self._ask({"op": "focus"})
+
+    def start(self, cancelled: Callable[[], bool]) -> None:
+        try:
+            token = self._token_file.read_text()
+        except OSError:
+            token = ""
+        answer = self._ask({"op": "start", "token": token}, cancelled, STARTED_BY_USER)
+        if answer["is_new"]:
+            # Each token is only good for one start.
+            self._save_token(answer["token"])
+
+    def _save_token(self, token: str) -> None:
+        if not token:
+            return self._token_file.unlink(missing_ok=True)
+        try:
+            handle = os.open(self._token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(handle, "w") as file:
+                file.write(token)
+        except OSError:
+            pass  # GNOME asks again next time
+
+    def play(
+        self,
+        events: list[list[Any]],
+        cancelled: Callable[[], bool],
+        *,
+        quiet: float,
+        goes_on: bool,
+    ) -> None:
+        request = {
+            "op": "play", "events": events, "quiet": quiet, "goes_on": goes_on, "patience": 30,
+        }  # fmt: skip
+        self._ask(request, cancelled, 60 + len(events) * 0.2)
+
+    def frame(self) -> bytes:
+        return base64.b64decode(self._ask({"op": "frame"})["png"])
+
+    def close(self) -> None:
+        """End the remote control, which also removes the sign in the top bar."""
+        process, self._process = self._process, None
+        if process and process.stdin:
+            process.stdin.close()  # the helper closes the session and ends
+            try:
+                process.wait(3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+    def forget(self) -> None:
+        """Control nothing any more, and let GNOME ask again next time."""
+        self.close()
+        self._token_file.unlink(missing_ok=True)
+
+    def _ask(
+        self,
+        request: dict[str, Any],
+        cancelled: Callable[[], bool] = lambda: False,
+        seconds: float = ANSWER_SECONDS,
+    ) -> dict[str, Any]:
+        with self._lock:
+            process = self._running()
+            self._number += 1
+            number = self._number
+            self._send(process, {**request, "id": number})
+            deadline = time.monotonic() + seconds
+            is_stopping = False
+            while True:
+                try:
+                    answer = self._answers.get(timeout=0.03)
+                except queue.Empty:
+                    if process.poll() is not None or self._process is not process:
+                        raise ToolError("Die Steuerung wurde beendet.") from None
+                    if not is_stopping and cancelled():
+                        is_stopping = True
+                        self._send(process, {"op": "stop", "id": number})
+                        deadline = min(deadline, time.monotonic() + 5)
+                    if time.monotonic() > deadline:
+                        process.kill()  # better than keys pressed by something that hangs
+                        self._process = None
+                        raise ToolError("GNOME hat nicht rechtzeitig geantwortet.") from None
+                    continue
+                if answer.get("id") == number:
+                    break
+        if (reason := answer.get("stopped")) is not None:
+            message = STOPPED[reason]
+            raise ToolError(message) if reason == "stop" else Interrupted(message)
+        if problem := answer.get("problem"):
+            raise ToolError(problem)
+        return answer["ok"]
+
+    def _send(self, process: subprocess.Popen[str], request: dict[str, Any]) -> None:
+        try:
+            assert process.stdin
+            process.stdin.write(json.dumps(request) + "\n")
+            process.stdin.flush()
+        except (OSError, ValueError) as e:
+            raise ToolError("Die Steuerung wurde beendet.") from e
+
+    def _running(self) -> subprocess.Popen[str]:
+        if self._process and self._process.poll() is None:
+            return self._process
+        try:
+            process = subprocess.Popen(
+                [PYTHON, "-I", str(HELPER)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                env={name: os.environ[name] for name in ENVIRONMENT if name in os.environ},
+                start_new_session=True,
+            )
+        except OSError as e:
+            raise ToolError(f"{PYTHON} fehlt, deshalb geht die Steuerung nicht.") from e
+        self._process = process
+        self._answers = queue.Queue()
+        answers = self._answers
+
+        def read() -> None:
+            assert process.stdout
+            for line in process.stdout:
+                answers.put(json.loads(line))
+
+        threading.Thread(target=read, daemon=True).start()
+        return process

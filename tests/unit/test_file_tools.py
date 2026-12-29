@@ -10,9 +10,13 @@ from cgd.domain.errors import ToolError
 from cgd.domain.models import Action, Exposure, ToolCall
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope
+from cgd.policy.plugins import Plugins
 from cgd.storage.store import SqliteStore
 from cgd.tools import files
+from cgd.tools.action_log import ActionLog
+from cgd.tools.control import ControlTools
 from cgd.tools.desktop import DesktopTools
+from cgd.tools.fake_desktop import FakeDesktop
 from cgd.tools.files import MAX_READ_CHARS, FileTools
 from cgd.tools.memory import MemoryTools
 from cgd.tools.registry import ToolRegistry
@@ -29,6 +33,7 @@ class Bench:
         self.outside = root / "outside"
         self.outside.mkdir()
         scope = FileScope([self.docs], self.work, root / "data")
+        plugins = Plugins(root / "plugins.json")
         self.tools = ToolRegistry(
             FileTools(scope, root / "data" / "undo"),
             WebTools("http://127.0.0.1:1"),
@@ -36,8 +41,9 @@ class Bench:
             DesktopTools(scope),
             MemoryTools(SqliteStore(root / "data")),
             SystemTools(scope),
+            ControlTools(FakeDesktop(), plugins, ActionLog(root / "log"), 3),
         )
-        self.policy = AssistantPolicy(scope)
+        self.policy = AssistantPolicy(scope, plugins)
         self.undo_data = ""
 
     def prepare(self, name: str, **arguments: Any) -> Action:

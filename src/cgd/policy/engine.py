@@ -1,7 +1,11 @@
+from dataclasses import replace
+
 from cgd.domain.memory import asks_to_remember
 from cgd.domain.models import Action, Decision, Exposure, Risk
+from cgd.policy.control import control, turned_off
 from cgd.policy.files import PASSIVE, FileScope, display
 from cgd.policy.memory import revealed
+from cgd.policy.plugins import Plugins
 from cgd.policy.web import canonical, is_named_site, refusal, urls_in
 
 NOT_ENABLED = Decision("deny", "Diese Art von Aktion ist nicht freigeschaltet.")
@@ -28,8 +32,9 @@ class AssistantPolicy:
     user did not say is remembered and influences all later conversations.
     """
 
-    def __init__(self, scope: FileScope):
+    def __init__(self, scope: FileScope, plugins: Plugins):
         self._scope = scope
+        self._plugins = plugins
 
     def decide(self, action: Action, exposure: Exposure) -> Decision:
         # Nothing may hide behind something harmless, so every action is of exactly one kind.
@@ -40,9 +45,18 @@ class AssistantPolicy:
             action.command,
             action.inspects,
             action.reads or action.writes,
+            action.control,
         )
         if sum(map(bool, kinds)) > 1:
             return NOT_ENABLED
+        if action.control:
+            return control(action, action.control, exposure, self._plugins)
+        for plugin in _plugins(action):
+            if not self._plugins.is_on(plugin):
+                return turned_off(plugin)
+        if exposure.screen:
+            # The screen shows private things as well as what strangers have written.
+            exposure = replace(exposure, private=True, web=True)
         if action.command:
             return self._command(action)
         if action.inspects:
@@ -93,6 +107,20 @@ class AssistantPolicy:
             f"dauerhaft ändern oder löschen in: {places}. Das lässt sich nicht rückgängig machen."
         )
         return Decision("ask", reason, grantable=False)
+
+
+def _plugins(action: Action) -> list[str]:
+    """What has to be turned on. Applications count in addition to the files they show."""
+    needed: list[str] = []
+    if action.reads or action.writes:
+        needed.append("files")
+    if action.command:
+        needed.append("terminal")
+    if action.query or (action.url and not action.app):
+        needed.append("web")
+    if action.app:
+        needed.append("browser" if action.url else action.plugin or "apps")
+    return needed
 
 
 def _ask(exposure: Exposure) -> Decision:

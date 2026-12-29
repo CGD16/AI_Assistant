@@ -20,10 +20,13 @@ from cgd.config import Settings
 from cgd.domain.errors import RequestError, SpeechError, StorageError, ToolError
 from cgd.domain.models import Fact
 from cgd.orchestrator.service import Orchestrator
+from cgd.policy.plugins import PLUGINS, Plugins
 from cgd.speech.listening import NameListener
 from cgd.speech.recognition import MAX_SECONDS, SAMPLE_RATE, SpeechRecognizer
 from cgd.speech.synthesis import MAX_CHARACTERS, SpeechSynthesizer
+from cgd.tools.action_log import ActionLog
 from cgd.tools.attachments import Attachments
+from cgd.tools.control import ControlTools
 from cgd.tools.memory import MemoryTools
 
 log = logging.getLogger(__name__)
@@ -36,6 +39,11 @@ LOGIN_HINT = """<!doctype html><html lang="de"><meta charset="utf-8"><title>CGD<
 <h1>Nicht angemeldet</h1><p>Öffne die Seite bitte mit dem Befehl <code>uv run cgd web</code>.</p>"""
 MAX_WAITING_EVENTS = 2000
 MAX_PIECE_SECONDS = 2
+SHOWN_ACTIONS = 30
+OWN_CLICK = (
+    "CGD hat gerade selbst die Maus benutzt. Zur Sicherheit zählt dieser Klick nicht. "
+    "Bitte klicke in zwei Sekunden noch einmal."
+)
 
 
 def create_app(
@@ -47,6 +55,9 @@ def create_app(
     speech: SpeechRecognizer,
     voice: SpeechSynthesizer,
     memory: MemoryTools,
+    plugins: Plugins,
+    control: ControlTools,
+    actions: ActionLog,
 ) -> FastAPI:
     preferences_file = settings.data_dir / "preferences.json"
 
@@ -54,6 +65,7 @@ def create_app(
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         yield
         await orchestrator.aclose()
+        await asyncio.to_thread(control.close)
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     # Rejects foreign host names that a website has pointed at 127.0.0.1 (DNS rebinding).
@@ -74,7 +86,13 @@ def create_app(
         if not auth.allows(request):
             raise HTTPException(401, "Nicht angemeldet.")
 
+    def by_user() -> None:
+        """The assistant must not change by a mouse click what it may do."""
+        if control.could_be_own_click:
+            raise HTTPException(409, OWN_CLICK)
+
     protected = [Depends(signed_in)]
+    only_user = [*protected, Depends(by_user)]
 
     @app.get("/api/health")
     async def health() -> dict[str, str]:
@@ -116,7 +134,7 @@ def create_app(
         except (RequestError, StorageError) as e:
             raise HTTPException(409, str(e)) from e
 
-    @app.delete("/api/sessions/{session_id}", dependencies=protected)
+    @app.delete("/api/sessions/{session_id}", dependencies=only_user)
     async def delete_session(session_id: int, files: bool = False) -> dict[str, bool]:
         """Only for the user: the assistant has no tool that leads here."""
         try:
@@ -132,21 +150,48 @@ def create_app(
     async def facts() -> list[p.FactView]:
         return [_fact_view(fact) for fact in memory.facts()]
 
-    @app.post("/api/memory", dependencies=protected)
+    @app.post("/api/memory", dependencies=only_user)
     async def add_fact(fact: p.FactText) -> p.FactView:
         with _problems():
             return _fact_view(memory.add(fact.text))
 
-    @app.put("/api/memory/{number}", dependencies=protected)
+    @app.put("/api/memory/{number}", dependencies=only_user)
     async def change_fact(number: int, fact: p.FactText) -> p.FactView:
         with _problems():
             return _fact_view(memory.change(number, fact.text))
 
-    @app.delete("/api/memory/{number}", dependencies=protected)
+    @app.delete("/api/memory/{number}", dependencies=only_user)
     async def delete_fact(number: int) -> dict[str, bool]:
         with _problems():
             memory.delete(number)
         return {"deleted": True}
+
+    def plugins_view() -> p.PluginsView:
+        return p.PluginsView(
+            plugins=[p.PluginView.model_validate(asdict(s)) for s in plugins.states()],
+            actions=[p.ActionView.model_validate(a) for a in actions.latest(SHOWN_ACTIONS)],
+        )
+
+    @app.get("/api/plugins", dependencies=protected)
+    async def all_plugins() -> p.PluginsView:
+        return plugins_view()
+
+    @app.put("/api/plugins/{plugin}", dependencies=protected)
+    async def switch_plugin(plugin: str, switch: p.PluginSwitch) -> p.PluginsView:
+        """Only for the user: the assistant has no tool that leads here."""
+        if plugin not in PLUGINS:
+            raise HTTPException(404, "Dieses Plugin gibt es nicht.")
+        if switch.is_on:
+            by_user()  # turning something off always works
+        with _problems():
+            await asyncio.to_thread(plugins.turn, plugin, switch.is_on)
+        return plugins_view()
+
+    @app.get("/api/control", dependencies=protected)
+    async def control_checks() -> list[p.CheckView]:
+        """What the mouse and keyboard control needs, and what is missing."""
+        checks = await asyncio.to_thread(control.checks)
+        return [p.CheckView(name=name, is_met=is_met, hint=hint) for name, is_met, hint in checks]
 
     @app.get("/api/status", dependencies=protected)
     async def status() -> p.Status:
@@ -269,7 +314,7 @@ def create_app(
             await socket.close(1008)
             return
         await socket.accept()
-        await _serve_client(socket, orchestrator)
+        await _serve_client(socket, orchestrator, control)
 
     app.mount("/static", StaticFiles(packages=[("cgd", "web")]))
     return app
@@ -287,7 +332,9 @@ def _fact_view(fact: Fact) -> p.FactView:
     return p.FactView(**asdict(fact))
 
 
-async def _serve_client(socket: WebSocket, orchestrator: Orchestrator) -> None:
+async def _serve_client(
+    socket: WebSocket, orchestrator: Orchestrator, control: ControlTools
+) -> None:
     # A client that reads too slowly is disconnected. It gets a new snapshot when it reconnects.
     waiting: asyncio.Queue[p.ServerEvent | None] = asyncio.Queue(MAX_WAITING_EVENTS)
 
@@ -308,7 +355,7 @@ async def _serve_client(socket: WebSocket, orchestrator: Orchestrator) -> None:
         while True:
             text = await socket.receive_text()
             try:
-                _handle(p.client_event.validate_json(text), orchestrator, send)
+                _handle(p.client_event.validate_json(text), orchestrator, control, send)
             except ValidationError:
                 send(p.ErrorEvent(message="Ungültige oder zu lange Nachricht."))
             except (RequestError, StorageError) as e:
@@ -323,13 +370,19 @@ async def _serve_client(socket: WebSocket, orchestrator: Orchestrator) -> None:
                 raise error
     finally:
         orchestrator.detach(send)
+        control.set_own_focus(send, False)
         for task in tasks:
             task.cancel()
         # Unlike `gather`, `wait` passes on a cancellation from outside unchanged.
         await asyncio.wait(tasks)
 
 
-def _handle(event: p.ClientEvent, orchestrator: Orchestrator, send: Callable[..., None]) -> None:
+def _handle(
+    event: p.ClientEvent,
+    orchestrator: Orchestrator,
+    control: ControlTools,
+    send: Callable[..., None],
+) -> None:
     match event:
         case p.Attach():
             orchestrator.attach(send, event.session_id)
@@ -338,6 +391,11 @@ def _handle(event: p.ClientEvent, orchestrator: Orchestrator, send: Callable[...
         case p.CancelTask():
             orchestrator.cancel(event.task_id)
         case p.DecideApproval():
-            orchestrator.decide(send, event.step_id, event.decision)
+            if event.decision != "deny" and control.could_be_own_click:
+                raise RequestError(OWN_CLICK)
+            secret = event.secret.get_secret_value()
+            orchestrator.decide(send, event.step_id, event.decision, secret)
+        case p.WindowFocus():
+            control.set_own_focus(send, event.has_focus)
         case p.UndoStep():
             orchestrator.undo(send, event.step_id)

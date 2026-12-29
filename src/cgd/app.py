@@ -27,12 +27,16 @@ from cgd.llm.ollama import OllamaModel
 from cgd.orchestrator.service import Orchestrator
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope, display
+from cgd.policy.plugins import Plugins
 from cgd.speech.recognition import SpeechRecognizer
 from cgd.speech.synthesis import SpeechSynthesizer
 from cgd.storage.store import SqliteStore
+from cgd.tools.action_log import ActionLog
 from cgd.tools.attachments import Attachments
+from cgd.tools.control import ControlTools
 from cgd.tools.desktop import DesktopTools
 from cgd.tools.files import FileTools
+from cgd.tools.gnome import Gnome
 from cgd.tools.memory import MemoryTools
 from cgd.tools.registry import ToolRegistry
 from cgd.tools.sandbox import Sandbox
@@ -94,6 +98,11 @@ def serve(
             settings.read_dirs, settings.write_dir, settings.data_dir, settings.write_dirs
         )
         memory = MemoryTools(store)
+        plugins = Plugins(settings.data_dir / "plugins.json")
+        actions = ActionLog(settings.data_dir / "actions.jsonl")
+        control = ControlTools(
+            Gnome(settings.data_dir / "control-token"), plugins, actions, settings.control_pause_s
+        )
         orchestrator = Orchestrator(
             ModelGateway(model, settings),
             store,
@@ -107,9 +116,11 @@ def serve(
                 DesktopTools(scope),
                 memory,
                 SystemTools(scope),
+                control,
             ),
-            AssistantPolicy(scope),
+            AssistantPolicy(scope, plugins),
             store,
+            plugins,
         )
         auth = Auth(load_or_create_token(settings.data_dir / "token"), settings.port)
         app = create_app(
@@ -121,6 +132,9 @@ def serve(
             speech_recognizer(settings),
             speech_synthesizer(settings),
             memory,
+            plugins,
+            control,
+            actions,
         )
         server = uvicorn.Server(
             uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=3)
