@@ -897,6 +897,9 @@ async function refreshStatus() {
   $("s-model").textContent = status.model +
     (share === null ? " (nicht geladen)" : onGpu ? "" : ` (nur ${number(share * 100)} % auf der GPU)`);
   $("s-model").classList.toggle("bad", !onGpu);
+  $("s-model").title = onGpu ? "" : "Das Modell läuft ganz oder teilweise auf dem Prozessor und ist deshalb langsam. "
+    + "Schließe andere Programme, die viel Grafikspeicher belegen, oder starte Ollama im Terminal neu: "
+    + "sudo systemctl restart ollama. Starte danach CGD neu.";
   const gpu = status.gpu;
   $("s-memory").textContent = gpu
     ? `${number(gpu.used_mib / 1024, 1)} von ${number(gpu.total_mib / 1024, 1)} GiB` : "nicht lesbar";

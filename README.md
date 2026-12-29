@@ -6,7 +6,7 @@ CGD is a personal AI assistant designed to go beyond traditional chatbot capabil
 
 The long-term vision is to develop an AI system that acts as an intelligent interface between the user and their digital environment.
 
-**Status:** Phases 1 to 3 are almost complete, Phase 4 has begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. It carries out everyday requests by itself and asks before it replaces or deletes anything. If you turn it on, it also operates other programs with mouse and keyboard, and lets go as soon as you touch them yourself. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
+**Status:** Phases 2 and 3 are complete, Phase 1 almost, and Phases 4 and 7 have begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. It carries out everyday requests by itself and asks before it replaces or deletes anything. If you turn it on, it also operates other programs with mouse and keyboard, and lets go as soon as you touch them yourself. Passwords and other sensitive data stay closed unless you open them for one conversation. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
 
 ---
 
@@ -198,9 +198,10 @@ In use today:
 | Document reading | pypdfium2, openpyxl, Pillow, LibreOffice for older formats | Text and page images from PDF, Office files and photos |
 | Interface | HTML, CSS and JavaScript without a build step | Chat in the app and in the browser |
 | Speech recognition | faster-whisper with Whisper large-v3-turbo | Turns speech into text on the GPU |
-| Calling by name | Silero VAD and Whisper | Notices "Hey CGD" without a separate model |
+| Calling by name, pauses in speech | Silero VAD and Whisper | Notices "Hey CGD" and the end of a question without a separate model |
 | Speech synthesis | Piper with the German voice Thorsten and the English voice John | Reads answers aloud on the processor |
 | Language detection | wordfreq | Finds the English words in a German text for the right voice |
+| Mouse, keyboard and screen | GNOME RemoteDesktop portal, PipeWire, Tesseract | Operates programs and reads the text on the screen |
 | App window | PySide6 with Qt WebEngine | Shows the interface in its own window |
 | Sandbox | bubblewrap, systemd | Runs programs without internet or access to personal files |
 
@@ -208,7 +209,6 @@ Planned:
 
 | Component | Technology | Phase |
 |---|---|---|
-| Voice activity detection | Silero VAD | 3 |
 | Semantic search | sqlite-vec, Qwen3-Embedding | 4 |
 | Document processing | Docling | 4 |
 | External tools | MCP, Playwright | 5 |
@@ -228,9 +228,9 @@ The development environment:
 | Programming Language | Python |
 | Primary Development Environment | Linux |
 
-The GPU will primarily be used for local LLM inference, speech processing, embeddings, and multimodal AI workloads.
+The GPU runs the language model, which also looks at images, and the speech recognition. Reading aloud runs on the processor.
 
-The language model occupies about 19 GB of the 24 GB with a context of 32,768 tokens and generates about 50 tokens per second.
+The language model occupies about 19 GB of the 24 GB with a context of 32,768 tokens and generates about 50 tokens per second. How CGD makes sure that the GPU is used is described in [Using the GPU](#using-the-gpu).
 
 ---
 
@@ -260,7 +260,7 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 </details>
 
 <details>
-<summary><strong>Phase 2 – Tools and Permissions</strong> (in progress)</summary>
+<summary><strong>Phase 2 – Tools and Permissions</strong> (complete)</summary>
 
 **Objective:** Allow CGD to interact with external systems.
 
@@ -273,6 +273,9 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 - [x] Introduce permission management.
 - [x] Undo changes to files.
 - [x] Run programs in a sandbox.
+- [x] Switch areas of the computer on and off as plugins.
+- [x] Operate programs with mouse and keyboard.
+- [x] Open sensitive data for one session only.
 
 **Expected result:** CGD can execute practical tasks instead of only generating responses.
 
@@ -345,16 +348,16 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 </details>
 
 <details>
-<summary><strong>Phase 7 – Multimodal Intelligence</strong></summary>
+<summary><strong>Phase 7 – Multimodal Intelligence</strong> (begun)</summary>
 
 **Objective:** Enable CGD to understand visual information.
 
-- Image understanding.
-- OCR.
-- Screen capture and analysis.
-- Camera integration.
-- Document understanding.
-- Video analysis.
+- [x] Image understanding.
+- [x] OCR.
+- [x] Screen capture and analysis, as part of operating programs.
+- [ ] Camera integration.
+- [x] Document understanding.
+- [ ] Video analysis.
 
 **Expected result:** CGD can process information beyond text and audio.
 
@@ -388,10 +391,10 @@ AI_Assistant/
 │   ├── config.py         # settings
 │   ├── protocol.py       # messages between service and clients
 │   ├── domain/           # data models and interfaces
-│   ├── orchestrator/     # conversation flow, tool calls, approvals
+│   ├── orchestrator/     # conversation flow, tool calls, approvals, session grants
 │   ├── llm/              # Ollama, GPU access
-│   ├── policy/           # what is allowed, for files and the web
-│   ├── tools/            # files, web, sandbox, applications, memory
+│   ├── policy/           # what is allowed: files, web, plugins, sensitive data
+│   ├── tools/            # files, web, sandbox, applications, mouse and keyboard, memory
 │   ├── speech/           # speech recognition, reading aloud, calling by name
 │   ├── storage/          # SQLite and migrations
 │   ├── api/              # HTTP and WebSocket server, sign-in
@@ -406,7 +409,7 @@ AI_Assistant/
 └── uv.lock
 ```
 
-Import rules between these packages are checked with `cd src && uv run lint-imports ../pyproject.toml`. A directory for perception is added in its phase.
+Import rules between these packages are checked with `cd src && uv run lint-imports ../pyproject.toml`. A directory for perception is added when the camera or video need one.
 
 ---
 
@@ -414,7 +417,7 @@ Import rules between these packages are checked with `cd src && uv run lint-impo
 
 Security is a fundamental requirement.
 
-CGD follows a permission-based execution model. What applies today is listed under [Getting Started](#what-the-assistant-may-do-with-files).
+CGD follows a permission-based execution model. What applies today is described for [files](#what-the-assistant-may-do-with-files), [programs and commands](#running-programs-and-starting-applications), [plugins](#plugins-what-the-assistant-may-use) and [sensitive data](#opening-sensitive-data-for-one-session).
 
 Important principles:
 
@@ -459,7 +462,7 @@ uv sync                    # once, and after updates
 python cgd.py              # start the app
 ```
 
-`cgd.py` finds the libraries installed by `uv sync` by itself, so no environment has to be activated. Closing the window ends CGD. Links open in the normal browser.
+`cgd.py` finds the libraries installed by `uv sync` by itself, so no environment has to be activated. On start, it loads the model [onto the GPU](#using-the-gpu). Closing the window ends CGD. Links open in the normal browser.
 
 Other commands:
 
@@ -482,6 +485,25 @@ python -m pip install --group dev        # only for tests and checks
 ```
 
 App, browser and terminal can be used at the same time and share their conversations. The app and the browser start with a new chat; earlier conversations are in the sidebar. If a service is already running, the app connects to it, so after an update an old one has to be stopped first. The service only accepts connections from this computer, and a browser has to be signed in once through `uv run cgd web`.
+
+### Using the GPU
+
+CGD loads the model onto the GPU in the background as soon as it starts, so the first question does not have to wait for it. Until then, the sidebar shows *(nicht geladen)*. If the model is not completely on the GPU, CGD loads it once more. If that does not help, the sidebar shows in red how much of it is there, for example *(nur 0 % auf der GPU)*, and answers are slow. There are two usual reasons:
+
+- **Other programs occupy the GPU memory.** The model needs about 19 GB. Close them and start CGD again.
+- **Ollama started before the graphics driver was ready**, for example after an update of the kernel. Ollama looks for the GPU only when it starts, so run `sudo systemctl restart ollama` and start CGD again.
+
+On Fedora with the NVIDIA driver from RPM Fusion, which is built by `akmods`, the second reason can be avoided for good. Run `sudo systemctl edit ollama`, enter the following lines, and restart Ollama:
+
+```ini
+[Unit]
+After=akmods.service
+
+[Service]
+ExecStartPre=-/usr/bin/nvidia-modprobe -c 0 -u
+```
+
+The model stays on the GPU after CGD is closed, so that the next start is fast. `ollama stop qwen3.5:27b` frees the memory.
 
 ### What the assistant may do with files
 
@@ -734,8 +756,10 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Remembering and forgetting on request | Works |
 | Searching past conversations and documents | Open, Phase 4 |
 | Plugins with switches and rights | Works |
-| Operating programs with mouse and keyboard, closing them | New, tested with a stand-in for GNOME |
-| Automation, perception | Planned, Phases 5 to 8 |
+| Operating programs with mouse and keyboard, closing them | New, automated tests use a stand-in for GNOME |
+| Opening sensitive data for one session | New |
+| Loading the model onto the GPU on start | New |
+| Planned workflows, proactive assistance, camera, video, smart home | Planned, Phases 5 to 8 |
 
 Known limits: PDF files on the internet cannot be read yet, only downloaded ones.
 

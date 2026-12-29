@@ -139,6 +139,7 @@ def serve(
             plugins,
             control,
             actions,
+            model.prepare,
         )
         server = uvicorn.Server(
             uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=3)

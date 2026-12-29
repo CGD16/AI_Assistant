@@ -1,9 +1,12 @@
+import asyncio
 import stat
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import cast
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from starlette.websockets import WebSocketDisconnect
@@ -91,6 +94,12 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         plugins,
         actions,
     )
+    prepared: list[bool] = []
+
+    async def prepare() -> None:
+        prepared.append(True)
+        await asyncio.sleep(60)  # must delay neither the start nor the end
+
     app = create_app(
         settings,
         orchestrator,
@@ -103,11 +112,18 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         plugins,
         control,
         actions,
+        prepare,
     )
+    app.state.prepared = prepared
     app.state.control = control
     with TestClient(app, base_url=ORIGIN) as client:
         yield client
     store.close()
+
+
+def test_loads_the_model_on_start_without_waiting_for_it(client: TestClient):
+    assert client.get("/api/sessions", headers=BEARER).status_code == 200
+    assert cast(FastAPI, client.app).state.prepared == [True]
 
 
 def test_browser_signs_in_once_with_a_single_use_code(client: TestClient):

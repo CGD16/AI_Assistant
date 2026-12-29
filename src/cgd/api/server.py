@@ -1,9 +1,10 @@
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Generator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict
 from importlib.resources import files
+from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -58,12 +59,16 @@ def create_app(
     plugins: Plugins,
     control: ControlTools,
     actions: ActionLog,
+    prepare_model: Callable[[], Coroutine[Any, Any, None]] | None = None,
 ) -> FastAPI:
     preferences_file = settings.data_dir / "preferences.json"
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
+        loading = asyncio.create_task(prepare_model()) if prepare_model else None
         yield
+        if loading:
+            loading.cancel()
         await orchestrator.aclose()
         await asyncio.to_thread(control.close)
 

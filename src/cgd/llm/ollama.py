@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+import logging
 from collections.abc import AsyncGenerator
 from typing import Any
 
@@ -18,6 +19,10 @@ from cgd.domain.models import (
     ToolCall,
     ToolCallRequested,
 )
+
+log = logging.getLogger(__name__)
+
+WHOLE = 0.999  # share of the model on the GPU, apart from rounding
 
 
 class OllamaModel:
@@ -76,6 +81,29 @@ class OllamaModel:
             # Closing the connection is what makes Ollama stop generating.
             if response is not None:
                 await response.aclose()
+
+    async def prepare(self) -> None:
+        """Load the model onto the GPU before the first question. Never raises.
+
+        If it ended up on the processor, it is loaded once more: by now, the memory may be free.
+        """
+        try:
+            await self._load(keep_alive=-1)
+            share = await self.gpu_share()
+            if share is not None and share < WHOLE:
+                await self._load(keep_alive=0)  # unloads it
+                await self._load(keep_alive=-1)
+                share = await self.gpu_share()
+            if share is not None and share < WHOLE:
+                log.warning("Only %.0f %% of the model is on the GPU.", share * 100)
+        except (httpx.HTTPError, ModelError) as e:
+            log.warning("The model was not loaded in advance: %s", e)
+
+    async def _load(self, keep_alive: int) -> None:
+        # With another context size, Ollama would load it again for the first question.
+        options = {"num_ctx": self._settings.context_tokens}
+        body = {"model": self._settings.model, "keep_alive": keep_alive, "options": options}
+        self._raise_for_status(await self._http.post("/api/generate", json=body))
 
     async def gpu_share(self) -> float | None:
         """Share of the loaded model that is on the GPU, or None if it is not loaded."""
