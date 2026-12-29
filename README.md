@@ -6,7 +6,7 @@ CGD is a personal AI assistant designed to go beyond traditional chatbot capabil
 
 The long-term vision is to develop an AI system that acts as an intelligent interface between the user and their digital environment.
 
-**Status:** Phases 2 and 3 are complete, Phase 1 almost, and Phases 4 and 7 have begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. It carries out everyday requests by itself and asks only before something that cannot be taken back, such as deleting or sending. If you turn it on, it also operates any other program with mouse and keyboard, across several windows, uses what is already open instead of opening it twice, checks whether each click had an effect, and lets go as soon as you touch them yourself. Passwords and other sensitive data stay closed unless you open them for one conversation. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
+**Status:** Phases 2 and 3 are complete, Phase 1 almost, and Phases 4 and 7 have begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. It carries out everyday requests by itself and asks only before something that cannot be taken back, such as deleting or sending. If you turn it on, it also operates any other program with mouse and keyboard, across several windows, uses what is already open instead of opening it twice, reads on by itself when something does not fit on the screen, checks whether each click had an effect, and lets go as soon as you touch them yourself. Passwords and other sensitive data stay closed unless you open them for one conversation. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
 
 ---
 
@@ -555,6 +555,7 @@ Say what you want in everyday language. CGD chooses the tools, a file name, a fi
 | "Räum meine Downloads auf" | looks at the folder, creates subfolders and moves the files |
 | "Recherchiere … und speichere mir eine Notiz" | searches, reads pages, saves a note with sources |
 | "Wie viel Speicherplatz habe ich noch?" | checks the state of the computer |
+| "Welche Termine habe ich morgen im Kalender?" | opens the calendar, scrolls through the whole day by itself and then answers; needs the calendar plugin and [mouse and keyboard control](#operating-programs-with-mouse-and-keyboard) |
 | "Öffne Gmail und fass mir die erste Nachricht zusammen" | opens the page, clicks on the mail, and reads it once it is really open; needs [mouse and keyboard control](#operating-programs-with-mouse-and-keyboard) |
 | "Öffne Firefox" | brings the window to the front if Firefox is already open, otherwise starts it; the first needs mouse and keyboard control as well |
 | "Lösch alle Rechnungen in meinen Downloads" | shows the list and waits for your approval |
@@ -700,8 +701,27 @@ Mouse and keyboard work in every application, not only in browsers: mail program
 - **A click counts only if something has happened.** The assistant first moves the pointer, then compares the screen before and after the click, so that a line that only lights up under the pointer is no success. If a mail did not open, the step fails with `NO_STATE_CHANGE`.
 - **No endless repeating.** After a failed click, one other way is tried. Then this target is blocked as long as the screen looks the same, also if you say "weiter"; a new request lifts this. After six failed steps, the answer ends and names what did not work.
 - **After an interruption**, "weiter" makes it look at the screen first and continue with the next open step.
+- **What is not in the list** is searched for once more, also in small print. If it is still missing, the model is told to scroll to it or to click by position, and not to click something similar. The same search on the same screen is blocked the second time.
 - **Summaries need the opened text.** If the last step failed, the answer carries a notice that it may only be based on the overview. Texts that were hard to recognise are marked for the model, so that it can say that it is not sure.
 - **Gaps:** a video or an animation can look like an effect, so repeating ends later there. Entries of a list are recognised by the date or time in their row.
+
+#### Reading what does not fit on the screen
+
+If a question is about appointments, mails, documents or logs, the assistant does not ask whether it may scroll. In one go, it scrolls up and down through the window, opens "Mehr anzeigen" and the like, and collects the text before it answers. If the model asks anyway, CGD tells it once to read on. Questions remain for what is listed under [When CGD asks](#when-cgd-asks).
+
+| Limit | |
+|---|---|
+| Scrolling | at most ten steps to read or find one thing in one answer |
+| Folded parts | at most five, and only with a label that says nothing else, such as "Mehr anzeigen". "Weiterlesen" often leads to another page, so the model decides about it. |
+| Text | about 14,000 characters |
+| Place | the middle of the window, not a sidebar that scrolls on its own |
+
+- If it could not read everything, the model gets the reason and is told to name it in the answer.
+- **In the week view of a calendar**, the entries are sorted by day before the model sees them. The time is that of the hour line above an entry, so "06:15" can become "06:00".
+- **Pages that turn instead of scrolling**, such as the month view of a calendar, are recognised. The assistant turns back and reads only what was visible, or tries another view.
+- What was read is used for the current answer and not saved, except for what the answer itself says.
+
+#### Text, permissions and other windows
 
 Text longer than 80 characters, with line breaks or with special characters is pasted. This replaces what you have copied before. The assistant never reads the clipboard.
 
@@ -847,6 +867,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Searching past conversations and documents | Open, Phase 4 |
 | Plugins with switches and rights | Works |
 | Operating programs with mouse and keyboard, closing them | Works; clicks confirmed on a real 4K screen at 133 %, automated tests use a stand-in for GNOME |
+| Reading whole windows by scrolling and unfolding | New, tested with a stand-in for GNOME, and with the real model on a simulated calendar |
 | Using open windows again, starting programs through the search of GNOME | New, tested with a stand-in for GNOME |
 | Knowing and operating several windows | New, not yet tested in a real GNOME session |
 | Opening sensitive data for one session | New |

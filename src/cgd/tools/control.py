@@ -8,7 +8,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Generator, Hashable, Mapping, Sequence
 from contextlib import contextmanager, suppress
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from itertools import count
 from pathlib import Path
@@ -38,6 +38,7 @@ from cgd.tools.desktop import (
 )
 from cgd.tools.effects import Attempts, Fingerprint, fingerprint, has_reacted
 from cgd.tools.gnome import Steering
+from cgd.tools.reading import Collection, is_expander, moved, says
 from cgd.tools.screen import Item, View, decode, differs, has_changed, letters, read
 from cgd.tools.windows import Inventory, Layout, Window, arranged, inventory
 
@@ -50,6 +51,13 @@ CLOSE_SECONDS = 5
 OWN = "CGD"
 START_SECONDS = 8  # until the window of a program that was started is active
 SWITCH_SECONDS = 2.5
+SCROLLS = 10  # at most, to read or find one thing within one answer
+LOADING_SECONDS = 1.0  # before the end of a page is taken for its end
+SCROLLS_UP = 5  # of these
+NOTCHES = 4  # of the mouse wheel, before it is known how far they lead
+MOST_NOTCHES = 15
+PAGE = 0.5  # of the height of the picture, so that views overlap
+EXPANSIONS = 5  # parts that are opened while reading
 SEARCHES = 2  # without success, for the same program within one answer
 SEARCH_SECONDS = 0.8  # before looking a second time for a slow result
 # In the overview, as parts of the height: the search field ends above, and programs are the first
@@ -179,6 +187,24 @@ APP = Field(
 )
 
 
+class ReadAll(InWindow):
+    """Read everything in a window at once, also what is above, below or folded in.
+
+    Scrolls by itself, opens "Mehr anzeigen" and the like, and returns all texts together. Use it
+    without asking whenever a question is about contents that may not fit on the screen, such as
+    appointments, mails, documents, lists or logs, or when something cannot be found in the view.
+    """
+
+    app: Annotated[str, APP] = ""
+    until: Annotated[
+        str,
+        Field(max_length=100, description="Stop as soon as this text is visible, to click on it"),
+    ] = ""
+    from_here: Annotated[
+        bool, Field(description="Only downwards, for example in a chat or a feed without end")
+    ] = False
+
+
 class PressKeys(InWindow):
     """Press a key or a shortcut in an application, such as "ctrl+t", "ctrl+s", "tab", "escape".
 
@@ -234,6 +260,7 @@ Steps = (
     LookAtScreen
     | Click
     | Scroll
+    | ReadAll
     | PressKeys
     | TypeText
     | EnterPassword
@@ -245,8 +272,8 @@ Steps = (
     | OpenApp
 )
 STEPS = (
-    LookAtScreen, Click, Scroll, PressKeys, TypeText, EnterPassword, SwitchToApp, CloseApp,
-    ListWindows, FocusWindow, ArrangeWindows,
+    LookAtScreen, Click, Scroll, ReadAll, PressKeys, TypeText, EnterPassword, SwitchToApp,
+    CloseApp,    ListWindows, FocusWindow, ArrangeWindows,
 )  # fmt: skip
 
 
@@ -279,6 +306,8 @@ class Check(NamedTuple):
     fix: Literal["", "windows", "extension"] = ""  # what a click of the user turns on
 
 
+READING_STILL = 8  # pixels, below which a view has not moved
+SAME_AREA = 200  # pixels
 POINTING = 2  # events at the beginning of a click that only move the pointer
 # If these change nothing, they did not arrive. Of others, such as Ctrl+C, nothing can be seen.
 MOVING_KEYS = frozenset(
@@ -295,6 +324,53 @@ CHANGED = "Das Fenster hat gewechselt. Eingegeben wurde nichts. Sieh erst neu hi
 ELSEWHERE = (
     "Es liegt auf einem Bildschirm, den CGD nicht sieht. arrange_windows holt es auf den geteilten."
 )
+
+
+@dataclass
+class _Reading:
+    """How far reading a whole window has come."""
+
+    view: View
+    rows: Collection
+    until: str
+    limit: int
+    notches: int = field(default_factory=lambda: NOTCHES)
+    speed: float = 0  # pixels for each notch
+    scrolls: int = 0
+    expanded: int = 0
+    is_at_end: bool = False
+    has_top: bool = False
+    is_sensitive: bool = False
+    stopped: str = ""
+    tried: set[tuple[str, int]] = field(default_factory=set[tuple[str, int]])
+
+    def show(self, view: View) -> None:
+        self.is_sensitive |= self.view.is_sensitive
+        self.view = view
+
+    def stop(self, reason: str) -> None:
+        self.stopped = reason
+
+    @property
+    def is_found(self) -> bool:
+        return bool(self.until) and any(says(i.text, self.until) for i in self.view.items)
+
+    @property
+    def is_over(self) -> bool:
+        return self.is_at_end or self.is_found or bool(self.stopped)
+
+    @property
+    def is_complete(self) -> bool:
+        return self.is_at_end and not self.stopped
+
+    @property
+    def reason(self) -> str:
+        if self.stopped:
+            return self.stopped
+        if self.rows.is_empty:
+            return "Es ist kein Text zu erkennen."
+        begin = "vom Anfang" if self.has_top else "ab der ersten gelesenen Stelle"
+        return f"Gelesen {begin} bis zum Ende. Gescrollt wurde die Mitte des Fensters."
 
 
 class ControlTools:
@@ -314,6 +390,9 @@ class ControlTools:
         self._futile = 0  # inputs in a row without any visible effect
         self._print: Fingerprint | None = None  # of the screen as it was seen last
         self._attempts = Attempts()
+        self._scrolls = Counter[Hashable]()  # for each thing that was read in this turn
+        self._thorough: View | None = None  # the newest view, read once more with small texts
+        self._missing = set[str]()  # not found on it
         self._searches = Counter[str]()  # without success, for each program in this turn
         self._interrupted_turn: int | None = None
         self._must_look = False  # before going on with what was interrupted
@@ -427,7 +506,7 @@ class ControlTools:
     def _prepare_step(
         self,
         call: ToolCall,
-        arguments: LookAtScreen | Click | Scroll | PressKeys | TypeText | EnterPassword,
+        arguments: LookAtScreen | Click | Scroll | ReadAll | PressKeys | TypeText | EnterPassword,
     ) -> Action:
         kind, title, text, detail = self._describe(arguments)
         is_entry = False
@@ -490,6 +569,9 @@ class ControlTools:
             case Scroll():
                 way = {"down": "unten", "up": "oben"}[arguments.direction]
                 return "scroll", f"Nach {way} scrollen", "", ""
+            case ReadAll():
+                goal = without_secrets(arguments.until)
+                return "scroll", f"Suchen: „{goal}“" if goal else "Alles lesen", "", ""
             case PressKeys():
                 keys = canonical(arguments.keys)
                 times = f" ({arguments.times}-mal)" if arguments.times > 1 else ""
@@ -710,6 +792,8 @@ class ControlTools:
             x, y = arguments.x * (width - 1) // 1000, arguments.y * (height - 1) // 1000
             item = view.item_at(x, y)
             if not (item or target):
+                item = self._read_again(view).item_at(x, y)
+            if not (item or target):
                 message = "Gib mit target an, was sich an dieser Stelle befindet."
                 raise ToolError(message, "INVALID_ARGUMENTS")
         else:
@@ -727,19 +811,40 @@ class ControlTools:
 
     def _found(self, view: View, target: str) -> Item:
         found = view.find(target)
+        if not found and letters(target) not in self._missing:
+            found = self._read_again(view).find(target)
         if len(found) == 1:
             return found[0]
         if found:
             raise ToolError(
                 f"Nicht geklickt: „{target}“ gibt es mehrmals. Nimm number: "
-                f"{_numbered(view, found)}",
+                f"{_numbered(self._view or view, found)}",
                 "TARGET_AMBIGUOUS",
             )
+        if letters(target) in self._missing:
+            raise ToolError(
+                f"Nicht geklickt: „{target}“ wurde auf genau diesem Bildschirm schon vergeblich "
+                "gesucht. Rufe jetzt read_all mit until auf, oder nimm x und y mit target.",
+                "REPEAT_BLOCKED",
+            )
+        self._missing.add(letters(target))
         raise ToolError(
-            f"Nicht geklickt: „{target}“ steht nicht in der neuesten Liste. Nimm number, oder für "
-            "Symbole ohne Text x und y, oder scrolle, bis es zu sehen ist.",
+            f"Nicht geklickt: „{target}“ steht nicht in der neuesten Liste. Klicke nicht "
+            "stattdessen auf etwas anderes. Siehst du es auf dem Bild, nimm x und y mit target als "
+            "Beschreibung. Sonst rufe read_all mit until auf: Das scrollt, bis es zu sehen ist.",
             "TARGET_NOT_FOUND",
         )
+
+    def _read_again(self, view: View) -> View:
+        """Small texts, such as the days of a calendar, are easily missed on a large screen.
+
+        What is found is added at the end of the view, so that the numbers stay valid.
+        """
+        if self._thorough is None:
+            more = read(view.image, self._grant, thorough=True).items
+            new = [i for i in more if not any(_overlap(i, old) for old in view.items)]
+            self._view = self._thorough = replace(view, items=(*view.items, *new))
+        return self._thorough
 
     # Carrying out
 
@@ -750,6 +855,7 @@ class ControlTools:
         if action.turn_id != self._current_turn:
             self._futile = 0
             self._searches.clear()
+            self._scrolls.clear()
             self._must_look = action.resumes
             if not action.resumes:  # otherwise, what had no effect before has none now either
                 self._attempts.clear()
@@ -897,6 +1003,10 @@ class ControlTools:
                 )
             case _:
                 pass
+        if isinstance(arguments, ReadAll):
+            with _step("Prüfen, was gelesen wird"):
+                self._check_place(action, wanted, arguments, app, is_named=is_named)
+            return self._read_all(action, wanted, arguments)
         if self._must_look:
             return self._not_done(
                 "Vor der Unterbrechung war es anders. Prüfe, was schon erledigt ist, und mach dann "
@@ -958,6 +1068,186 @@ class ControlTools:
         code = "NO_STATE_CHANGE" if is_futile else ""
         text = f"{action.title}: {effect}{output.text}"
         return replace(output, text=text, code=code, is_failed=is_failed)
+
+    # Reading what does not fit on the screen
+
+    def _read_all(self, action: Action, wanted: Control, arguments: ReadAll) -> ToolOutput:
+        """Scroll and read in one go, until the end or what is looked for is reached."""
+        front = self._focus()
+        key = front.app, front.window_id or hash(front.title), letters(arguments.until)
+        left = SCROLLS - self._scrolls[key]
+        if left <= 0:
+            raise ToolError(
+                f"Hier wurde in dieser Antwort schon {SCROLLS}-mal gescrollt. Antworte mit dem, "
+                "was gelesen ist, und sag, dass es noch weitergeht.",
+                "SCROLL_LIMIT",
+            )
+        first = self._capture(front)
+        if isinstance(first, str):
+            return ToolOutput(f"{action.title}: nicht gelesen.\n{first}", Origin.SCREEN)
+        run = _Reading(first, Collection(first.size[0]), arguments.until, left)
+        run.rows.add(first.items, 0)
+        try:
+            self._expand(run, front)
+            if not (arguments.from_here or run.is_found):
+                self._read_upwards(run, front)
+            while not run.is_over:
+                self._read_on(run, front, 1)
+        finally:
+            self._scrolls[key] += run.scrolls
+        self._must_look = False
+        if run.is_found:
+            text = f"{action.title}: „{arguments.until}“ ist jetzt zu sehen."
+        elif arguments.until:
+            text = f"{action.title}: „{arguments.until}“ wurde nicht gefunden. {run.reason}"
+        else:
+            text = f"{action.title}: {run.reason}"
+        text += f" ({run.scrolls}-mal gescrollt, {run.expanded}-mal aufgeklappt)"
+        code = "" if run.is_found or run.is_complete else "INCOMPLETE"
+        body = (
+            f"Zu sehen ist jetzt, mit Nummer und Position:\n{run.view.describe()}"
+            if run.is_found
+            else run.rows.text
+        )
+        is_sensitive = run.view.is_sensitive or run.is_sensitive
+        is_sensitive |= refusal(Control("look", front.app, front.title)) is not None
+        is_sensitive |= self._opened_by_grant(self._seen)
+        return ToolOutput(
+            f"{text}\n{body}", Origin.SCREEN, images=(run.view.jpeg(),), code=code,
+            is_sensitive=is_sensitive,
+        )  # fmt: skip
+
+    def _read_upwards(self, run: "_Reading", front: Front) -> None:
+        """What is above comes first. Then back to where it began, without reading again."""
+        begin, notches = run.view, 0
+        for _ in range(SCROLLS_UP):
+            notches += self._read_on(run, front, -1)
+            if run.is_over:
+                break
+        is_at_top, run.is_at_end = run.is_at_end, False
+        run.has_top = is_at_top
+        if run.is_over or not notches:
+            return
+        self._wheel(front, notches)
+        after = self._capture(front)
+        if isinstance(after, str):
+            run.stop(after)
+            return
+        run.rows.go_back_to(begin.items)
+        run.show(after)
+        run.rows.add(after.items, moved(begin.items, after.items) or 0)
+
+    def _read_on(self, run: "_Reading", front: Front, way: Literal[1, -1]) -> int:
+        """One step up or down. Returns by how many notches it has really moved."""
+        if run.rows.is_full:
+            run.stop("Nicht vollständig: Es ist zu viel Text. Darunter geht es weiter.")
+            return 0
+        notches = run.notches
+        while True:
+            if run.scrolls >= run.limit:
+                run.stop(f"Nicht vollständig: Nach {run.scrolls} Schritten ging es noch weiter.")
+                return 0
+            before = run.view
+            self._wheel(front, way * notches)
+            run.scrolls += 1
+            after = self._capture(front)
+            if isinstance(after, str):
+                run.stop(after)
+                return 0
+            distance = moved(before.items, after.items)
+            if distance is not None:
+                break
+            # Nothing of the view before is left: too far, or another page instead of the next part.
+            self._wheel(front, -way * notches)
+            if notches == 1:
+                run.stop(
+                    "Nicht vollständig: Scrollen blättert hier zu etwas anderem um. Gelesen ist, "
+                    "was vorher zu sehen war. Wechsle die Ansicht mit Tasten oder einem Klick."
+                )
+                self._capture(front)  # so that later clicks refer to what is there again
+                return 0
+            run.notches = notches = 1
+        if way > 0 and abs(distance) <= READING_STILL:  # more may still be loading
+            _sleep(LOADING_SECONDS, self._stops)
+            later = self._capture(front)
+            if not isinstance(later, str) and moved(before.items, later.items) == distance:
+                after = later
+        new = run.rows.add(after.items, distance, above=way < 0)
+        run.show(after)
+        if not (new or abs(distance) > READING_STILL):
+            run.is_at_end = True
+            return 0
+        if abs(distance) > READING_STILL:
+            # Close to the end, a step is shorter and says nothing about the speed.
+            run.speed = max(run.speed, abs(distance) / notches)
+            run.notches = max(1, min(MOST_NOTCHES, int(PAGE * after.size[1] / run.speed)))
+        if not run.is_found:
+            self._expand(run, front, above=way < 0)
+        return notches
+
+    def _expand(self, run: "_Reading", front: Front, *, above: bool = False) -> None:
+        """Open what is folded in, where a label says nothing else than that."""
+        for item in run.view.items:
+            if run.expanded >= EXPANSIONS or run.is_over:
+                return
+            name = letters(item.text), item.left // SAME_AREA
+            if not is_expander(item.text) or item.is_unsure or name in run.tried:
+                continue
+            run.tried.add(name)
+            x, y = item.centre
+            width, height = run.view.size
+            hit = self._hit(self._seen, x, y)
+            if front.window_id and (hit is None or hit.id != front.window_id):
+                continue
+            button = [["button", LEFT, 1], ["wait", 40], ["button", LEFT, 0]]
+            self._play([["move", x / width, y / height], ["wait", 80], *button])
+            _sleep(SETTLE_SECONDS, self._stops)
+            before, title = run.view, self._focus().title
+            after = self._capture(front)
+            if isinstance(after, str):
+                return run.stop(after)
+            distance = moved(before.items, after.items)
+            if distance is None or not _same_title(title, front.title):
+                run.show(after)
+                return run.stop(
+                    f"Nicht vollständig: „{item.text}“ hat etwas anderes geöffnet. Sieh neu hin."
+                )
+            run.expanded += 1
+            run.rows.add(after.items, distance, above=above)
+            run.show(after)
+            return self._expand(run, front, above=above)  # the places have changed
+
+    def _wheel(self, front: Front, notches: int) -> None:
+        window = self._inventory().get(front.window_id)
+        centre = self._inventory().centre(window) if window else (0.5, 0.5)
+        if centre is None:
+            raise ToolError(ELSEWHERE)
+        step = 1 if notches > 0 else -1
+        self._play([["move", *centre], *([["scroll", VERTICAL, step]] * abs(notches))])
+        _sleep(SETTLE_SECONDS, self._stops)
+
+    def _capture(self, front: Front) -> View | str:
+        """The next view of the same window, or why there is none."""
+        if self._stops():
+            raise ToolError("Abgebrochen.")
+        app, title, plugin, *_ = now = self._focus()
+        if (app, now.window_id) != (front.app, front.window_id):
+            return "Nicht vollständig: Inzwischen ist ein anderes Fenster im Vordergrund."
+        if reason := self._hidden(app, title, plugin):
+            return reason
+        image, found = self._picture()
+        view = read(image, self._grant)
+        if self._focus()[:2] != (app, title):
+            return "Nicht vollständig: Das Fenster hat beim Lesen gewechselt."
+        self._remember(view, found, title, image)
+        return view
+
+    def _remember(self, view: View, found: Inventory, title: str, image: Image.Image) -> None:
+        """What later clicks refer to."""
+        self._view, self._seen = view, found
+        self._print = fingerprint(title, view.items, image)
+        self._thorough = None
+        self._missing.clear()
 
     def _looks_like(self, before: Fingerprint) -> bool:
         return self._print is not None and self._print.is_like(before)
@@ -1482,8 +1772,7 @@ class ControlTools:
         view = read(image, self._grant)
         if self._focus()[:2] != (app, window):
             return ToolOutput(f"{done}\nDas Fenster wechselt gerade. Sieh neu hin.", Origin.SCREEN)
-        self._view, self._seen = view, found
-        self._print = fingerprint(window, view.items, image)
+        self._remember(view, found, window, image)
         self._must_look = False
         front = f"{app}, Fenster{_quoted(window)[2:]}" if app else "nicht erkennbar"
         front += f", Arbeitsfläche {workspace}" if workspace else ""
@@ -1631,6 +1920,11 @@ def _fits(label: str, target: str) -> bool:
     a, b = letters(label), letters(target)
     words = {letters(word) for word in target.split()}
     return a in b or b in a or any(len(word) > 3 and word in a for word in words)
+
+
+def _overlap(a: Item, b: Item) -> bool:
+    x, y = a.centre
+    return b.left <= x <= b.right and b.top <= y <= b.bottom and letters(a.text) in letters(b.text)
 
 
 def _numbered(view: View, items: Sequence[Item]) -> str:

@@ -85,6 +85,10 @@ class View:
         known = [(i, letters(i.text)) for i in self.items]
         if exact := [i for i, found in known if found == wanted]:
             return exact
+        # "31" stands for "DO 31", but not for "2031".
+        words = [i for i in self.items if wanted in map(letters, i.text.split())]
+        if len(wanted) == 2 and words:
+            return words
         if len(wanted) > 2 and (longer := [i for i, found in known if wanted in found]):
             return longer
         # "E-Mail von Anna: Einladung" stands for the text "Einladung".
@@ -129,12 +133,13 @@ class View:
         return data.getvalue()
 
 
-def read(picture: Image.Image, grant: Grant | None = None) -> View:
+def read(picture: Image.Image, grant: Grant | None = None, *, thorough: bool = False) -> View:
+    """With `thorough`, small texts on large screens are found as well, which takes longer."""
     image = picture.copy()
     items: list[Item] = []
     is_sensitive = False
     painter = ImageDraw.Draw(image)
-    for words in _lines(*_recognise(image)):
+    for words in _lines(*_recognise(image, doubled=thorough)):
         text = " ".join(word.text for word in words)
         is_sensitive |= without_secrets(text) != without_secrets(text, grant)
         if (safe := without_secrets(text, grant)) != text:
@@ -145,7 +150,7 @@ def read(picture: Image.Image, grant: Grant | None = None) -> View:
             box = _around(words)
             is_unsure = any(word.is_unsure for word in words)
             items.append(Item(safe[:120], box.left, box.top, box.right, box.bottom, is_unsure))
-    return View(image, tuple(items[:MAX_ITEMS]), is_sensitive)
+    return View(image, tuple(items if thorough else items[:MAX_ITEMS]), is_sensitive)
 
 
 def decode(png: bytes) -> Image.Image:
@@ -174,10 +179,10 @@ def letters(text: str) -> str:
     return "".join(c for c in text.casefold() if c.isalnum())
 
 
-def _recognise(image: Image.Image) -> tuple[str, int]:
+def _recognise(image: Image.Image, *, doubled: bool) -> tuple[str, int]:
     """The words as a table, and how much larger the picture was in which they were found."""
     # Twice the size, tesseract also finds the labels of buttons.
-    factor = 2 if image.width * image.height <= MAX_DOUBLED else 1
+    factor = 2 if doubled or image.width * image.height <= MAX_DOUBLED else 1
     grey = ImageOps.autocontrast(image.convert("L"))
     data = io.BytesIO()
     grey.resize((image.width * factor, image.height * factor), Image.Resampling.BICUBIC).save(

@@ -1067,6 +1067,49 @@ def test_only_opening_a_program_is_not_enough(
     assert notices[1] and "eingegeben wurde nichts" in notices[1]
 
 
+@pytest.mark.parametrize(
+    "asking",
+    [
+        "Morgen: Schwimmen. Möchtest du, dass ich nach unten scrolle, um weitere zu sehen?",
+        "Morgen: Schwimmen. Die anderen Termine sehe ich nicht vollständig.",
+    ],
+)
+def test_it_reads_on_instead_of_asking(store: SqliteStore, tmp_path: Path, asking: str):
+    turned_on(tmp_path)
+    answer = [TextDelta("Morgen hast du Schwimmen und Konzert."), END]
+    model = FakeModel(
+        request("look_at_screen"), [TextDelta(asking), END], request("read_all"), answer
+    )
+
+    async def scenario(o: Orchestrator) -> None:
+        client = Client()
+        o.attach(client, None)
+        o.submit(client, "Welche Termine habe ich morgen?", Profile.CHAT)
+        await client.finished()
+
+    run(store, model, scenario, FakeDesktop(["Schwimmen", "Konzert"], "Tagesplan"))
+    assert "brauchen keine Rückfrage" in model.requests[2].messages[-1].content
+    [turn] = store.turns(1)
+    assert [s.call.name for s in turn.steps] == ["look_at_screen", "read_all"]
+    assert turn.answer.endswith("Schwimmen und Konzert.")
+    assert "Schwimmen" not in turn.steps[1].result, "what was read is not saved"
+
+
+def test_real_questions_are_still_asked(store: SqliteStore, tmp_path: Path):
+    turned_on(tmp_path)
+    question = [TextDelta("Soll ich die Einladung an Anna senden?"), END]
+    model = FakeModel(request("look_at_screen"), question)
+
+    async def scenario(o: Orchestrator) -> None:
+        client = Client()
+        o.attach(client, None)
+        o.submit(client, "Was steht im Kalender?", Profile.CHAT)
+        await client.finished()
+
+    run(store, model, scenario, FakeDesktop(["Einladung"], "Tagesplan"))
+    assert len(model.requests) == 2
+
+
 # Answering by voice
 
 

@@ -27,7 +27,7 @@ NEGATED = re.compile(r"\b(?:nicht|nichts|kein\w*|noch|nie)\b", re.IGNORECASE)
 LOOKING = frozenset(
     {
         "list_directory", "read_file", "search_files", "web_search", "fetch_url", "system_status",
-        "remember", "forget", "look_at_screen", "list_windows",
+        "remember", "forget", "look_at_screen", "list_windows", "read_all",
     }
 )  # fmt: skip
 
@@ -42,13 +42,38 @@ INPUT = re.compile(
     re.IGNORECASE,
 )
 # These really do something in a program.
-ACTING = frozenset({"click", "scroll", "press_keys", "type_text"})
+ACTING = frozenset({"click", "scroll", "read_all", "press_keys", "type_text"})
 DESCRIBES = re.compile(
     r"\b(?:klick|drück|tipp)(?:e|en\ Sie)?\s+(?:(?:du|bitte|jetzt|einfach|dann|dort)\s+)*"
     r"(?:auf|in|mit|oben|unten|links|rechts)\b"
     r"|\bdu\ (?:musst|kannst|könntest|solltest)\b[^.!?\n]{0,80}\b(?:an)?klicken\b"
     r"|\bsoll\ ich\b[^.!?\n]{0,80}\b(?:(?:an)?klicken|öffnen|eingeben|tippen|drücken)\b"
     r"[^.!\n]*\?",
+    re.IGNORECASE,
+)
+# Questions about only looking further, and hints that not everything was read.
+LOOK_FURTHER = (
+    r"(?:scroll\w*|(?:auf|aus)(?:zu)?klapp\w*|(?:weiter|vor|durch)?(?:zu)?les\w*"
+    r"|(?:nach|an|durch|hin)(?:zu)?(?:seh|schau)\w*|(?:um|weiter)(?:zu)?blätter\w*|such\w*|filter\w*"
+    r"|zusammen(?:zu)?fass\w*|(?:zur|in\ die)\ \w*ansicht)"
+)
+ASKS_TO_LOOK = re.compile(
+    r"\b(?:soll\ ich|darf\ ich|(?:möchtest|willst)\ du|wenn\ du\ (?:möchtest|magst|willst))\b"
+    rf"[^.!?\n]{{0,140}}\b{LOOK_FURTHER}\b[^.!?\n]*[?.!]",
+    re.IGNORECASE,
+)
+# Then it is more than looking, and the question may be right.
+MORE_THAN_LOOKING = re.compile(
+    r"send|schick|lösch|kauf|bestell|bezahl|buch(?:e|en)\b|antwort|schließ|abmeld|einlogg|anmeld"
+    r"|passw|freig|ausfüll|eintrag|speicher|verschieb",
+    re.IGNORECASE,
+)
+UNFINISHED = re.compile(
+    r"\bnicht\ (?:vollständig|ganz|komplett|alles?)\b[^.!?\n]{0,40}"
+    r"\b(?:seh|sicht|les|erkenn|angezeigt)"
+    r"|\b(?:seh\w*|erkenn\w*|les\w*)\b[^.!?\n]{0,60}\bnicht\ (?:vollständig|ganz|komplett)\b"
+    r"|\b(?:abgeschnitten|eingeklappt)\b|\bgeht\b[^.!?\n]{0,30}\bweiter\ (?:nach\ )?unten"
+    r"|\b(?:müsste|muss|müsstest|musst)\b[^.!?\n]{0,60}\bscrollen\b",
     re.IGNORECASE,
 )
 FIRST_PERSON = re.compile(r"\bich\s+(?:\w+\s+){0,2}$|\bhabe?\b[^.!?\n]*$", re.IGNORECASE)
@@ -74,6 +99,16 @@ def only_describes(answer: str) -> bool:
         if is_question or not FIRST_PERSON.search(answer[: match.start()][-60:]):
             return True
     return False
+
+
+def asks_to_look(answer: str) -> bool:
+    """Whether the user is asked for something that only reads, and so needs no question."""
+    return any(not MORE_THAN_LOOKING.search(m[0]) for m in ASKS_TO_LOOK.finditer(answer))
+
+
+def is_unfinished(answer: str) -> bool:
+    """Whether the answer itself says that a part of the contents could not be seen."""
+    return bool(UNFINISHED.search(answer))
 
 
 def tells_contents(question: str) -> bool:

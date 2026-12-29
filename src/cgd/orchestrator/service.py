@@ -19,8 +19,10 @@ from cgd.domain.claims import (
     LOOKING,
     OPENING,
     asks_for_input,
+    asks_to_look,
     claims_to_act,
     claims_to_have_looked,
+    is_unfinished,
     only_announces,
     only_describes,
     tells_contents,
@@ -64,6 +66,7 @@ from cgd.domain.ports import (
 from cgd.orchestrator.context import (
     IMAGE_TOKENS,
     LIST_WINDOWS,
+    READ_ALL,
     brief,
     build_context,
     cost,
@@ -109,6 +112,11 @@ ONLY_DESCRIBED = (
     "click, press_keys oder type_text, und prüfe das Ergebnis im Bild. Geht es nicht, sag genau, "
     "welcher Schritt gescheitert ist.)"
 )
+ONLY_ASKED = (
+    "(Automatischer Hinweis: Lesen, Scrollen, Aufklappen und Suchen brauchen keine Rückfrage. Rufe "
+    "jetzt read_all auf, mit app = Name des Programms, und beantworte dann die Frage des Nutzers "
+    "vollständig. Ist ein Teil gesperrt, leer oder nicht erreichbar, sag genau, welcher.)"
+)
 RESUMED = (
     "(Hinweis des Programms: Der Nutzer möchte, dass du mit der letzten Aufgabe weitermachst. Sieh "
     "zuerst mit look_at_screen nach, wie es jetzt aussieht: Was schon erledigt ist, wiederhole "
@@ -153,6 +161,7 @@ GOING_ON = "going on"
 FOCUS_UNKNOWN = "FOCUS_UNKNOWN"
 NO_STATE_CHANGE = "NO_STATE_CHANGE"
 RETRY_LIMIT = "RETRY_LIMIT"
+SCROLL_LIMIT = "SCROLL_LIMIT"
 MAX_FAILED = 6  # steps on the desktop within one answer, whatever they were
 MAX_TRIES = 2  # for the same step on the desktop, and for interruptions, within one answer
 STILL_UNKNOWN = "Das Programm im Vordergrund ist weiterhin nicht erkennbar, auch kein Passwortfeld."
@@ -551,14 +560,9 @@ class Orchestrator:
             tools = () if last else self._toolbox.schemas
             request = ChatRequest(self._system, messages, profile, tools)
             calls = await self._generate(running, request)
-            only_opened, only_described = _only_opened(running), _only_described(running)
-            if not (calls or last or is_reminded) and (
-                only_opened or only_described or _only_claimed(running, context)
-            ):
+            hint = "" if calls or last or is_reminded else _reminder(running, context)
+            if hint:
                 is_reminded = True
-                hint = REMINDER
-                if only_opened or only_described:
-                    hint = ONLY_OPENED if only_opened else ONLY_DESCRIBED
                 reminder = (Message("assistant", running.view.text), Message("user", hint))
                 self._text_added(running, "\n\n")
                 continue
@@ -1064,6 +1068,33 @@ def _refusal_key(action: Action, decision: Decision, exposure: Exposure) -> str:
     if exposure.was_interrupted and action.control:
         return GOING_ON
     return json.dumps([action.call.name, dict(action.call.arguments)], sort_keys=True)
+
+
+def _reminder(running: _Running, context: Sequence[Message]) -> str:
+    """What the model is told once if it stops before the work is done."""
+    if _only_asked(running):
+        return ONLY_ASKED
+    if _only_opened(running):
+        return ONLY_OPENED
+    if _only_described(running):
+        return ONLY_DESCRIBED
+    return REMINDER if _only_claimed(running, context) else ""
+
+
+def _only_asked(running: _Running) -> bool:
+    """Whether the model has begun to look at a program, but asks before it looks further."""
+    used = [s for s in running.steps if s.call.name in CONTROLS]
+    if not any(s.state is StepState.OK for s in used):
+        return False
+    if any(
+        s.state in (StepState.INTERRUPTED, StepState.DENIED)
+        or s.code in (RETRY_LIMIT, SCROLL_LIMIT)
+        for s in running.steps
+    ):
+        return False  # then the user really has to decide, or there is no more to see
+    has_read = any(s.call.name == READ_ALL and s.state is StepState.OK for s in used)
+    text = running.view.text
+    return asks_to_look(text) or (is_unfinished(text) and not has_read)
 
 
 def _only_opened(running: _Running) -> bool:
