@@ -19,7 +19,7 @@ def _words(text: str) -> frozenset[str]:
 
 @dataclass(frozen=True, slots=True)
 class Spoken:
-    decision: Literal["once", "task", "deny"]
+    decision: Literal["once", "task", "session", "deny"]
     is_explicit: bool = False  # says that it is permitted, not only "ja"
 
 
@@ -60,9 +60,11 @@ _ORDERS = re.compile(
     r"|do it|go ahead)\b"
 )
 _TASK = re.compile(
-    r"\b(?:für |in |während |bis zum ende )?(?:diese|dieser|die|der) (?:ganzen? |gesamten? )?"
-    r"(?:aktuellen? )?(?:aufgabe|sitzung)\b|\bfor this (?:task|session)\b"
+    r"\b(?:für |in |während |bis zum ende )?(?:diese[rsm]?|die|der|das|dem) "
+    r"(?:ganzen? |gesamten? )?(?:aktuellen? )?(?:aufgabe|sitzung|gespräch)\b"
+    r"|\bfor this (?:task|session)\b"
 )
+_SESSION = re.compile(r"\b(?:sitzung|gespräch|session)\b")
 _NO = _words(
     "nein nee nö ablehnen abgelehnt ablehne lehne abbrechen abbruch brich verbieten verbiete "
     "verboten nicht kein keine keinen niemals no deny reject cancel"
@@ -96,4 +98,6 @@ def spoken_answer(text: str) -> Spoken | None:
     is_explicit = bool(permits or left & _EXPLICIT)
     if not (is_explicit or tasks or orders or left & _YES):
         return None
-    return Spoken("task" if tasks else "once", is_explicit)
+    if not tasks:
+        return Spoken("once", is_explicit)
+    return Spoken("session" if _SESSION.search(plain) else "task", is_explicit)

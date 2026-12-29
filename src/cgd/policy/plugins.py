@@ -51,8 +51,8 @@ PLUGINS = {
         Plugin(
             "terminal",
             "Terminal & Befehle",
-            "Jeder Befehl wird dir vorher gezeigt.",
-            ("Befehle ausführen (fragt immer)", START, CLOSE, STEER),
+            "Befehle, die nur nachsehen, laufen sofort. Alle anderen werden dir vorher gezeigt.",
+            ("Befehle ausführen (fragt, wenn sie etwas ändern)", START, CLOSE, STEER),
         ),
         Plugin("mail", "E-Mail", "Dein E-Mail-Programm.", (START, CLOSE, STEER), is_on=False),
         Plugin("calendar", "Kalender", "Dein Kalender.", (START, CLOSE, STEER), is_on=False),

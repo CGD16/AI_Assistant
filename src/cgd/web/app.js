@@ -247,9 +247,9 @@ function showVoice() {
   line.hidden = !isOn && !asked.heard;
   const isListening = isOn && listener.isReady && recording === null && !speechBusy;
   line.classList.toggle("on", isListening);
-  const { voice, grantable } = asked.step;
+  const { voice, grantable, for_session } = asked.step;
   const say = (words) => `„${stage.isOpen ? "" : `Hey ${assistantName}, `}${words}“`;
-  let hint = `Sag zum Beispiel ${say("ja, mach das")}, ${say("du darfst das")}${grantable ? `, ${say("für diese Aufgabe erlauben")}` : ""} oder ${say("ablehnen")}.`;
+  let hint = `Sag zum Beispiel ${say("ja, mach das")}, ${say("du darfst das")}${grantable ? `, ${say(`für diese ${for_session ? "Sitzung" : "Aufgabe"} erlauben`)}` : ""} oder ${say("ablehnen")}.`;
   if (voice === "never") hint = `Erlauben geht hier nur per Klick, ${say("ablehnen")} auch per Stimme.`;
   else if (voice === "critical") {
     hint = voiceCritical ? `Kritische Aktion: Sag ausdrücklich ${say("erlauben")} oder ${say("ablehnen")}.`
@@ -410,6 +410,9 @@ function showStep(box, step) {
     action("Erlauben", "primary", { type: "approval.decide", decision: "once" });
     if (step.grantable) {
       action("Für diese Aufgabe erlauben", "", { type: "approval.decide", decision: "task" });
+    }
+    if (step.for_session) {
+      action("Für diese Sitzung erlauben", "", { type: "approval.decide", decision: "session" });
     }
     action("Ablehnen", "", { type: "approval.decide", decision: "deny" });
   } else if (step.can_undo) action("Rückgängig", "", { type: "step.undo" });

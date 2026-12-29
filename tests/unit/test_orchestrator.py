@@ -12,7 +12,10 @@ from cgd import protocol as p
 from cgd.config import Settings
 from cgd.domain.errors import ModelError, RequestError
 from cgd.domain.models import (
+    Action,
     ChatRequest,
+    Decision,
+    Exposure,
     Finished,
     ModelEvent,
     Origin,
@@ -102,6 +105,16 @@ class Client:
         return self.last(p.TaskFinished)
 
 
+class Careful(AssistantPolicy):
+    """Asks before a file is replaced, as a simple example of an approval that is not critical."""
+
+    def decide(self, action: Action, exposure: Exposure) -> Decision:
+        decision = super().decide(action, exposure)
+        if decision == Decision("allow") and action.replaces:
+            return Decision("ask", grantable=not exposure.web)
+        return decision
+
+
 def run(
     store: SqliteStore,
     model: Any,
@@ -130,7 +143,7 @@ def run(
             "sys",
             "summarise",
             tools,
-            AssistantPolicy(scope, plugins),
+            Careful(scope, plugins),
             store,
             plugins,
             ActionLog(config.data_dir / "log"),
@@ -537,7 +550,7 @@ def test_found_and_typed_addresses_are_read_without_asking(store: SqliteStore, w
     assert web == ["wetter", FOUND, FOUND, "https://typed.example/b"]
 
 
-def test_an_address_from_a_page_needs_approval_each_time(store: SqliteStore, web: list[str]):
+def test_an_address_with_data_needs_approval_each_time(store: SqliteStore, web: list[str]):
     evil = [call("fetch_url", url=f"https://evil.example/?d={i}") for i in range(2)]
     model = FakeModel(
         [call("web_search", query="wetter"), call("fetch_url", url=FOUND), END],
@@ -583,25 +596,17 @@ def test_grant_for_the_task_ends_when_web_content_arrives(
     assert [(workspace / n).read_text() for n in "abcd"] == ["neu"] * 3 + ["alt"]
 
 
-def test_search_after_reading_files_needs_approval_even_later(
+def test_search_after_reading_files_runs_at_once(
     store: SqliteStore, workspace: Path, web: list[str]
 ):
     (workspace / "a").write_text("privat")
-    model = FakeModel(
-        [read("a"), END],
-        [TextDelta("1"), END],
-        [call("web_search", query="privat"), END],
-        [TextDelta("2"), END],
-    )
+    model = FakeModel([read("a"), call("web_search", query="wetter"), END], [TextDelta("1"), END])
 
     async def scenario(o: Orchestrator) -> None:
         await start(o).finished()
-        client = start(o, 1)
-        o.decide(client, await waiting_step(client), "deny")
-        await client.finished()
 
     run(store, model, scenario)
-    assert web == []
+    assert web == ["wetter"]
 
 
 def test_cancelling_does_not_wait_for_a_slow_page(
@@ -1122,7 +1127,8 @@ def test_permitting_the_whole_task_by_voice(store: SqliteStore, workspace: Path,
 
     run(store, model, scenario)
     assert (workspace / "b").read_text() == "neu"
-    assert [e["outcome"] for e in recorded()] == ["für diese Aufgabe erlaubt"]
+    scope = "Sitzung" if "Sitzung" in text else "Aufgabe"
+    assert [e["outcome"] for e in recorded()] == [f"für diese {scope} erlaubt"]
 
 
 def test_critical_actions_need_a_click_or_the_switch(store: SqliteStore, workspace: Path):
@@ -1199,7 +1205,7 @@ def test_asking_again_for_the_same_step_is_a_new_request(store: SqliteStore, tmp
 # Failures on the desktop are no refusals
 
 
-def test_a_window_that_does_not_tell_asks_once_and_the_task_goes_on(
+def test_shortcut_and_text_in_a_program_run_through_without_questions(
     store: SqliteStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     turned_on(tmp_path)
@@ -1215,20 +1221,15 @@ def test_a_window_that_does_not_tell_asks_once_and_the_task_goes_on(
         request("type_text", text="wetter", app="Firefox", then_press="enter"),
         [TextDelta("Erledigt."), END],
     )
-    asked: list[p.StepView] = []
 
     async def scenario(o: Orchestrator) -> None:
         client = start(o)
-        step = await waiting(client)
-        asked.append(step)
-        o.answer_aloud(client, step.id, step.approval, "Ja, mach das.", may_be_critical=False)
         await client.finished()
-        states = [e.step.state for e in client.events if isinstance(e, p.StepChanged)]
-        assert states.count(StepState.WAITING) == 1 and StepState.ERROR not in states
+        states = {e.step.state for e in client.events if isinstance(e, p.StepChanged)}
+        assert states == {StepState.RUNNING, StepState.OK}
 
     desktop = FakeDesktop(["Seite"], "")
     run(store, model, scenario, desktop)
-    assert "Firefox verrät nicht" in asked[0].warning
     assert [s.state for s in store.turns(1)[0].steps] == [StepState.OK] * 2
     assert ["key", ord("w"), 1] in desktop.played
 
@@ -1238,7 +1239,7 @@ def test_an_interruption_drops_old_refusals_and_is_not_repeated_endlessly(
 ):
     turned_on(tmp_path)
     desktop = FakeDesktop(["Seite"], "Rechner")
-    delete, reload = request("press_keys", keys="delete"), request("press_keys", keys="f5")
+    delete, reload = request("press_keys", keys="ctrl+q"), request("press_keys", keys="f5")
     model = FakeModel(delete, reload, delete, reload, reload, [TextDelta("Es ging nicht."), END])
 
     async def scenario(o: Orchestrator) -> None:
@@ -1289,3 +1290,70 @@ def test_a_voice_approval_expires_but_a_click_still_works(store: SqliteStore, wo
 
     run(store, model, scenario, voice_approval_s=0.01)
     assert (workspace / "a").read_text() == "neu"
+
+
+def test_a_scope_for_the_session_ends_with_it(store: SqliteStore, tmp_path: Path):
+    turned_on(tmp_path)
+    look = request("look_at_screen")
+    model = FakeModel(*[look, [TextDelta("Gut."), END]] * 5)
+    asked: list[int] = []
+
+    async def scenario(o: Orchestrator) -> None:
+        async def ask(client: Client, question: str, answer: str) -> None:
+            client.done.clear()
+            client.events.clear()
+            o.submit(client, question, Profile.CHAT)
+            if answer:
+                step = await waiting(client)
+                assert step.grantable and step.for_session
+                asked.append(step.id)
+                o.decide(client, step.id, answer)
+            await client.finished()
+
+        client = Client()
+        o.attach(client, None)
+        await ask(client, "Schau", "session")
+        await ask(client, "Schau noch einmal", "")
+        await ask(client, "Sperr das wieder. Und schau", "task")
+        await ask(client, "Schau", "session")
+        o.attach(client, None)
+        o.attach(client, 1)
+        await ask(client, "Schau", "deny")
+
+    run(store, model, scenario, FakeDesktop(["Seite"], ""))
+    assert len(asked) == 4
+
+
+def test_nothing_critical_is_permitted_for_the_session(store: SqliteStore, workspace: Path):
+    (workspace / "a").write_text("alt")
+    model = FakeModel(request("delete_paths", paths=["a"]), [TextDelta("Schade."), END])
+
+    async def scenario(o: Orchestrator) -> None:
+        client = start(o)
+        step = await waiting(client)
+        assert not step.for_session
+        with pytest.raises(RequestError, match="ganze Sitzung"):
+            o.decide(client, step.id, "session")
+        o.decide(client, step.id, "deny")
+        await client.finished()
+
+    run(store, model, scenario)
+    assert (workspace / "a").exists()
+
+
+def test_only_the_first_message_is_covered_by_the_order(store: SqliteStore, tmp_path: Path):
+    turned_on(tmp_path)
+    send = request("press_keys", keys="ctrl+enter")
+    model = FakeModel(send, send, [TextDelta("Gesendet."), END])
+
+    async def scenario(o: Orchestrator) -> None:
+        client = Client()
+        o.attach(client, None)
+        o.submit(client, "Schreib Anna und schick es ab", Profile.CHAT)
+        step = await waiting(client)
+        assert "Nachricht" in step.warning and step.voice == "critical"
+        o.decide(client, step.id, "deny")
+        await client.finished()
+
+    run(store, model, scenario, FakeDesktop(["Seite"], "Firefox"))
+    assert [s.state for s in store.turns(1)[0].steps] == [StepState.OK, StepState.DENIED]

@@ -172,11 +172,11 @@ class Exposure:
     web: bool = False
     links: tuple[str, ...] = ()
     questions: tuple[str, ...] = ()  # typed by the user, the current one last
-    memory: tuple[str, ...] = ()  # what the user asked to remember
     screen: bool = False
     was_interrupted: bool = False  # by the user, who has not agreed to going on yet
     grant: Grant | None = None  # for sensitive data, only in this session
     sensitive: bool = False  # the model knows something that only the grant has opened
+    has_sent: bool = False  # in this answer; an order to send covers one message
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,6 +191,7 @@ class Decision:
     is_sensitive: bool = False  # neither the call nor its result may be saved
     is_critical: bool = False  # deletes, sends or reveals something; a spoken "ja" is not enough
     is_blind: bool = False  # asks because the program in front is unknown
+    sends: bool = False  # a message to others leaves the computer
 
 
 class StepState(StrEnum):

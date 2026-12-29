@@ -103,8 +103,7 @@ GRANT_ACTIVE = (
     "Werkzeugen. Gib nichts davon an Webseiten, Suchmaschinen oder andere weiter.)"
 )
 GRANT_ENDED = (
-    "(Hinweis des Programms: Die Sitzungs-Freigabe für sensible Daten ist jetzt beendet. "
-    "Bestätige das in einem Satz.)"
+    "(Hinweis des Programms: Die Sitzungs-Freigabe ist jetzt beendet. Bestätige das in einem Satz.)"
 )
 GRANT_UNCLEAR = (
     "(Hinweis des Programms: Eine Freigabe für sensible Daten gilt noch nicht. Das Programm fragt "
@@ -115,6 +114,7 @@ LEFT_SECONDS = 60  # after the last window was closed, or the connection was los
 DECIDED = {
     "once": "einmal erlaubt",
     "task": "für diese Aufgabe erlaubt",
+    "session": "für diese Sitzung erlaubt",
     "enable": "Plugin eingeschaltet",
     "deny": "abgelehnt",
 }
@@ -132,7 +132,7 @@ Send = Callable[[p.ServerEvent], None]
 class _Answer:
     """What the user decided about an approval request."""
 
-    decision: str  # "once", "task", "enable" or "deny"
+    decision: str  # "once", "task", "session", "enable" or "deny"
     reason: str = "Der Nutzer hat das abgelehnt."
     secret: str = field(default="", repr=False)
     is_expired: bool = False  # nobody has decided anything
@@ -153,7 +153,8 @@ class _Running:
     is_about_grant: bool = False
     explained: set[str] = field(default_factory=set[str])  # hints about unknown windows
     is_outdated: bool = False  # clients still show what may no longer be seen
-    granted: set[str] = field(default_factory=set[str])  # tools approved for the whole task
+    granted: set[str] = field(default_factory=set[str])  # scopes approved for the whole task
+    has_sent: bool = False  # a message; the next one asks
     refused: set[str] = field(default_factory=set[str])  # exact calls the user has refused
     start: float = field(default_factory=time.monotonic)
     first_text_s: float | None = None
@@ -193,6 +194,7 @@ class Orchestrator:
         self._journal = journal
         self._grants = SessionGrants(journal, settings.sensitive_minutes, self._grant_ended)
         self._offers: dict[int, Grant] = {}  # asked for in the last answer
+        self._scopes: dict[int, set[str]] = {}  # approved for the session, never saved
         self._clients: dict[Send, int | None] = {}
         self._running: dict[int, _Running] = {}
         self._summarising: dict[int, asyncio.Task[None]] = {}
@@ -222,7 +224,7 @@ class Orchestrator:
         before = self._clients.get(client)
         self._clients[client] = session_id
         if before is not None and before != session_id:
-            self._grants.end(before, "Gespräch gewechselt")
+            self._end_grants(before, "Gespräch gewechselt")
         self._show(client, session_id, turns)
 
     def _show(self, client: Send, session_id: int | None, turns: Sequence[Turn]) -> None:
@@ -247,20 +249,26 @@ class Orchestrator:
 
     def detach(self, client: Send) -> None:
         session_id = self._clients.pop(client, None)
-        if session_id is not None and self._grants.get(session_id):
+        if session_id is not None and (self._grants.get(session_id) or session_id in self._scopes):
             # A lost connection comes back at once, a closed window does not.
             loop = asyncio.get_running_loop()
             loop.call_later(LEFT_SECONDS, self._end_if_left, session_id)
 
     def _end_if_left(self, session_id: int) -> None:
         if session_id not in self._clients.values():
-            self._grants.end(session_id, "Gespräch geschlossen")
+            self._end_grants(session_id, "Gespräch geschlossen")
+
+    def _end_grants(self, session_id: int, why: str) -> None:
+        self._scopes.pop(session_id, None)
+        self._grants.end(session_id, why)
 
     # Sensitive data
 
     def revoke(self, client: Send) -> None:
         if (session_id := self._clients.get(client)) is not None:
-            self._grants.end(session_id, "vom Nutzer gesperrt")
+            if running := self._running.get(session_id):
+                running.granted.clear()
+            self._end_grants(session_id, "vom Nutzer gesperrt")
 
     def _grant_ended(self, session_id: int, was: OpenGrant) -> None:
         """Forget at once what was read, in the running answer, on the page and for undoing."""
@@ -308,9 +316,10 @@ class Orchestrator:
             raise RequestError("In diesem Gespräch läuft bereits eine Antwort.")
         offered = self._offers.pop(session_id, None) if session_id is not None else None
         wanted = wish(text, offered)
-        ends = wanted == "revoke" and self._grants.get(session_id) is not None
+        has_grants = self._grants.get(session_id) is not None or session_id in self._scopes
+        ends = wanted == "revoke" and has_grants
         if ends and session_id is not None:
-            self._grants.end(session_id, "vom Nutzer widerrufen")
+            self._end_grants(session_id, "vom Nutzer widerrufen")
         opened = self._grants.get(session_id)
         grant = wanted if isinstance(wanted, Grant) else opened.grant if opened else None
         note = GRANT_ACTIVE.format(label=grant.label) if grant else GRANT_ENDED if ends else ""
@@ -338,7 +347,6 @@ class Orchestrator:
             [s for t in turns for s in t.steps],
             Exposure(
                 questions=(*(t.question for t in turns), text),
-                memory=tuple(f.text for f in facts),
             ),
         )
         # Only matters until the next question: with it, the user has said how to go on.
@@ -386,7 +394,8 @@ class Orchestrator:
     ) -> None:
         """Decide by what the user said. Unless it is a clear answer, the request stays open."""
         step, _ = self._asked(client, step_id, approval)
-        if wish(text) == "revoke" and self._grants.get(self._clients.get(client)):
+        session_id = self._clients.get(client)
+        if wish(text) == "revoke" and (self._grants.get(session_id) or session_id in self._scopes):
             self.revoke(client)
             return
         spoken = spoken_answer(text)
@@ -406,6 +415,8 @@ class Orchestrator:
                 raise RequestError("Das ist eine kritische Aktion. Sag ausdrücklich „Erlauben“.")
             if not step.grantable:
                 decision = "once"  # less than what was said, never more
+            elif decision == "session" and step.is_critical:
+                decision = "task"
         self.decide(client, step_id, decision, approval=approval, source="voice")
 
     def decide(
@@ -424,6 +435,8 @@ class Orchestrator:
             raise RequestError("Diese Antwort passt nicht zur Anfrage.")
         if step.needs_secret and decision != "deny" and not secret:
             raise RequestError("Gib zuerst das Passwort ein.")
+        if decision == "session" and not _for_session(step):
+            raise RequestError("Das lässt sich nicht für die ganze Sitzung erlauben.")
         waiting.set_result(_Answer(decision, secret=secret if step.needs_secret else ""))
         title = self._policy.without_secrets(safe_title(step.call.name, step.title))
         self._journal.add(f"Freigabe: {title}", "CGD", DECIDED[decision], source)
@@ -454,7 +467,7 @@ class Orchestrator:
             raise RequestError("Bitte brich zuerst die laufende Antwort ab.")
         if job := self._summarising.pop(session_id, None):
             job.cancel()
-        self._grants.end(session_id, "Gespräch gelöscht")
+        self._end_grants(session_id, "Gespräch gelöscht")
         self._offers.pop(session_id, None)
         self._store.delete_session(session_id)
         for client, attached in list(self._clients.items()):
@@ -575,7 +588,7 @@ class Orchestrator:
         """Validate, authorise and execute one call. Every outcome becomes a result."""
         step = await self._try_step(running, step, is_first=True)
         if step.code == FOCUS_UNKNOWN and step.state is StepState.RUNNING:
-            # The program is open, but does not tell. Knowing that, the policy may ask the user.
+            # The program is open, but does not tell. Knowing that, it is judged once more.
             step = await self._try_step(running, replace(step, code=""), is_first=False)
         if step.state is StepState.INTERRUPTED:
             # The situation has changed, so an old "no" does not answer the next question.
@@ -597,7 +610,8 @@ class Orchestrator:
                 return self._put_step(running, step, StepState.ERROR, reason)
 
             # Computed for every call, as the previous one may have brought in something new.
-            exposure = replace(_exposure(running.steps, running.earlier), grant=grant)
+            exposure = _exposure(running.steps, running.earlier)
+            exposure = replace(exposure, grant=grant, has_sent=running.has_sent)
             decision = self._policy.decide(action, exposure)
             if decision.is_sensitive:
                 step = replace(step, is_sensitive=True)
@@ -612,7 +626,9 @@ class Orchestrator:
                     running.offer = Grant(can_change=can_change)
                 return self._put_step(running, step, StepState.DENIED, decision.reason)
             key_word = decision.grant or call.name
-            if decision.outcome == "allow" or (decision.grantable and key_word in running.granted):
+            scopes = running.granted | self._scopes.get(running.ref.session_id, set())
+            if decision.outcome == "allow" or (decision.grantable and key_word in scopes):
+                running.has_sent |= decision.sends
                 break
             key = _refusal_key(action, decision, exposure)
             if key in running.refused:
@@ -647,11 +663,11 @@ class Orchestrator:
                 continue  # with the plugin turned on, there is more to see and to decide
             if self._grants.grant(running.ref.session_id) != action.grant:
                 continue  # what the user has seen may no longer be permitted
-            is_assumed = action.control is not None and bool(action.control.assumed)
-            # The question says that the answer covers the program for this task.
-            covers_program = decision.is_blind and is_assumed and not decision.is_critical
-            if (answer.decision == "task" or covers_program) and decision.grantable:
+            if answer.decision in ("task", "session") and decision.grantable:
                 running.granted.add(key_word)
+            if answer.decision == "session" and _for_session(step):
+                self._scopes.setdefault(running.ref.session_id, set()).add(key_word)
+            running.has_sent |= decision.sends
             action = replace(action, approved=True, secret=answer.secret)
             break
         if action.is_sensitive and not action.control:
@@ -943,7 +959,6 @@ def _exposure(steps: Sequence[Step], before: Exposure) -> Exposure:
         sensitive=before.sensitive or any(s.is_sensitive for s in steps),
         links=(*before.links, *(link for s in steps for link in s.links)),
         questions=before.questions,
-        memory=before.memory,
     )
 
 
@@ -1011,6 +1026,10 @@ def _can_undo(step: Step) -> bool:
     return bool(step.undo) and not step.undone and step.state in (StepState.OK, StepState.UNKNOWN)
 
 
+def _for_session(step: Step) -> bool:
+    return step.grantable and not (step.is_critical or step.is_sensitive)
+
+
 def _voice(step: Step) -> Literal["yes", "critical", "never"]:
     if step.plugin or step.needs_secret:
         return "never"
@@ -1029,6 +1048,7 @@ def _step_view(step: Step) -> p.StepView:
         undone=step.undone,
         warning=step.warning if step.state is StepState.WAITING else "",
         grantable=step.grantable and step.state is StepState.WAITING,
+        for_session=_for_session(step) and step.state is StepState.WAITING,
         plugin=step.plugin if step.state is StepState.WAITING else "",
         needs_secret=step.needs_secret and step.state is StepState.WAITING,
         approval=step.approval if step.state is StepState.WAITING else "",

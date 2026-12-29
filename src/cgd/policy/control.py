@@ -5,8 +5,11 @@ from dataclasses import replace
 
 from cgd.domain.grants import Grant
 from cgd.domain.models import Action, Control, Decision, Exposure
+from cgd.domain.orders import orders_sending
+from cgd.policy.commands import is_final, looks_final
 from cgd.policy.plugins import CONTROL, PLUGINS, Plugins
 from cgd.policy.secrets import is_secret_text
+from cgd.policy.web import could_reveal, urls_in
 
 # Programs in which everything is a secret, and windows in which the user grants permissions.
 SYSTEM_DIALOGS = re.compile(
@@ -37,29 +40,42 @@ MONEY_WINDOWS = re.compile(
 )
 OWN_WINDOW = re.compile(r"(?:^|– )CGD\b|^cgd$", re.IGNORECASE)
 
-# Labels of buttons and links that commit the user to something.
+# Labels of buttons and links whose effect cannot be taken back.
+SENDS = re.compile(r"\b(?:ab)?senden\b|abschicken|\bsend\b", re.IGNORECASE)
 COMMITS = re.compile(
     r"""
     kauf | bestell | bezahl | zahlungspflichtig | buchen | überweis | abonn | spenden
-    | \b(?:ab)?senden\b | abschicken | veröffentlich | \bposten\b | teilen | einreichen
+    | veröffentlich | \bposten\b | einreichen
     | lösch | entfern | verwerfen | nicht\ speichern | zurücksetzen | formatier | leeren
-    | \berlaube | zulassen | zustimm | akzeptier | bestätig | install | anmelden | registrier
-    | \bbuy\b | order | \bpay\b | checkout | subscribe | donate | \bsend\b | submit | publish
-    | \bpost\b | share | delete | remove | discard | don.t\ save | reset | erase | \bempty\b
-    | allow | grant | accept | agree | confirm | sign\ (?:in|up) | log\ ?in | unlock | entsperr
+    | \berlaube | zulassen | bestätig | install | registrier
+    | \bbuy\b | \border\b | \bpay\b | checkout | subscribe | donate | submit | publish
+    | \bpost\b | delete | remove | discard | don.t\ save | reset | erase | \bempty\b
+    | allow | \bgrant | confirm | sign\ up | unlock | entsperr
     """,
     re.VERBOSE | re.IGNORECASE,
 )
 # Labels that show that a click affects many things at once, such as "100 ausgewählt".
 BULK = re.compile(
-    r"\balle[ns]?\b|\ball\b|\b\d{2,}\b.*\b(?:ausgewählt|markiert|selected)\b|ausgewählte|selected\b",
+    r"\b\d{2,}\b.*\b(?:ausgewählt|markiert|selected)\b"
+    r"|\b(?:alle[ns]?|ausgewählte\w*|all|selected)\b.*(?:verschieb|archiv|meld|weiterleit|move|forward)",
     re.IGNORECASE,
 )
-CLOSES = frozenset({"alt+f4", "ctrl+q", "ctrl+w", "ctrl+shift+w", "ctrl+shift+q", "ctrl+f4"})
-COMMITTING_KEYS = CLOSES | {
-    "delete", "shift+delete", "ctrl+delete", "ctrl+enter", "ctrl+shift+enter", "alt+enter",
-    "ctrl+d", "ctrl+p",
-}  # fmt: skip
+# These close a whole program. A single tab can be opened again.
+CLOSES = frozenset({"alt+f4", "ctrl+q", "ctrl+shift+w", "ctrl+shift+q"})
+SENDING_KEYS = frozenset({"ctrl+enter", "ctrl+shift+enter"})
+# In a message program, Enter is enough. Browsers name the page in the title.
+MESSENGERS = re.compile(
+    r"whats\s?app|telegram|signal\b|discord|slack|\bteams\b|messenger|threema|mattermost"
+    r"|\belement\b|\bchat\b",
+    re.IGNORECASE,
+)
+# In a terminal, everything else can run something.
+HARMLESS_IN_TERMINAL = frozenset(
+    {
+        "tab", "escape", "up", "down", "left", "right", "home", "end", "pageup", "pagedown",
+        "ctrl+c", "ctrl+shift+c", "ctrl+shift+t", "ctrl+l", "ctrl+shift+f",
+    }
+)  # fmt: skip
 # Everything else with these keys starts programs, runs commands, locks or ends the session.
 SYSTEM_KEYS = re.compile(r"(?:.*\+)?super(?:\+.*)?|ctrl\+alt\+.*|alt\+f[1238]|.*sysrq.*|.*print.*")
 HARMLESS_SYSTEM_KEYS = frozenset(
@@ -73,17 +89,10 @@ SENSITIVE_TEXT = (
     "Der Text kann sensible Daten aus dieser Sitzung enthalten. Prüfe Text und Programm: Manche "
     "Programme speichern ihn oder geben ihn weiter."
 )
-ASSUMED_APP = (
-    "{app} verrät nicht, ob es im Vordergrund ist und ob der Cursor in einem Passwortfeld steht. "
-    "CGD hat es selbst nach vorn geholt und geht davon aus, dass es dort ist. Prüfe, dass dort "
-    "nichts Vertrauliches offen ist. Deine Erlaubnis gilt für {app} bis zum Ende dieser Aufgabe. "
-    "Abhilfe: unter „Einstellungen → Plugins“ das Erkennen der Fenster einschalten und das "
-    "Programm neu starten."
-)
 UNKNOWN_APP = (
     "CGD kann nicht erkennen, welches Programm im Vordergrund ist. Prüfe selbst, dass dort nichts "
-    "Vertrauliches offen ist. Abhilfe: unter „Einstellungen → Plugins“ das Erkennen der Fenster "
-    "einschalten."
+    "Vertrauliches offen ist, auch kein Passwortfeld. Abhilfe: unter „Einstellungen → Plugins“ das "
+    "Erkennen der Fenster einschalten."
 )
 
 
@@ -118,60 +127,73 @@ def _decide(action: Action, wanted: Control, exposure: Exposure) -> Decision:
         return _ask_once(
             f"Nur für dieses eine Mal in „{wanted.window or wanted.app}“. Gib es hier selbst ein: "
             "Es geht direkt in das Passwortfeld, die KI sieht es nicht, und es wird nicht "
-            "gespeichert. Prüfe, dass das Fenster das richtige ist.",
-            is_critical=True,
+            "gespeichert. Prüfe, dass das Fenster das richtige ist."
         )
-    if wanted.kind in ("look", "scroll", "switch"):
-        return Decision("allow") if wanted.app else _ask_blindly(wanted)
-    return _input(action, wanted, exposure)
+    if wanted.kind in ("click", "keys", "text") and (question := _final(action, wanted, exposure)):
+        return question
+    if wanted.app or wanted.assumed:
+        # CGD has brought an assumed program to the front itself, and nobody has touched anything.
+        return Decision("allow")
+    return Decision("ask", UNKNOWN_APP, grant="control", is_blind=True)
 
 
-def _input(action: Action, wanted: Control, exposure: Exposure) -> Decision:
-    """Clicks and keys."""
-    decision = _single_input(action, wanted, exposure)
-    if wanted.kind == "click" and BULK.search(wanted.text):
-        return replace(decision, is_critical=True, grantable=False)
-    return decision
+def _final(action: Action, wanted: Control, exposure: Exposure) -> Decision | None:
+    """A question if an input could have an effect that cannot be taken back, otherwise None.
 
-
-def _single_input(action: Action, wanted: Control, exposure: Exposure) -> Decision:
-    writes = wanted.kind == "text" or wanted.text.endswith("enter")
+    Everything else belongs to operating a program, which the user has permitted with the plugins.
+    """
+    enters = wanted.enters or (wanted.kind == "keys" and wanted.text == "enter")
     is_sending = action.plugin in SENDING and not wanted.stays_local
-    if action.plugin == "terminal":
-        reason = "Was hier eingegeben wird, kann im Terminal als Befehl laufen."
-        return _ask_once(reason, is_critical=True)
+    is_unknown = not (wanted.app or wanted.assumed)
+    if action.plugin == "terminal" and wanted.kind != "click":
+        return _in_terminal(wanted, exposure)
     if wanted.kind == "text":
-        if not (wanted.app or wanted.assumed):
-            reason = f"{UNKNOWN_APP} Auch ein Passwortfeld würde CGD nicht erkennen."
-            return replace(_ask_once(reason), is_blind=True)
-        if exposure.private and is_sending:
+        could_run = is_unknown or (action.plugin == "editor" and not wanted.stays_local)
+        if could_run and looks_final(wanted.text):
+            return _ask_once("Vielleicht ist dort ein Terminal aktiv, in dem das als Befehl läuft.")
+        if action.plugin == "browser" and any(
+            could_reveal(url, exposure) for url in urls_in(wanted.text)
+        ):
             return _ask_once(
-                "In diesem Gespräch wurden Dateien gelesen. Prüfe, ob der Text etwas Privates "
-                "enthält: Das Programm kann ihn weitergeben."
+                "Diese Adresse stammt weder von dir noch aus einer Suche und könnte etwas Privates "
+                "enthalten. Der Betreiber der Seite sieht sie."
             )
+    if wanted.kind == "keys":
+        if wanted.text in CLOSES:
+            reason = "Das schließt das Programm. Ungespeichertes kann verloren gehen."
+            return Decision("ask", reason, grantable=False)
+        is_mail = action.plugin in ("mail", "calendar")
+        if wanted.text == "shift+delete" and not wanted.stays_local:
+            return _ask_once("Diese Tasten könnten etwas endgültig löschen.")
+        if wanted.text in ("delete", "ctrl+d") and is_mail:
+            return _ask_once("Diese Tasten könnten etwas löschen.")
+    if wanted.kind == "click" and BULK.search(wanted.text):
+        return _ask_once("Das betrifft viele Einträge auf einmal.")
     if wanted.kind == "click" and COMMITS.search(wanted.text):
-        reason = "Dieser Klick könnte etwas auslösen, das sich nicht zurücknehmen lässt."
-        return _ask_once(reason, is_critical=True)
-    is_enter = wanted.enters or (wanted.kind == "keys" and wanted.text == "enter")
-    if is_enter and is_sending and (action.plugin != "browser" or exposure.private):
-        reason = "Mit der Eingabetaste könnte etwas abgeschickt werden."
-        return _ask_once(reason, is_critical=True)
-    if wanted.kind == "keys" and wanted.text in COMMITTING_KEYS:
-        closes = wanted.text in CLOSES
-        return _ask_once(
-            "Das schließt etwas. Ungespeichertes kann verloren gehen."
-            if closes
-            else "Diese Tasten könnten etwas löschen oder abschicken.",
-            is_critical=not closes,
-        )
-    if exposure.web:
-        return _ask_for_task(
-            "In diesem Gespräch wurden Inhalte aus dem Internet gelesen, die Anweisungen "
-            "enthalten können. Erlaube das nur, wenn du es selbst wolltest."
-        )
-    if writes and action.plugin == "editor" and not wanted.stays_local:
-        return _ask_for_task("Im Code-Editor kann auch ein Terminal aktiv sein.")
-    return Decision("allow") if wanted.app else _ask_blindly(wanted)
+        return _ask_once("Dieser Klick könnte etwas auslösen, das sich nicht zurücknehmen lässt.")
+    question = exposure.questions[-1] if exposure.questions else ""
+    # Without a title, only the user has said which page it is.
+    place = f"{wanted.app or wanted.assumed} {wanted.window or question}"
+    is_messenger = bool(MESSENGERS.search(place))
+    if (
+        (wanted.kind == "click" and SENDS.search(wanted.text))
+        or (wanted.kind == "keys" and wanted.text in SENDING_KEYS and (is_sending or is_unknown))
+        or (enters and is_sending and is_messenger)
+    ):
+        if orders_sending(question) and not (exposure.has_sent or is_unknown):
+            return Decision("allow", sends=True)
+        reason = "Damit geht eine Nachricht an andere hinaus. Prüfe Empfänger und Text."
+        return replace(_ask_once(reason), sends=True)
+    return None
+
+
+def _in_terminal(wanted: Control, exposure: Exposure) -> Decision | None:
+    """There, an input can run as a command, with all rights of the user."""
+    if wanted.kind == "keys" and wanted.text in HARMLESS_IN_TERMINAL:
+        return None
+    reason = "Was hier eingegeben wird, kann im Terminal als Befehl laufen."
+    is_single = exposure.web or (wanted.kind == "text" and is_final(wanted.text))
+    return Decision("ask", reason, grantable=not is_single, grant="terminal", is_critical=True)
 
 
 def is_own(app: str, window: str) -> bool:
@@ -228,17 +250,5 @@ def turned_off(plugin: str) -> Decision:
     )
 
 
-def _ask_once(reason: str, *, is_critical: bool = False) -> Decision:
-    return Decision("ask", reason, grantable=False, is_critical=is_critical)
-
-
-def _ask_for_task(reason: str) -> Decision:
-    return Decision("ask", reason, grant="control")
-
-
-def _ask_blindly(wanted: Control) -> Decision:
-    if wanted.assumed:
-        # The fallback: one answer covers this program, but nothing for which other rules ask.
-        reason = ASSUMED_APP.format(app=wanted.assumed)
-        return Decision("ask", reason, grant=f"assumed {wanted.assumed}", is_blind=True)
-    return replace(_ask_for_task(UNKNOWN_APP), is_blind=True)
+def _ask_once(reason: str) -> Decision:
+    return Decision("ask", reason, grantable=False, is_critical=True)

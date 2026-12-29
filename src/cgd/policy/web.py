@@ -5,10 +5,18 @@ from collections.abc import Iterator
 from ipaddress import IPv4Address, IPv6Address, IPv6Network, ip_address
 from urllib.parse import SplitResult, urlsplit
 
+from cgd.domain.models import Exposure
+
 PORTS = {"http": 80, "https": 443}
 NAT64 = IPv6Network("64:ff9b::/96")
 IN_TEXT = re.compile(
     r"https?://[^\s<>\"„“”]+|(?<![\w@./-])(?:[\w-]+\.)+[^\W\d_]{2,}(?:/[^\s<>\"„“”]*)?", re.I
+)
+
+# Sites that nobody can use to collect what others have put into an address.
+EVERYDAY = re.compile(
+    r"(?:^|\.)(?:google\.(?:com|de|at|ch)|youtube\.com|bing\.com|duckduckgo\.com|ecosia\.org"
+    r"|startpage\.com|wikipedia\.org|openstreetmap\.org|amazon\.(?:com|de)|bahn\.de)$"
 )
 
 
@@ -59,20 +67,37 @@ def urls_in(text: str) -> Iterator[str]:
         yield url
 
 
-def is_named_site(url: str, question: str) -> bool:
-    """Whether it is only the home page of a site that the user named, as in "Öffne YouTube"."""
-    parts = _split(url)
-    if parts is None or refusal(url) or parts.path not in ("", "/") or parts.query:
+def could_reveal(url: str, exposure: Exposure) -> bool:
+    """Whether a web page may have made the assistant put something private into an address.
+
+    Only the owner of a site sees its addresses, so well-known sites and those that the user has
+    named or found are harmless. Elsewhere, a query or a long code could contain anything.
+    """
+    if not exposure.web or is_known(url, exposure):
         return False
-    labels = (parts.hostname or "").removeprefix("www.").split(".")
-    name = labels[0].replace("-", " ")
-    words = re.sub(r"[-_]", " ", question.casefold())
-    return (
-        len(labels) == 2
-        and not parts.fragment
-        and len(name) > 2
-        and re.search(rf"\b{re.escape(name)}\b", words) is not None
-    )
+    parts = _split(url if "://" in url else f"https://{url}")
+    if parts is None:
+        return True
+    host = (parts.hostname or "").rstrip(".")
+    if EVERYDAY.search(host) or _is_named(host, exposure.questions):
+        return False
+    pieces = [*re.split(r"[/_.-]", parts.path), *host.split(".")]
+    is_long = len(parts.path) > 150 or len(host) > 60
+    return bool(parts.query) or is_long or any(len(piece) > 30 for piece in pieces)
+
+
+def is_known(url: str, exposure: Exposure) -> bool:
+    """Whether the user has typed the address, or a search has found it."""
+    known = {canonical(link) for link in exposure.links}
+    known.update(canonical(link) for text in exposure.questions for link in urls_in(text))
+    return canonical(url) in known
+
+
+def _is_named(host: str, questions: tuple[str, ...]) -> bool:
+    labels = host.split(".")
+    name = labels[-2].replace("-", " ") if len(labels) > 1 else ""
+    words = re.sub(r"[-_]", " ", " ".join(questions).casefold())
+    return len(name) > 2 and re.search(rf"\b{re.escape(name)}\b", words) is not None
 
 
 def _split(url: str) -> SplitResult | None:

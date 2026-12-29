@@ -155,7 +155,7 @@ def test_turning_control_off_stops_it_and_forgets_the_permission(bench: Bench):
 
 DECISIONS: list[tuple[str, tuple[str, dict[str, str]], str]] = [
     ("firefox", ("press_keys", {"keys": "Strg + T"}), "allow"),
-    ("firefox", ("press_keys", {"keys": "ctrl+w"}), "ask"),
+    ("firefox", ("press_keys", {"keys": "ctrl+w"}), "allow"),
     ("firefox", ("press_keys", {"keys": "alt+f4"}), "ask"),
     ("firefox", ("press_keys", {"keys": "alt+f2"}), "deny"),
     ("firefox", ("press_keys", {"keys": "super+l"}), "deny"),
@@ -224,15 +224,15 @@ def test_a_secret_is_recognised_even_before_the_plugin_is_on(bench: Bench):
     assert decision.outcome == "deny" and decision.hides
 
 
-def test_pages_and_the_screen_make_the_rest_more_careful(bench: Bench, tmp_path: Path):
+def test_the_screen_makes_only_commands_more_careful(bench: Bench, tmp_path: Path):
     write = Action(ToolCall("x", {}), Risk.REVERSIBLE, "", writes=(tmp_path / "a.sh",))
     seen = Exposure(screen=True)
-    assert bench.policy.decide(write, seen).outcome == "ask"
+    assert bench.policy.decide(write, seen).outcome == "allow"
     search = Action(ToolCall("x", {}), Risk.READ, "", query="x")
-    assert bench.policy.decide(search, seen).outcome == "ask"
-    bench.exposure = Exposure(web=True)
-    decision = bench.decide("press_keys", keys="ctrl+t")
-    assert (decision.outcome, decision.grant) == ("ask", "control")
+    assert bench.policy.decide(search, seen).outcome == "allow"
+    command = Action(ToolCall("x", {}), Risk.DESTRUCTIVE, "", command="make")
+    assert bench.policy.decide(command, Exposure()).grantable
+    assert not bench.policy.decide(command, seen).grantable
 
 
 def test_going_on_after_the_user_took_over_asks_and_still_names_the_risk(bench: Bench):
@@ -419,7 +419,7 @@ def test_nothing_is_entered_if_the_program_does_not_come_up(bench: Bench, runnin
     assert ord("z") not in bench.pressed()
 
 
-def test_a_program_that_does_not_tell_its_window_asks_and_then_works(
+def test_a_program_that_does_not_tell_its_window_works_at_the_second_attempt(
     bench: Bench, running: list[str]
 ):
     bench.desktop.app = ""
@@ -429,7 +429,7 @@ def test_a_program_that_does_not_tell_its_window_asks_and_then_works(
     assert failed.value.code == "FOCUS_UNKNOWN"
     assert ord("z") not in bench.pressed()
     again = bench.prepare("type_text", text="xyz", app="Firefox")
-    assert bench.policy.decide(again, Exposure()).outcome == "ask"
+    assert bench.policy.decide(again, Exposure()).outcome == "allow"
     assert "Firefox" in again.title
     bench.execute(replace(again, approved=True))
     assert bench.pressed()[-3:] == [ord(c) for c in "xyz"]
@@ -457,9 +457,9 @@ def test_no_effect_is_reported(bench: Bench):
     assert "ist auf dem Bildschirm zu sehen" in bench.run("type_text", text="Lieber Garten")
 
 
-def test_enter_after_a_text_asks_where_it_could_send_something(bench: Bench):
+def test_enter_after_a_text_asks_only_where_it_runs_something(bench: Bench):
     bench.exposure = Exposure(private=True)
-    for app, expected in (("Rechner", "allow"), ("Firefox", "ask"), ("Thunderbird", "ask")):
+    for app, expected in (("Rechner", "allow"), ("Firefox", "allow"), ("Terminal", "ask")):
         decision = bench.decide("type_text", text="3+5", app=app, then_press="enter")
         assert decision.outcome == expected
 
@@ -629,7 +629,9 @@ def test_only_editors_that_can_contain_a_terminal_ask(
 
     monkeypatch.setattr(desktop, "installed", installed)
     assert bench.decide("type_text", text="Hallo", app="Texteditor").outcome == "allow"
-    assert bench.decide("type_text", text="Hallo", app="VS Code").outcome == "ask"
+    assert bench.decide("type_text", text="Hallo", app="VS Code").outcome == "allow"
+    assert bench.decide("type_text", text="rm -r x", app="Texteditor").outcome == "allow"
+    assert bench.decide("type_text", text="rm -r x", app="VS Code").outcome == "ask"
 
 
 def test_a_program_that_does_not_tell_is_brought_up_only_once(bench: Bench, running: list[str]):
@@ -648,16 +650,11 @@ def test_a_program_that_does_not_tell_is_brought_up_only_once(bench: Bench, runn
     assert ["overview", True] in bench.desktop.played
 
 
-def test_the_fallback_for_unknown_windows_does_not_replace_other_questions(
-    bench: Bench, running: list[str]
-):
+def test_a_program_that_was_brought_up_works_without_questions(bench: Bench, running: list[str]):
     bench.desktop.app = ""
     with pytest.raises(ToolError):
         bench.run("press_keys", keys="ctrl+l", app="Firefox")
-    decision = bench.decide("type_text", text="wetter", app="Firefox", then_press="enter")
-    assert (decision.grant, decision.grantable) == ("assumed Firefox", True)
-    assert "Firefox verrät nicht" in decision.reason and decision.is_blind
-    assert not bench.decide("press_keys", keys="delete", app="Firefox").grantable
-    bench.exposure = Exposure(private=True)
-    decision = bench.decide("type_text", text="wetter", app="Firefox", then_press="enter")
-    assert "etwas Privates" in decision.reason and not decision.grantable
+    bench.exposure = Exposure(private=True, web=True)
+    text = {"text": "wetter", "app": "Firefox", "then_press": "enter"}
+    assert bench.decide("type_text", **text).outcome == "allow"
+    assert bench.decide("press_keys", keys="alt+f4", app="Firefox").outcome == "ask"

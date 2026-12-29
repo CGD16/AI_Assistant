@@ -18,7 +18,7 @@ from cgd.domain.models import (
 )
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope
-from cgd.policy.memory import is_credential, revealed
+from cgd.policy.memory import is_credential
 from cgd.policy.plugins import Plugins
 from cgd.storage.store import SqliteStore
 from cgd.tools.memory import Forget, MemoryTools, Remember
@@ -125,18 +125,8 @@ def test_ordinary_facts_are_no_credentials(text: str):
     assert not is_credential(text)
 
 
-def test_only_words_from_the_memory_count_as_revealed():
-    facts = ["Wohnt in Leipzig", "Schwester heißt Anna Beispiel", "Mag kurze Antworten"]
-    assert revealed("Wetter Leipzig morgen", facts, ["Wie wird das Wetter?"]) == ["Leipzig"]
-    assert revealed("Leipziger Wetter", facts, ["Wetter?"]) == ["Leipziger"]
-    assert revealed("Wetter Leipzig", facts, ["Wetter in Leipzig?"]) == []
-    assert revealed("kurze Gedichte in Reimform", facts, ["Such Gedichte"]) == []
-    assert revealed("Anna", facts, ["Suche"]) == ["Anna"]
-
-
 def decide(action: Action, *questions: str, private: bool = False, web: bool = False) -> Decision:
-    memory = ("Wohnt in Leipzig",)
-    return POLICY.decide(action, Exposure(private, web, (), questions, memory))
+    return POLICY.decide(action, Exposure(private, web, (), questions))
 
 
 def test_remembering_needs_a_request_or_approval():
@@ -144,10 +134,10 @@ def test_remembering_needs_a_request_or_approval():
     request = "Merk dir, dass ich in Leipzig wohne"
     assert decide(action, request).outcome == "allow"
     # Only the current question counts, not an earlier one.
+    assert decide(action, request, web=True, private=True).outcome == "allow"
     for decision in (
         decide(action, request, "Und wie wird das Wetter?"),
-        decide(action, request, web=True),
-        decide(action, request, private=True),
+        decide(action, request, "Und wie wird das Wetter?", web=True),
     ):
         assert decision.outcome == "ask" and not decision.grantable
 
@@ -169,13 +159,6 @@ def test_memory_cannot_be_combined_with_other_effects():
         Action(call, Risk.READ, "", remembers="a", query="b"),
     ):
         assert decide(action, "Merk dir a").outcome == "deny"
-
-
-def test_a_search_that_uses_the_memory_asks():
-    action = Action(ToolCall("web_search", {}), Risk.READ, "", query="Wetter Leipzig")
-    decision = decide(action, "Wie wird das Wetter?")
-    assert decision.outcome == "ask" and "Leipzig" in decision.reason and not decision.grantable
-    assert decide(action, "Wie wird das Wetter in Leipzig?").outcome == "allow"
 
 
 def test_remember_change_and_undo(store: SqliteStore):

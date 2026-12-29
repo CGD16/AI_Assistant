@@ -685,7 +685,8 @@ class ControlTools:
                 "Die Schnittstelle für Bedienungshilfen ist an."
                 if found.get("sees_windows")
                 else "Aus: Browser und viele andere Programme verraten CGD nicht, welches Fenster "
-                "vorn ist. CGD fragt dann öfter nach und schließt manche Programme nicht. "
+                "vorn ist. CGD erkennt dann keine Passwortfelder und schließt manche Programme "
+                "nicht. "
                 "Nach dem Einschalten musst du die Programme neu starten.",
             ),
         ]

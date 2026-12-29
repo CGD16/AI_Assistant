@@ -23,7 +23,6 @@ def test_permitting_explicitly(text: str):
     ("text", "is_explicit"),
     [
         ("Nur für diese Aufgabe erlauben.", True),
-        ("Für diese Sitzung erlauben", True),
         ("Ja, für diese Aufgabe.", False),
         ("Erlaube es für die ganze Aufgabe.", True),
         ("Allow for this task", True),
@@ -135,3 +134,8 @@ def test_refusing_in_other_words(text: str):
 )
 def test_similar_sentences_are_no_answer(text: str):
     assert spoken_answer(text) is None
+
+
+@pytest.mark.parametrize("text", ["Für diese Sitzung erlauben", "Du darfst das in dieser Sitzung."])
+def test_for_the_session(text: str):
+    assert spoken_answer(text) == Spoken("session", is_explicit=True)

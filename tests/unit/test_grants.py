@@ -303,11 +303,9 @@ def test_changing_a_protected_file_can_be_undone_until_the_end(bench: Bench):
         client.done.clear()
         client.events.clear()
         o.submit(client, f"{PERMIT} Ändere das Passwort.", Profile.CHAT)
-        steps = await waiting(client)
-        o.decide(client, steps[0].id, "once")
-        await client.finished()
+        await client.finished()  # the grant includes changing, so nothing asks
         assert new in env.read_text()
-        return steps[0].id
+        return next(e.step.id for e in client.events if isinstance(e, p.StepChanged))
 
     async def scenario(o: Orchestrator, client: Client) -> None:
         o.undo(client, await change(o, client))

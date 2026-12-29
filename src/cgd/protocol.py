@@ -40,8 +40,9 @@ class DecideApproval(Wire):
 
     type: Literal["approval.decide"] = "approval.decide"
     step_id: int
-    # task: see StepView.grantable; enable: turns on the plugin that is named in the step
-    decision: Literal["once", "task", "deny", "enable"]
+    # task and session: see StepView.grantable and for_session
+    # enable: turns on the plugin that is named in the step
+    decision: Literal["once", "task", "session", "deny", "enable"]
     approval: Annotated[str, Field(max_length=40)] = ""  # from the step, if the client knows it
     # For this one action. It goes to the program, and is neither saved nor shown to the model.
     secret: Annotated[SecretStr, Field(max_length=500)] = SecretStr("")
@@ -107,6 +108,7 @@ class StepView(Wire):
     undone: bool
     warning: str = ""  # what to look out for before approving
     grantable: bool = False  # approval can be extended to the whole task
+    for_session: bool = False  # and until the conversation is left
     plugin: str = ""  # name of the plugin that has to be turned on
     needs_secret: bool = False  # the user has to enter a password
     approval: str = ""  # stands for this one request

@@ -6,7 +6,7 @@ CGD is a personal AI assistant designed to go beyond traditional chatbot capabil
 
 The long-term vision is to develop an AI system that acts as an intelligent interface between the user and their digital environment.
 
-**Status:** Phases 2 and 3 are complete, Phase 1 almost, and Phases 4 and 7 have begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. It carries out everyday requests by itself and asks before it replaces or deletes anything. If you turn it on, it also operates other programs with mouse and keyboard, and lets go as soon as you touch them yourself. Passwords and other sensitive data stay closed unless you open them for one conversation. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
+**Status:** Phases 2 and 3 are complete, Phase 1 almost, and Phases 4 and 7 have begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. It carries out everyday requests by itself and asks only before something that cannot be taken back, such as deleting or sending. If you turn it on, it also operates other programs with mouse and keyboard, and lets go as soon as you touch them yourself. Passwords and other sensitive data stay closed unless you open them for one conversation. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
 
 ---
 
@@ -511,12 +511,32 @@ The model stays on the GPU after CGD is closed, so that the next start is fast. 
 |---|---|---|
 | Read | `~/Documents`, `~/Downloads`, `~/Desktop/Projekte` and the working directory | `CGD_READ_DIRS='["~/Documents"]'` |
 | Create, copy, move, open | `~/Documents`, `~/Downloads`, `~/Desktop/Projekte` and the working directory `~/cgd-workspace`, at once | `CGD_WRITE_DIRS`, `CGD_WRITE_DIR` |
-| Replace the content of a file, delete | the same folders, only after you approve | |
+| Replace the content of a file | the same folders, at once; can be undone | |
+| Delete, or change more than 10 files with one step | the same folders, only after you approve | |
 | Never, except [for one session](#opening-sensitive-data-for-one-session) | credentials such as `.env`, SSH keys, password files, `.git`, browser data | – |
 
 Every change can be undone, as long as the file has not been changed since. Deleting moves files to the trash of the desktop, and the assistant cannot empty it. An existing file is never replaced by copying or moving. Only folders that may be read can be changed. To make a folder read-only, leave it out of `write_dirs` in `~/.config/cgd/config.toml`, for example `write_dirs = ["~/Documents", "~/Downloads"]`. `.git` folders stay blocked, so the history of your projects cannot be changed.
 
-After web pages were read in a conversation, moving files and creating source code ask as well, because a page can contain instructions. Notes and documents are still saved at once.
+### When CGD asks
+
+What belongs to a plugin that is on runs without questions: reading, searching, navigating, clicking, typing, all ordinary shortcuts, drafts, and creating or changing files. Naming a program or website is enough, for example "Such in Gmail nach der Rechnung und schreib einen Entwurf". CGD asks only here:
+
+| | How long your approval lasts |
+|---|---|
+| Deleting, changing many files or entries at once, buying, publishing, installing, granting permissions | this step |
+| Sending a message to others, unless your request already says so, such as "Schreib Anna … und schick es ab". That covers one message. | this step |
+| Closing a program | this step |
+| Shell commands that change something, and input in a terminal | the task, if you choose so; commands that delete, send or need special rights, and all of them after web pages or the screen were read, are shown one by one |
+| The window in front is unknown, and no program was named | the task or the session |
+| Going on after you have used mouse or keyboard yourself | this step |
+| Passwords and other sensitive data | see [below](#opening-sensitive-data-for-one-session) |
+| A plugin is off | until you turn it off again |
+| Remembering something you did not ask for, and forgetting | this step |
+| After web pages were read: opening an unknown address that carries data, or a page with scripts | this step |
+
+*Für diese Sitzung erlauben* lasts until you leave the conversation, quit CGD, or say "Sperr das wieder". It is not saved.
+
+**What this means:** a web page, an e-mail or a file can contain hidden instructions, and the model might follow them. Clicks, text and changes to files are then no longer stopped by a question, only the steps in the table. Search queries can contain words from your files or from the memory. What sends, deletes or buys is recognised by the labels of buttons and by key combinations, which has gaps: an unlabelled symbol, Enter on a selected button, or a web messenger whose title is not visible. Turn off plugins that you do not need, and use Escape or the mouse to stop CGD.
 
 ### Giving it tasks
 
@@ -582,12 +602,12 @@ When a card asks for approval, you can click or answer aloud: in the conversatio
 | You say | What happens |
 |---|---|
 | "Ja, mach das", "Erlauben", "Du darfst das", "Du hast meine Erlaubnis", "Ich stimme zu", "Leg los", "Das ist in Ordnung" | permits this one step |
-| "Für diese Aufgabe erlauben", "Für diese Sitzung erlauben" | permits steps of this kind until the current task ends, if the card offers it, otherwise only this step. There is no approval for a whole session. |
+| "Für diese Aufgabe erlauben", "Für diese Sitzung erlauben" | permits steps of this kind until the task ends or you leave the conversation, if the card offers it, otherwise only this step |
 | "Nein", "Ablehnen", "Abbrechen", "Du darfst das nicht", "Lieber nicht" | refuses the step; CGD goes on without it |
 | "Stopp" | ends the whole task |
 
 - **Only a clear answer counts.** It can be worded freely and have several sentences, up to 30 words, as long as nothing else is in it. Fixed rules decide, not the language model. "Okay", a question, or a sentence such as "Ja, das Wetter war schön" permits nothing, and the card stays open. An answer that began before the card was visible does not count either.
-- **Critical actions need a click:** deleting, sending, buying, shell commands and input in a terminal, sensitive data, clicks on many selected entries, and changing more than 10 files at once. *Einstellungen → Freigaben per Stimme* permits them by voice as well. Then "Ja" is still not enough, you have to say that you permit it, such as "Erlauben" or "Du darfst das".
+- **Critical actions need a click:** deleting, sending, buying, shell commands and input in a terminal, sensitive data, clicks that affect many entries, and changing more than 10 files at once. *Einstellungen → Freigaben per Stimme* permits them by voice as well. Then "Ja" is still not enough, you have to say that you permit it, such as "Erlauben" or "Du darfst das".
 - **Always a click:** entering passwords and turning on plugins. Refusing works by voice everywhere.
 - **After five minutes** a request can only be permitted with a click (`voice_approval_s` in the configuration file). Refusing by voice still works.
 - Each request can be answered once, whether by click or by voice. The list of actions in the settings shows which of the two it was.
@@ -620,9 +640,9 @@ Older Office formats such as `.doc` and `.xls`, and page images of Office files,
 |---|---|
 | Run a program | At once: the assistant writes Python or Bash code, which runs in a sandbox. |
 | Start an application | At once, as if you had clicked its icon. "Browser" and "Editor" mean the usual ones. |
-| Open a file | At once: source code in the code editor, web pages in the browser, everything else in its default application. Programs are refused. A web page asks first if files or web pages were read in the conversation, because its scripts could send something away. |
-| Open a web page | At once for the home page of a site you name, addresses you typed, and search results. Others ask. |
-| Run a shell command | **Always asks** and shows the command. |
+| Open a file | At once: source code in the code editor, web pages in the browser, everything else in its default application. Programs are refused. A web page asks first if web pages were read in the conversation, because its scripts could send something away. |
+| Open a web page | At once. After web pages were read, an unknown address that could carry data asks. |
+| Run a shell command | At once if it only looks, such as `ls` or `grep`. Everything else asks and shows the command. |
 
 A shell command is for what no other tool can do. It has internet access and works on your real folders, so it cannot be undone. It sees the system and the folders listed above, but no other part of your home directory, and no credentials. It has no administrator rights and is stopped after 120 seconds.
 
@@ -636,7 +656,7 @@ Applications run outside the sandbox with your normal rights.
 
 | Plugin | At first |
 |---|---|
-| Files, internet search, browser, code editor, terminal and commands, other programs | on, with the approvals described above |
+| Files, internet search, browser, code editor, terminal and commands, other programs | on |
 | Email, calendar | off |
 | Mouse and keyboard control | off |
 
@@ -656,7 +676,7 @@ Text longer than 80 characters, with line breaks or with special characters is p
 sudo dnf install python3-gobject pipewire-gstreamer tesseract tesseract-langpack-deu
 ```
 
-So that browsers and other programs tell which window is in front, click *Einschalten* next to *Fenster und Passwortfelder erkennen* in *Einstellungen → Plugins*, and restart these programs. Without this, CGD often cannot tell which program is in front. It then does not recognise password fields and does not close programs with Alt+F4. Before it types into a program that does not tell, it brings it to the front and asks you once. Your answer covers this program until the task ends, except for steps that always need a question. The explanation appears once per task.
+So that browsers and other programs tell which window is in front, click *Einschalten* next to *Fenster und Passwortfelder erkennen* in *Einstellungen → Plugins*, and restart these programs. Without this, CGD often cannot tell which program is in front. It then does not recognise password fields and does not close programs with Alt+F4. A program that you or the assistant named is brought to the front and operated anyway. If no program was named, CGD asks once before it looks at the screen.
 
 **You always have priority.** As soon as you move the mouse, click, scroll or press any key, the assistant lets go, marks the step as *durch dich unterbrochen* and asks before it goes on. Escape, moving the mouse into a corner, *Abbrechen* and the sign in the top bar therefore all work as an emergency stop. It begins only when mouse and keyboard have been untouched for 3 seconds; `control_pause_s` in the configuration file changes this (2 to 30).
 
@@ -664,9 +684,8 @@ GNOME sometimes reports activity although nobody has touched anything. After a s
 
 | | |
 |---|---|
-| At once | looking, scrolling, switching windows, harmless clicks and shortcuts, typing |
-| Asks every time | closing a program, clicks that sound like buying, sending, deleting or permitting, everything in a terminal |
-| Asks once per task | clicks and keys after reading web pages, or if the program in front is unknown |
+| At once | looking, scrolling, switching windows, clicks, shortcuts, typing |
+| Asks | only what is listed under [When CGD asks](#when-cgd-asks) |
 | Never | its own window, password managers, keyrings, banking and ID windows, dialogs of the system, shortcuts that start commands or end the session |
 
 - **Closing** works like the close button: the program is asked to end, and can still ask whether to save. It is never killed.
@@ -693,7 +712,7 @@ Fixed rules decide this, not the language model. A question, a condition, a quot
 
 **Nothing sensitive is saved.** From the moment the assistant has read something sensitive, the conversation only keeps *[Antwort mit sensiblen Daten, nicht gespeichert]* instead of its answers, and the place instead of the content for its actions. When the session ends, the page shows this version too, and the model no longer gets the contents. Backups for undoing are kept in memory and removed.
 
-**What stays closed:** folders outside those you have opened, the data of CGD itself, entering anything in password managers and banking windows (looking is possible), password fields, and dialogs of the system. Programs and commands that the assistant runs never see credentials. Web searches, unknown addresses, new files and typed text ask you first once something sensitive was read, and nothing is added to the memory.
+**What stays closed:** folders outside those you have opened, the data of CGD itself, entering anything in password managers and banking windows (looking is possible), password fields, and dialogs of the system. Programs and commands that the assistant runs never see credentials. Web searches, unknown addresses, new files, commands and typed text ask you first once something sensitive was read, and nothing is added to the memory.
 
 ### Internet search
 
@@ -709,9 +728,9 @@ The container starts again together with Docker until it is stopped. It only acc
 
 | | Without asking | Only after you approve |
 |---|---|---|
-| Search | as long as no files were read in the conversation | afterwards, because the query could contain private data |
-| Read a web page | addresses that you typed or that a search returned | all other addresses, one at a time |
-| Change files | creating and moving; after web content was read, only new notes and documents | replacing and deleting; after web content was read, each change separately |
+| Search | always, except after sensitive data | once sensitive data were read |
+| Read a web page | addresses that you typed, that a search returned, or that carry no data | after web pages were read, unknown addresses with a query or a long code |
+| Change files | creating, moving and replacing | deleting, and more than 10 files at once |
 
 Addresses in the local network are never loaded. The assistant sees the text of a page, without JavaScript, logins or PDF. Search queries reach the search engines, and the pages it opens see your IP address. It is told to name its sources; links that do not occur in any result are pointed out below the answer. Search engines sometimes block automated queries, in which case fewer results are returned.
 
@@ -734,9 +753,8 @@ This applies only here; in the chat, "Hey CGD" is still needed. Everything that 
 
 | | Without asking | Only after you approve |
 |---|---|---|
-| Remember | if your message asks for it; can be undone | if it does not, or if files or web pages were read in the conversation, because they can contain instructions |
+| Remember | if your message asks for it; can be undone | if it does not |
 | Forget | – | always, because it cannot be undone |
-| Search the internet | – | if the query contains a name, noun or number that only the memory contains |
 
 - Passwords, PINs, keys and card numbers are refused, as far as they can be recognised.
 - If CGD claims to have remembered or forgotten something without having done so, a note below the answer points it out.

@@ -27,8 +27,6 @@ SECRET_FILES = re.compile(
     re.VERBOSE | re.IGNORECASE,
 )
 FOLDER_NAMES = {"dokumente": "documents", "heruntergeladenes": "downloads", "projects": "projekte"}
-# Shown or edited, but never executed by opening them.
-PASSIVE = frozenset({"", ".md", ".txt", ".csv", ".docx", ".odt", ".pdf"})
 HARMLESS = re.compile(r"\.env\.(example|sample|template|dist)", re.IGNORECASE)
 
 
