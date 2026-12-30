@@ -6,7 +6,7 @@ CGD is a personal AI assistant designed to go beyond traditional chatbot capabil
 
 The long-term vision is to develop an AI system that acts as an intelligent interface between the user and their digital environment.
 
-**Status:** Phases 2 and 3 are complete, Phase 1 almost, and Phases 4 and 7 have begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. It carries out everyday requests by itself and asks only before something that cannot be taken back, such as deleting or sending. If you turn it on, it also operates any other program with mouse and keyboard, across several windows, uses windows that are already open and starts new tasks there in a new tab, reads on by itself when something does not fit on the screen, checks before each click that it hits what is meant and afterwards whether it had an effect, and lets go as soon as you touch them yourself. Passwords and other sensitive data stay closed unless you open them for one conversation. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
+**Status:** Phases 2 and 3 are complete, Phase 1 almost, and Phases 4, 5 and 7 have begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. It plans larger tasks, and checks amounts, dates and sources of an answer against what it has really read. It carries out everyday requests by itself and asks only before something that cannot be taken back, such as deleting or sending. If you turn it on, it also operates any other program with mouse and keyboard, across several windows, uses windows that are already open and starts new tasks there in a new tab, reads on by itself when something does not fit on the screen, checks before each click that it hits what is meant and afterwards whether it had an effect, and lets go as soon as you touch them yourself. Passwords and other sensitive data stay closed unless you open them for one conversation. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
 
 ---
 
@@ -320,16 +320,17 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 </details>
 
 <details>
-<summary><strong>Phase 5 – Agentic Workflows</strong></summary>
+<summary><strong>Phase 5 – Agentic Workflows</strong> (begun)</summary>
 
 **Objective:** Enable complex multi-step task execution.
 
-- Introduce task planning.
-- Implement stateful workflows.
-- Add specialized agents where necessary.
-- Implement intermediate result handling.
-- Add execution monitoring.
-- Introduce human approval mechanisms.
+- [x] Introduce task planning.
+- [x] Check answers against what was really read before they are shown.
+- [ ] Implement stateful workflows.
+- [ ] Add specialized agents where necessary.
+- [ ] Implement intermediate result handling.
+- [ ] Add execution monitoring.
+- [x] Introduce human approval mechanisms.
 
 **Expected result:** CGD can independently execute structured workflows.
 
@@ -395,7 +396,7 @@ AI_Assistant/
 │   ├── config.py         # settings
 │   ├── protocol.py       # messages between service and clients
 │   ├── domain/           # data models and interfaces
-│   ├── orchestrator/     # conversation flow, tool calls, approvals, session grants
+│   ├── orchestrator/     # conversation flow, plans, checks of answers, approvals, session grants
 │   ├── llm/              # Ollama, GPU access
 │   ├── policy/           # what is allowed: files, web, plugins, sensitive data
 │   ├── tools/            # files, web, sandbox, applications, mouse and keyboard, memory
@@ -563,6 +564,7 @@ Say what you want in everyday language. CGD chooses the tools, a file name, a fi
 | "Öffne Gmail und fass mir die erste Nachricht zusammen" | opens the page, clicks on the mail, and reads it once it is really open; needs [mouse and keyboard control](#operating-programs-with-mouse-and-keyboard) |
 | "Öffne Firefox" | brings the window to the front if Firefox is already open, otherwise starts it; the first needs mouse and keyboard control as well |
 | "Wie lange ist meine Kündigungsfrist?" | finds the passage in your rental agreement and names the document; see [searching](#searching-past-conversations-and-documents) |
+| "Vergleiche alle Rechnungen im Ordner Strom und schreib einen Bericht" | makes a [plan](#planning-and-checking-its-own-answers), reads every file, adds up with a program, writes the report and checks its numbers |
 | "Was hatten wir letzte Woche besprochen?" | looks through your earlier conversations |
 | "Lösch alle Rechnungen in meinen Downloads" | shows the list and waits for your approval |
 
@@ -570,6 +572,22 @@ Say what you want in everyday language. CGD chooses the tools, a file name, a fi
 - Word, OpenDocument and PDF files need LibreOffice. They can be created, but not changed afterwards.
 - If the model claims to have done something without doing it, it is told to really do it. If that does not help, a note below the answer says so.
 - It cannot install software, change system settings, or empty the trash.
+
+### Planning and checking its own answers
+
+CGD plans larger tasks and checks its answers. Everyday requests such as scrolling, opening a tab or reading a mail aloud are not planned, so they begin as fast as before.
+
+- **Plan.** Comparisons, reports, tasks with several sources and tasks with several steps begin with a short internal plan: goal, assumptions, steps, tools, and when to stop. This takes about 5 to 8 seconds. Fixed rules decide whether it is worth it, so other requests do not wait for that decision.
+- **Numbers, dates and times** in an answer have to occur in what CGD has read, in your message or in the output of a program. If one does not, CGD looks it up or calculates it with a program before you see that sentence. Wrong calculations and wrong weekdays are found as well.
+- **Sources.** Files that were only listed, attachments that were not opened, documents that were only read in part, and clicks without a confirmed effect do not count as done. CGD gets the missing part, or says what is missing.
+- **Calculations** run as a small program instead of in the head of the model, except for a single step with small numbers.
+- **Second reading.** After a larger task, or if three or more sources were read, the model also compares its draft with the results once. Meanwhile, you see "prüft die Antwort …" instead of the text.
+
+An answer goes back once, after a larger task at most twice. What is still open then stands at the end of the answer and is read aloud as well, for example "Nicht belegt: 130,50 €".
+
+The plan and the checks of the last 20 answers are under *Einstellungen → Denkprotokoll*. They are never read aloud or saved: they are gone when CGD quits or the conversation is deleted. For answers that involve sensitive data, there are none.
+
+The limits: names and statements without a number are only compared by the model itself, which can overlook something. Numbers in photos and scans are not checked, because only the model sees them. A number also counts as proven if it occurs in the wrong place.
 
 ### Speaking instead of typing
 
@@ -729,7 +747,7 @@ Mouse and keyboard work in every application, not only in browsers: mail program
 - **No endless repeating.** After a failed click, one other way is tried. Then this target is blocked as long as the screen looks the same, also if you say "weiter"; a new request lifts this. After six failed steps, the answer ends and names what did not work.
 - **After an interruption**, "weiter" makes it look at the screen first and continue with the next open step.
 - **What is not in the list** is searched for once more, also in small print. If it is still missing, the model is told to scroll to it or to click by position, and not to click something similar. The same search on the same screen is blocked the second time.
-- **Summaries need the opened text.** If the last step failed, the answer carries a notice that it may only be based on the overview. Texts that were hard to recognise are marked for the model, so that it can say that it is not sure.
+- **Summaries need the opened text.** If a click on an entry opens something in which most of its words are missing, for example because the text was misread, the click counts as not confirmed, and CGD has to compare sender, subject and date first. If the last step failed, the answer carries a notice that it may only be based on the overview. Texts that were hard to recognise are marked for the model, so that it can say that it is not sure.
 - **Gaps:** a video or an animation can look like an effect, so repeating ends later there. Whether a text is a button is only guessed from its wording and from whether it lights up, so a control that does neither can be refused. Entries of a list are recognised by the date or time in their row.
 
 #### Reading what does not fit on the screen
@@ -785,7 +803,7 @@ GNOME sometimes reports activity although nobody has touched anything. After a s
 
 - **Closing** works like the close button: the program is asked to end, and can still ask whether to save. It is never killed.
 - **Passwords, keys, bank and card details** are neither typed nor read out by the assistant, unless you [open them for the session](#opening-sensitive-data-for-one-session). On the screen, it blacks out what it recognises as such before the model sees the picture. If a login needs a password, you type it into the approval card. It goes straight into the password field, for this one time, and neither the model nor any file gets to see it.
-- **What it did** is listed in the settings, with the window but without typed text. *ohne Wirkung* means that a click or key was sent but changed nothing, *nicht ausgeführt* that CGD did not send it. Interruptions and ignored activity show the measured cause, for example `phase`, `reports` and `since_own_event_ms`. GNOME tells neither the device nor how far the mouse moved. The list is kept in `~/.local/share/cgd/actions.jsonl`. Pictures and texts of the screen are not saved, apart from the titles of the windows that were operated.
+- **What it did** is listed in the settings, with the window but without typed text. *ohne Wirkung* means that a click or key was sent but changed nothing, *ausgeführt, nicht bestätigt* that something opened that does not look like what was meant, *nicht ausgeführt* that CGD did not send it. Interruptions and ignored activity show the measured cause, for example `phase`, `reports` and `since_own_event_ms`. GNOME tells neither the device nor how far the mouse moved. The list is kept in `~/.local/share/cgd/actions.jsonl`. Pictures and texts of the screen are not saved, apart from the titles of the windows that were operated.
 - The recognition of credentials, risky buttons and confidential windows works by their texts and has gaps. Do not leave anything on the shared screen that must not be seen.
 
 ### Opening sensitive data for one session
@@ -898,6 +916,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Reading, creating, moving, changing and deleting files, with undo | Works |
 | Carrying out tasks in several steps, with file names and applications chosen by itself | Works |
 | Creating Word, Excel, OpenDocument and PDF files | Works |
+| Planning larger tasks, checking answers against what was read | New; tried with the real model on test files, clicks only with a stand-in for GNOME |
 | System status, shell commands | Works; commands that change something need approval |
 | Internet search and reading web pages, with sources | Works |
 | Running programs in a sandbox, starting applications | Works |
@@ -923,7 +942,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Knowing and operating several windows | New, not yet tested in a real GNOME session |
 | Opening sensitive data for one session | New |
 | Loading the model onto the GPU on start | New |
-| Planned workflows, proactive assistance, camera, video, smart home | Planned, Phases 5 to 8 |
+| Workflows that survive a restart, proactive assistance, camera, video, smart home | Planned, Phases 5 to 8 |
 
 Known limits: PDF files on the internet cannot be read yet, only downloaded ones.
 

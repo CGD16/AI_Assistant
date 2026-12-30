@@ -507,8 +507,11 @@ function startTask(task) {
 }
 
 function showThinking(thinking) {
-  active.note.textContent = thinking === "limit"
-    ? "Denklimit erreicht, antwortet jetzt direkt …" : "denkt nach …";
+  active.note.textContent = {
+    limit: "Denklimit erreicht, antwortet jetzt direkt …",
+    planning: "plant …",
+    checking: "prüft die Antwort …",
+  }[thinking] ?? "denkt nach …";
 }
 
 let renderPending = false;
@@ -881,6 +884,7 @@ function showPreferences({ avatar, voice_critical }) {
 async function openSettings(place) {
   $("settings-error").textContent = "";
   openMenu(false);
+  $("traces").open = false; // opening it loads the newest
   $("settings").showModal();
   await refreshPlugins();
   if (!place) return;
@@ -911,6 +915,23 @@ async function savePreferences() {
   if (problem) refreshStatus(); // shows again what is really saved
   else showPreferences(chosen);
 }
+
+/** Plan and checks of the last answers. Only loaded when somebody wants to see them. */
+$("traces").addEventListener("toggle", async () => {
+  if (!$("traces").open) return;
+  const traces = await api("/api/traces");
+  const items = (traces ?? []).map((trace) => {
+    const item = el("li");
+    item.append(
+      el("time", "", new Date(trace.at).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })),
+      withoutFiles(trace.question).slice(0, 120),
+      ...trace.entries.map(({ kind, text }) => el("small", "cause", `${kind}: ${text}`)),
+    );
+    return item;
+  });
+  $("traces").querySelector("ul").replaceChildren(...(items.length ? items
+    : [el("li", "", traces ? "Noch nichts." : "Keine Verbindung zum Dienst.")]));
+});
 
 async function refreshPlugins() {
   const found = await api("/api/plugins");

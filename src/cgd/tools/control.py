@@ -958,6 +958,8 @@ class ControlTools:
                 has_acted = output.code == "NO_STATE_CHANGE"
                 outcome = "ohne Wirkung" if has_acted else "nicht ausgeführt"
                 cause = output.code
+            elif output.code == "UNCONFIRMED":
+                outcome, cause = "ausgeführt, nicht bestätigt", output.code
             return output
         except Interrupted as e:
             outcome, cause = "durch Nutzer unterbrochen", f"{e.code} {e.cause}".strip()
@@ -1166,6 +1168,14 @@ class ControlTools:
             self._attempts.add(wanted.kind, goal, place, seen, is_clear=is_futile)
         effect, is_failed = self._effect(arguments, spot, is_futile=is_futile, is_same=is_same)
         code = "NO_STATE_CHANGE" if is_futile else ""
+        if spot and spot.is_entry and not is_same and not self._shows(spot.label):
+            # Something has opened, but nothing there says that it is what was meant.
+            code = "UNCONFIRMED"
+            effect = (
+                f"ausgeführt, aber „{spot.label}“ steht nirgends in der neuen Ansicht. "
+                "[UNCONFIRMED] Vielleicht ist etwas anderes offen, oder der Text war falsch "
+                "erkannt. Vergleiche Absender, Betreff und Datum, bevor du daraus berichtest."
+            )
         may_save = spot is not None or wanted.enters or wanted.text in ("enter", "ctrl+s")
         done = [i.text for i in self._view.items if says_saved(i.text)] if may_save else []
         if message := next((text for text in done if letters(text) not in earlier), ""):
@@ -1180,6 +1190,19 @@ class ControlTools:
             )
         text = f"{action.title}: {effect}{output.text}"
         return replace(output, text=text, code=code, is_failed=is_failed)
+
+    def _shows(self, label: str) -> bool:
+        """Whether something of an entry can be read in the newest view or the title."""
+        view = self._view
+        if view is None or not can_be_found(label):
+            return True  # nothing to compare
+        if view.find(label):
+            return True
+        # Programs shorten and wrap what they show, so most of the longer words are enough.
+        words = {w for word in label.split() if len(w := letters(word)) > 3}
+        texts = [self._focus().title, *(item.text for item in view.items)]
+        seen = "".join(map(letters, texts))
+        return not words or sum(word in seen for word in words) * 2 > len(words)
 
     def _is_gone(self, label: str) -> bool:
         view = self._view

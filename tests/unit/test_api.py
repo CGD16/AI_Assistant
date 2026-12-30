@@ -392,6 +392,8 @@ def test_the_settings_show_the_state_of_the_index(tmp_path: Path):
 
 def test_plugins_are_switched_only_by_the_user(client: TestClient):
     assert client.get("/api/plugins").status_code == 401
+    assert client.get("/api/traces").status_code == 401
+    assert client.get("/api/traces", headers=BEARER).json() == []
     assert client.put("/api/plugins/control", json={"is_on": True}).status_code == 401
     control: ControlTools = client.app.state.control  # type: ignore[attr-defined]
     states = client.get("/api/plugins", headers=BEARER).json()["plugins"]

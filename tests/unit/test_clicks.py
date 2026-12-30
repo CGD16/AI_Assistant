@@ -225,11 +225,22 @@ def test_the_loop_of_the_first_mail_ends_after_two_attempts(desk: Desk):
 
 def test_an_opened_mail_is_a_success(desk: Desk):
     desk.run("look_at_screen")
-    texts = ["Last night the government said", "that ships and planes were sent"]
+    texts = ["The US Struck", "Cuba: Last night the government said"]
     desk.on_click(lambda: setattr(desk.desktop, "texts", texts))
     output = desk.run("click", target=SUBJECT)
     assert not output.is_failed and not output.code and "government" in output.text
     assert desk.log.latest(1)[0]["outcome"] == "erledigt"
+
+
+def test_something_else_that_opens_is_no_proof(desk: Desk):
+    """The picture has changed, but the text may have been misread, or the list has moved."""
+    desk.run("look_at_screen")
+    desk.on_click(lambda: setattr(desk.desktop, "texts", ["Dein Paket kommt", "Hallo, morgen"]))
+    output = desk.run("click", target=SUBJECT)
+    assert output.code == "UNCONFIRMED" and not output.is_failed
+    entry = desk.log.latest(1)[0]
+    assert (entry["outcome"], entry["cause"]) == ("ausgeführt, nicht bestätigt", "UNCONFIRMED")
+    assert "nirgends in der neuen Ansicht" in output.text.splitlines()[0]
 
 
 def test_what_lights_up_under_the_pointer_is_no_effect(desk: Desk):

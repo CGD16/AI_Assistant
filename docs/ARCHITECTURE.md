@@ -574,6 +574,17 @@ flowchart TD
 | 6. Workflow | Model or user | `start_task` tool or an explicit command; also *forced by code* when a turn exceeds its step limit |
 | 7. Reject or escalate | Policy engine only | Risk class, scope, taint |
 
+**Implemented: planning and checking** (`orchestrator/reasoning.py`, `domain/reflection.py`, `domain/evidence.py`). This is a layer around the agent loop, not the workflow runner of phase 5: a plan is neither saved nor resumed.
+
+- `needs_plan` decides with patterns, for the reason given above. Only then, one more request asks for a plan as JSON. It has the same system prompt, tools and history as the task, so Ollama reuses its cache: first token after 0.4 s, 5 to 8 s in all **[M]**. The plan follows the question as a message of the assistant. It is no evidence and grants nothing, since the policy only looks at messages of the user. Without a usable plan after 15 s, the task begins without one.
+- `_write` shows text without numbers at once and sentences with numbers when `Checker` has found nothing. For larger tasks, and if a gap is already known from the steps, the whole draft is held back, so that speech output never reads something that is then withdrawn.
+- `Evidence` collects amounts, dates and times from the question, the conversation and all results. German and English spellings and rounded values are equal. Lines marked with (?) are kept apart. The check only applies if something was read for this answer, as general knowledge has no source here.
+- Equations and weekdays are computed, with or without sources.
+- A click on an entry has the code `UNCONFIRMED` if the fingerprint has changed, but neither the new view nor the title shows most of the words of the entry. It then does not count as done, neither in the action log nor for the answer.
+- After a larger task or three sources, the model reviews its draft once, as JSON: first the state of every part of the question, then problems. An empty result takes 0.5 s **[M]**. Without the list of parts, it overlooked in a test that one of three bills did not exist **[M]**.
+- A draft goes back once, twice for larger tasks. It stays in the context together with a note that the user has not seen it. Without that, the model answered "Die Fristen wurden korrigiert" **[M]**. What remains is added to the answer, so that it is also spoken.
+- Traces are kept in memory for the last 20 answers (`GET /api/traces`), and not at all if the answer knows something sensitive. Deleting a conversation deletes its traces.
+
 ### 8.3 Task lifecycle
 
 ```mermaid
@@ -1517,6 +1528,7 @@ AI_Assistant/
 │   │   ├── service.py        # submit, cancel, resume
 │   │   ├── loop.py           # agent loop, Phase 2
 │   │   ├── context.py        # prompt budget and order
+│   │   ├── reasoning.py      # plan, checks of the answer, trace
 │   │   └── workflow.py       # Phase 5
 │   ├── llm/
 │   │   ├── gateway.py        # profiles, usage

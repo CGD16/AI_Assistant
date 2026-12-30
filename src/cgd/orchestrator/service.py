@@ -4,12 +4,13 @@ import logging
 import re
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from secrets import token_hex
-from typing import Literal
+from typing import Any, Literal
 
 from cgd import protocol as p
 from cgd.config import Settings
@@ -63,6 +64,7 @@ from cgd.domain.ports import (
     Policy,
     Toolbox,
 )
+from cgd.domain.reflection import needs_plan
 from cgd.orchestrator.context import (
     IMAGE_TOKENS,
     LIST_WINDOWS,
@@ -74,6 +76,27 @@ from cgd.orchestrator.context import (
     step_messages,
     transcript,
     turns_to_summarise,
+)
+from cgd.orchestrator.reasoning import (
+    ASK_FOR_PLAN,
+    ASK_FOR_REVIEW,
+    KEPT_TRACES,
+    PLAN_SECONDS,
+    PLAN_TOKENS,
+    REVIEW_SECONDS,
+    REVIEW_TOKENS,
+    Checker,
+    Finding,
+    Trace,
+    after_correction,
+    correction,
+    deserves_review,
+    plan_messages,
+    plan_schema,
+    read_plan,
+    read_review,
+    releasable,
+    review_schema,
 )
 from cgd.orchestrator.session_grants import (
     ANSWER_NOT_SAVED,
@@ -143,6 +166,7 @@ MISSES = frozenset(
     }
 )  # fmt: skip
 MISSES_IN_A_ROW = 2
+CORRECTIONS = 1  # of an answer that does not fit what was read; one more for larger tasks
 # These change the situation or show it completely, so a click may work again afterwards.
 RECOVERS = frozenset({"press_keys", "type_text", "read_all", "switch_to_app"})
 MISS_LIMIT = "MISS_LIMIT"
@@ -212,11 +236,20 @@ class _Running:
     has_sent: bool = False  # a message; the next one asks
     resumes: bool = False  # what was stopped in the last answer
     refused: set[str] = field(default_factory=set[str])  # exact calls the user has refused
+    draft: str = ""  # written, but not shown yet
+    is_held: bool = False  # nothing more is shown before the whole answer was checked
+    checker: Checker | None = None  # for what was read so far
+    trace: Trace | None = None
     start: float = field(default_factory=time.monotonic)
     first_text_s: float | None = None
     stats: p.Stats | None = None
     finished: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task[None] | None = None
+
+    @property
+    def answer(self) -> str:
+        """Since the last step, including what the user does not see yet."""
+        return self.view.text + self.draft
 
 
 class Orchestrator:
@@ -254,6 +287,7 @@ class Orchestrator:
         self._clients: dict[Send, int | None] = {}
         self._running: dict[int, _Running] = {}
         self._summarising: dict[int, asyncio.Task[None]] = {}
+        self._traces: deque[Trace] = deque(maxlen=KEPT_TRACES)  # never saved
         self._closing = False
 
     async def aclose(self) -> None:
@@ -268,6 +302,10 @@ class Orchestrator:
             await r.finished.wait()
         for session_id in self._grants:
             self._grants.end(session_id, "CGD beendet")
+
+    def traces(self) -> Sequence[Trace]:
+        """How the last answers came about, as far as there is something to tell, newest first."""
+        return tuple(reversed(self._traces))
 
     def sessions(self) -> Sequence[SessionInfo]:
         return self._store.sessions(limit=100)
@@ -535,6 +573,8 @@ class Orchestrator:
         self._end_grants(session_id, "Gespräch gelöscht")
         self._offers.pop(session_id, None)
         self._store.delete_session(session_id)
+        kept = [trace for trace in self._traces if trace.session_id != session_id]
+        self._traces = deque(kept, maxlen=KEPT_TRACES)
         for client, attached in list(self._clients.items()):
             if attached == session_id:
                 self.attach(client, None)
@@ -556,12 +596,21 @@ class Orchestrator:
         self, running: _Running, context: tuple[Message, ...], profile: Profile
     ) -> None:
         """Let the model work until it answers without requesting another tool."""
+        trace = Trace(running.ref.session_id, datetime.now(UTC), running.view.question)
+        running.trace = trace
+        known = context  # the plan is no evidence
+        reason = needs_plan(running.view.question)
+        if reason:
+            context = (*context, *await self._plan(running, context, reason))
         running.free_tokens = self._input_limit(profile) - cost(context)
+        corrections = CORRECTIONS + bool(reason)
+        is_reviewed = False
         is_reminded = False
+        redo: tuple[Message, ...] = ()  # an old draft, until there is a new one
         reminder: tuple[Message, ...] = ()
         for number in range(MAX_ROUNDS + 1):
             messages = (*context, *step_messages(running.steps), *reminder)
-            reminder = ()  # afterwards, the calls that it caused speak for themselves
+            reminder = redo  # afterwards, the calls that a hint caused speak for themselves
             free = running.free_tokens - cost(step_messages(running.steps))
             is_full = number == MAX_ROUNDS or free < MIN_RESULT_TOKENS * 2
             # Whoever goes on calling after that would only repeat the same refusal.
@@ -571,14 +620,51 @@ class Orchestrator:
                 running.notices.append("Zu umfangreich: Die Aufgabe ist vielleicht unvollständig.")
             tools = () if last else self._toolbox.schemas
             request = ChatRequest(self._system, messages, profile, tools)
+            checker = Checker(
+                running.view.question,
+                known,
+                running.steps,
+                datetime.now().date(),
+                is_large=bool(reason),
+            )
+            running.checker = checker
+            # Known gaps have to be named, so such an answer is checked before it is heard.
+            running.is_held = bool(reason) or checker.is_risky()
             calls = await self._generate(running, request)
             hint = "" if calls or last or is_reminded else _reminder(running, context)
             if hint:
                 is_reminded = True
-                reminder = (Message("assistant", running.view.text), Message("user", hint))
-                self._text_added(running, "\n\n")
+                reminder = (Message("assistant", running.answer), Message("user", hint))
+                trace.add("Hinweis", hint)
+                if running.is_held:
+                    running.draft = ""
+                else:
+                    self._release(running)
+                    self._text_added(running, "\n\n")
                 continue
-            if last or not calls:
+            if calls and not last:
+                self._release(running)
+            else:
+                found = checker.findings(running.answer)
+                problems = [finding.text for finding in found]
+                if not (last or problems or is_reviewed) and deserves_review(
+                    running.steps, is_large=bool(reason)
+                ):
+                    is_reviewed = True
+                    draft = Message("assistant", running.answer)
+                    problems = await self._review(running, (*messages, draft))
+                if problems and corrections and not last:
+                    corrections -= 1
+                    trace.add("Prüfung", "\n".join(problems))
+                    told = correction(problems, running.view.text)
+                    draft = Message("assistant", running.answer)
+                    reminder = (draft, Message("user", told))
+                    note = after_correction(running.view.question, running.view.text)
+                    redo = (draft, Message("user", note))
+                    running.draft = ""
+                    continue
+                self._release(running)
+                self._report(running, found, is_checked=checker.has_evidence)
                 break
             text = running.view.text
             for call in calls[:MAX_CALLS_PER_ROUND]:
@@ -625,18 +711,111 @@ class Orchestrator:
             self._text_added(running, f"\n\n{asked}")
             self._offers[running.ref.session_id] = offer
 
+    # Planning and checking
+
+    async def _plan(
+        self, running: _Running, context: tuple[Message, ...], reason: str
+    ) -> tuple[Message, ...]:
+        """Think before a larger task. Without a usable plan, the task begins all the same."""
+        self._thinking(running, "planning")
+        tools = [schema.name for schema in self._toolbox.schemas]
+        messages = (*context, Message("user", ASK_FOR_PLAN))
+        text, seconds = await self._ask_model(
+            messages, plan_schema(tools), PLAN_TOKENS, PLAN_SECONDS
+        )
+        plan = read_plan(text, tools)
+        assert running.trace
+        if plan is None:
+            running.trace.add("Plan", f"Kein brauchbarer Plan ({reason}).")
+            return ()
+        lines = [f"Anlass: {reason} ({seconds:.1f} s)", *plan.lines()]
+        running.trace.add("Plan", "\n".join(lines))
+        return plan_messages(plan)
+
+    async def _review(self, running: _Running, messages: tuple[Message, ...]) -> list[str]:
+        """Let the model compare its draft with the results. Only for larger tasks."""
+        self._thinking(running, "checking")
+        question = running.view.question[:500]
+        text, seconds = await self._ask_model(
+            (*messages, Message("user", ASK_FOR_REVIEW.format(question=question))),
+            review_schema(),
+            REVIEW_TOKENS,
+            REVIEW_SECONDS,
+        )
+        problems = read_review(text, running.answer)
+        assert running.trace
+        if problems is None:
+            running.trace.add("Gegenlesen", "Nicht möglich.")
+        elif not problems:
+            running.trace.add("Gegenlesen", f"Nichts gefunden ({seconds:.1f} s).")
+        return problems or []
+
+    async def _ask_model(
+        self, messages: tuple[Message, ...], schema: dict[str, Any], tokens: int, seconds: float
+    ) -> tuple[str, float]:
+        """An internal question. With the same beginning as the task, it costs little time."""
+        request = ChatRequest(
+            self._system, messages, Profile.TOOLS, self._toolbox.schemas, schema, tokens
+        )
+        start = time.monotonic()
+        text = ""
+        try:
+            async with (
+                asyncio.timeout(seconds),
+                aclosing(self._model.stream(request)) as events,
+            ):
+                async for event in events:
+                    if isinstance(event, TextDelta):
+                        text += event.text
+        except (ModelError, TimeoutError) as e:
+            log.info("An internal question was not answered: %s", type(e).__name__)
+            text = ""
+        return text, time.monotonic() - start
+
+    def _report(self, running: _Running, found: list[Finding], *, is_checked: bool) -> None:
+        """What could not be cleared up belongs to the answer, so that it is read aloud as well."""
+        assert running.trace
+        if found:
+            notices = "\n".join(finding.notice for finding in found)
+            self._text_added(running, f"\n\n{notices}")
+            running.trace.add("Offen", notices)
+        elif is_checked:
+            running.trace.add("Ergebnis", "Zahlen, Daten und Quellen passen zu den Schritten.")
+
+    def _write(self, running: _Running, text: str) -> None:
+        """Show what the model writes, but sentences with numbers only once they are checked."""
+        running.draft += text
+        if running.is_held or not (end := releasable(running.draft)):
+            return
+        passage = running.draft[:end]
+        line = running.view.text.rpartition("\n")[2]  # "Montag, " may already be shown
+        if (
+            running.checker
+            and any(c.isdigit() for c in passage)
+            and not running.checker.is_fine(line + passage)
+        ):
+            running.is_held = True
+            return
+        running.draft = running.draft[end:]
+        self._text_added(running, passage)
+
+    def _release(self, running: _Running) -> None:
+        if draft := running.draft:
+            running.draft = ""
+            self._text_added(running, draft)
+
     async def _generate(self, running: _Running, request: ChatRequest) -> list[ToolCall]:
         calls: list[ToolCall] = []
         async with aclosing(self._model.stream(request)) as events:
             async for event in events:
                 match event:
-                    case ThinkingDelta() if running.view.thinking == "no":
+                    case ThinkingDelta() if running.view.thinking not in ("running", "limit"):
                         self._thinking(running, "running")
                     case ThinkingStopped():
                         self._thinking(running, "limit")
                         running.notices.append("Denklimit erreicht: Bitte prüfe das Ergebnis.")
                     case TextDelta(text=text):
-                        self._text_added(running, text)
+                        self._write(running, text)
                     case ToolCallRequested(call=call):
                         calls.append(call)
                     case Finished():
@@ -921,8 +1100,14 @@ class Orchestrator:
                 details = None if _knows_secrets(running) else error
                 log.error("Answer failed: %s", type(error).__name__, exc_info=details)
                 running.notices.append("Interner Fehler, Details stehen im Protokoll.")
+        if state is TaskState.FAILED and running.is_held and running.draft.strip():
+            running.notices.append("Dieser Text wurde nicht mehr geprüft.")
+        if state is not TaskState.CANCELLED or not running.is_held:
+            self._release(running)
         text = running.view.text
         knows = _knows_secrets(running)
+        if running.trace and running.trace.entries and not knows:
+            self._traces.append(running.trace)
         try:
             saved = ANSWER_NOT_SAVED if knows and text.strip() else text
             self._store.finish_turn(running.ref, saved, state)
@@ -1146,7 +1331,7 @@ def _only_asked(running: _Running) -> bool:
     ):
         return False  # then the user really has to decide, or there is no more to see
     has_read = any(s.call.name == READ_ALL and s.state is StepState.OK for s in used)
-    text = running.view.text
+    text = running.answer
     return asks_to_look(text) or (is_unfinished(text) and not has_read)
 
 
@@ -1158,7 +1343,7 @@ def _only_opened(running: _Running) -> bool:
         and all(name in OPENING | LOOKING for name in done)
         and all(step.state is StepState.OK for step in running.steps)
         and asks_for_input(running.view.question)
-        and not running.view.text.rstrip().endswith("?")  # something is missing, so it asks
+        and not running.answer.rstrip().endswith("?")  # something is missing, so it asks
     )
 
 
@@ -1167,7 +1352,7 @@ def _only_described(running: _Running) -> bool:
     used = [s for s in running.steps if s.call.name in CONTROLS or s.call.name in OPENING]
     is_free = all(s.state in (StepState.OK, StepState.ERROR) for s in used)
     is_stuck = any(s.code == RETRY_LIMIT for s in used)
-    return bool(used) and is_free and not is_stuck and only_describes(running.view.text)
+    return bool(used) and is_free and not is_stuck and only_describes(running.answer)
 
 
 def _is_unread(running: _Running) -> bool:
@@ -1189,13 +1374,13 @@ def _was_stopped(steps: Sequence[Step]) -> bool:
 
 
 def _only_claimed(running: _Running, context: Sequence[Message]) -> bool:
-    if only_announces(running.view.text, bool(running.steps)):
+    if only_announces(running.answer, bool(running.steps)):
         return True
     if running.steps:
         return False
     # "Where did you save it?" is answered truthfully without another call.
     is_first = not any(m.role == "tool" for m in context)
-    text = running.view.text
+    text = running.answer
     return claims_to_have_looked(text) or (is_first and claims_to_act(text))
 
 

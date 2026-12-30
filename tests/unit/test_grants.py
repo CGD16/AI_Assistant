@@ -398,7 +398,7 @@ def test_no_tool_leaves_its_contents_in_the_database(bench: Bench):
             await asyncio.sleep(0.01)
         assert client.last(p.TaskFinished).state is TaskState.COMPLETED
 
-    bench.run([[READS], [Requested(c) for c in calls], [SAYS]], scenario)
+    bench.run([[READS], [Requested(c) for c in calls], [SAYS], [SAYS]], scenario)
     assert len(bench.store.turns(1)[0].steps) == len(calls) + 1
     assert SECRET not in bench.saved()
 

@@ -129,7 +129,7 @@ class ActiveTask(Wire):
     question: str
     steps: list[StepView] = []
     text: str = ""  # since the last step
-    thinking: Literal["no", "running", "limit"] = "no"
+    thinking: Literal["no", "running", "limit", "planning", "checking"] = "no"
 
 
 class GrantView(Wire):
@@ -160,7 +160,7 @@ class TaskStarted(Wire):
 class Thinking(Wire):
     type: Literal["task.thinking"] = "task.thinking"
     task_id: int
-    thinking: Literal["running", "limit"]
+    thinking: Literal["running", "limit", "planning", "checking"]
 
 
 class TextAdded(Wire):
@@ -274,6 +274,20 @@ class ActionView(Wire):
     outcome: str
     source: Literal["", "click", "voice"] = ""  # how the user has decided
     cause: str = ""  # why it failed or was interrupted, for finding false alarms
+
+
+class TraceEntry(Wire):
+    kind: str
+    text: str
+
+
+class TraceView(Wire):
+    """Plan and checks of an answer, for finding mistakes. Never saved."""
+
+    session_id: int
+    at: datetime
+    question: str
+    entries: list[TraceEntry]
 
 
 class PluginsView(Wire):

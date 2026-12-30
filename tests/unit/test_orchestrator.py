@@ -1062,6 +1062,7 @@ def test_only_opening_a_program_is_not_enough(
 
     notices: list[str | None] = []
     desktop = FakeDesktop(["0"], "Rechner")
+    desktop.on_play = lambda events: setattr(desktop, "texts", ["3+5 = 8"])
     run(store, model, scenario, desktop)
     assert "nur geöffnet" in model.requests[2].messages[-1].content
     assert ["key", ord("3"), 1] in desktop.played and notices == [None]
@@ -1438,7 +1439,8 @@ def test_the_loop_ends_and_going_on_does_not_begin_it_again(store: SqliteStore, 
     look = request("look_at_screen")
     clicks = [click_on(FIRST, view) for view in (1, 2, 3, 3, 3)]
     says = [TextDelta("Die Nachricht kommt von Post factum."), END]
-    model = FakeModel(look, *clicks, says, look, click_on(FIRST, 4), says)
+    # The second time, it is told once that the last click is no proof, and insists.
+    model = FakeModel(look, *clicks, says, look, click_on(FIRST, 4), says, says)
 
     async def scenario(o: Orchestrator) -> None:
         client = Client()
@@ -1456,6 +1458,7 @@ def test_the_loop_ends_and_going_on_does_not_begin_it_again(store: SqliteStore, 
     assert all(s.state is StepState.ERROR for s in first.steps[1:])
     assert ["NO_STATE_CHANGE" in r for r in results] == [True, True, *[False] * 3]
     assert "MISS_LIMIT" in results[2] and all("RETRY_LIMIT" in r for r in results[3:])
+    assert "zählt nicht als erledigt" in model.requests[-1].messages[-1].content
     asked = next(m for m in reversed(model.requests[7].messages) if m.role == "user")
     assert "nächsten offenen Schritt" in asked.content
     assert "gesperrt" in second.steps[1].result

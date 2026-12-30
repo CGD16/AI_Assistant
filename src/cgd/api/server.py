@@ -211,6 +211,18 @@ def create_app(
             await asyncio.to_thread(plugins.turn, plugin, switch.is_on)
         return plugins_view()
 
+    @app.get("/api/traces", dependencies=protected)
+    async def traces() -> list[p.TraceView]:
+        return [
+            p.TraceView(
+                session_id=t.session_id,
+                at=t.at,
+                question=t.question,
+                entries=[p.TraceEntry(kind=kind, text=text) for kind, text in t.entries],
+            )
+            for t in orchestrator.traces()
+        ]
+
     @app.get("/api/control", dependencies=protected)
     async def control_checks() -> list[p.CheckView]:
         """What the mouse and keyboard control needs, and what is missing."""
