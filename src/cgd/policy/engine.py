@@ -6,7 +6,7 @@ from cgd.domain.models import Action, Decision, Exposure, Risk
 from cgd.domain.orders import orders_store
 from cgd.policy.commands import is_final, only_looks
 from cgd.policy.control import control, turned_off
-from cgd.policy.files import FileScope, display
+from cgd.policy.files import FileScope, display, outermost
 from cgd.policy.plugins import RECALL, Plugins
 from cgd.policy.secrets import for_saving
 from cgd.policy.web import could_reveal, is_known, refusal
@@ -154,7 +154,7 @@ class AssistantPolicy:
             return NOT_ENABLED
         if only_looks(action.command) and not exposure.sensitive:
             return Decision("allow")
-        places = ", ".join(map(display, self._scope.write_dirs))
+        places = ", ".join(map(display, outermost(self._scope.write_dirs)))
         reason = (
             "Der Befehl hat Internetzugang, liest deine freigegebenen Ordner und kann Dateien "
             f"dauerhaft ändern oder löschen in: {places}. Das lässt sich nicht rückgängig machen."

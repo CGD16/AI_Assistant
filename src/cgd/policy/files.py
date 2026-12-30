@@ -26,7 +26,11 @@ SECRET_FILES = re.compile(
     """,
     re.VERBOSE | re.IGNORECASE,
 )
-FOLDER_NAMES = {"dokumente": "documents", "heruntergeladenes": "downloads", "projects": "projekte"}
+FOLDER_NAMES = {
+    "desktop": "desktop", "schreibtisch": "desktop", "dokumente": "documents",
+    "heruntergeladenes": "downloads", "projects": "projekte", "musik": "music",
+    "bilder": "pictures", "fotos": "pictures", "öffentlich": "public", "vorlagen": "templates",
+}  # fmt: skip
 HARMLESS = re.compile(r"\.env\.(example|sample|template|dist)", re.IGNORECASE)
 
 
@@ -66,6 +70,15 @@ class FileScope:
         """Names above a permitted directory do not matter: the user chose that directory."""
         return [path.relative_to(d) for d in self.read_dirs if path.is_relative_to(d)]
 
+    def is_hidden(self, path: Path) -> bool:
+        """Whether it belongs to the hidden entries of the home directory: SSH keys, browser data
+        and the settings of programs. No grant opens them, only a permitted folder of its own."""
+        home = resolve(Path.home())
+        roots = [d for d in self.read_dirs if path.is_relative_to(d)]
+        return bool(roots) and all(
+            d == home and path != d and path.relative_to(d).parts[0].startswith(".") for d in roots
+        )
+
     def _is_opened(self, path: Path, *, write: bool) -> bool:
         if self._grant is None or not self._grant.covers(path.name):
             return False
@@ -90,12 +103,12 @@ class FileScope:
     def refusal(self, path: Path, *, write: bool = False) -> str | None:
         """Why access is refused, or None. The path must have been resolved before."""
         is_closed = self.is_protected(path) and not self._is_opened(path, write=write)
-        if is_closed or path.is_relative_to(self.private_dir):
+        if is_closed or self.is_hidden(path) or path.is_relative_to(self.private_dir):
             return f"{display(path)} ist geschützt (Zugangsdaten oder private Daten)."
         allowed = self.write_dirs if write else self.read_dirs
         if not any(path.is_relative_to(root) for root in allowed):
             kind = "Ändern" if write else "Lesen"
-            places = ", ".join(map(display, allowed))
+            places = ", ".join(map(display, outermost(allowed)))
             return f"{display(path)} liegt außerhalb der Ordner zum {kind}: {places}"
         if write and any(
             d.is_relative_to(path) for d in (*self.read_dirs, *self.write_dirs, self.private_dir)
@@ -109,6 +122,14 @@ def resolve(path: Path) -> Path:
     return path.expanduser().resolve()
 
 
+def outermost(folders: Iterable[Path]) -> list[Path]:
+    """Without the folders that are inside another one of them."""
+    folders = list(folders)
+    return [f for f in folders if not any(f != o and f.is_relative_to(o) for o in folders)]
+
+
 def display(path: Path) -> str:
     home = Path.home()
+    if path == home:
+        return "~"
     return f"~/{path.relative_to(home)}" if path.is_relative_to(home) else str(path)

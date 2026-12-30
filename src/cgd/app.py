@@ -29,7 +29,7 @@ from cgd.llm.gateway import ModelGateway
 from cgd.llm.ollama import OllamaModel
 from cgd.orchestrator.service import Orchestrator
 from cgd.policy.engine import AssistantPolicy
-from cgd.policy.files import FileScope, display
+from cgd.policy.files import FileScope, display, outermost
 from cgd.policy.plugins import RECALL, Plugins
 from cgd.speech.recognition import SpeechRecognizer
 from cgd.speech.synthesis import SpeechSynthesizer
@@ -60,9 +60,9 @@ def system_prompt(settings: Settings, scope: FileScope) -> str:
     return prompt(
         "system",
         name=settings.assistant_name,
-        read_dirs=", ".join(map(display, scope.read_dirs)),
+        read_dirs=", ".join(map(display, outermost(scope.read_dirs))),
         write_dir=display(scope.write_dir),
-        write_dirs=", ".join(map(display, scope.write_dirs)),
+        write_dirs=", ".join(map(display, outermost(scope.write_dirs))),
     )
 
 

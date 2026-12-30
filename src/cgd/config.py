@@ -40,8 +40,20 @@ def _default_profiles() -> dict[Profile, ProfileSettings]:
 
 
 def _default_dirs() -> list[Path]:
+    """The whole home directory. Its usual folders are named as well: they can be meant without
+    the way to them, and cannot be deleted themselves."""
     home = Path.home()
-    return [home / "Documents", home / "Downloads", home / "Desktop" / "Projekte"]
+    names = [
+        "Desktop",
+        "Documents",
+        "Downloads",
+        "Music",
+        "Pictures",
+        "Videos",
+        "Public",
+        "Templates",
+    ]
+    return [home, *(home / name for name in names), home / "Desktop" / "Projekte"]
 
 
 class Settings(BaseSettings):

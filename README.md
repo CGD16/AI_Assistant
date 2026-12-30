@@ -514,11 +514,12 @@ The model stays on the GPU after CGD is closed, so that the next start is fast. 
 
 | | Default | Setting |
 |---|---|---|
-| Read | `~/Documents`, `~/Downloads`, `~/Desktop/Projekte` and the working directory | `CGD_READ_DIRS='["~/Documents"]'` |
-| Create, copy, move, open | `~/Documents`, `~/Downloads`, `~/Desktop/Projekte` and the working directory `~/cgd-workspace`, at once | `CGD_WRITE_DIRS`, `CGD_WRITE_DIR` |
+| Read | everything in your home folder, with all subfolders | `CGD_READ_DIRS='["~/Documents"]'` |
+| Create, copy, move, open | the same, at once. Without a named folder, new files go to `~/cgd-workspace` | `CGD_WRITE_DIRS`, `CGD_WRITE_DIR` |
 | Replace the content of a file | the same folders, at once; can be undone | |
 | Delete, or change more than 10 files with one step | the same folders, only after you approve | |
-| Never, except [for one session](#opening-sensitive-data-for-one-session) | credentials such as `.env`, SSH keys, password files, `.git`, browser data | – |
+| Never, except [for one session](#opening-sensitive-data-for-one-session) | credentials such as `.env`, password files, `.git` | – |
+| Never | hidden files and folders directly in your home folder, such as `~/.ssh`, `~/.config` and `~/.zshrc`: SSH keys, browser data and settings of programs | – |
 
 Every change can be undone, as long as the file has not been changed since. Deleting moves files to the trash of the desktop, and the assistant cannot empty it. An existing file is never replaced by copying or moving. Only folders that may be read can be changed. To make a folder read-only, leave it out of `write_dirs` in `~/.config/cgd/config.toml`, for example `write_dirs = ["~/Documents", "~/Downloads"]`. `.git` folders stay blocked, so the history of your projects cannot be changed.
 

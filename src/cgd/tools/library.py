@@ -17,7 +17,7 @@ from pathlib import Path
 from cgd.domain.errors import ModelError, StorageError, ToolError
 from cgd.domain.passages import LENGTH, MAX_PASSAGES, of_document
 from cgd.domain.ports import Archive, Embedder
-from cgd.policy.files import FileScope
+from cgd.policy.files import FileScope, outermost
 from cgd.policy.secrets import without_secrets
 from cgd.tools.documents import SEARCHABLE, DocumentReader
 from cgd.tools.files import SKIPPED_DIRS, read_text
@@ -166,7 +166,7 @@ class Library:
     def _files(self) -> Iterator[tuple[Path, tuple[int, int]]]:
         """Without hidden folders and without following links."""
         kinds = TEXTS | SEARCHABLE if shutil.which("bwrap") else TEXTS
-        for root in self._scope.read_dirs:
+        for root in outermost(self._scope.read_dirs):
             for folder, folders, names in os.walk(root):
                 if self._should_stop:
                     return

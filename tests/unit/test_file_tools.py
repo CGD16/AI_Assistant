@@ -23,7 +23,7 @@ from cgd.tools.memory import MemoryTools
 from cgd.tools.recall import RecallTools
 from cgd.tools.registry import ToolRegistry
 from cgd.tools.sandbox import Sandbox
-from cgd.tools.system import SystemTools
+from cgd.tools.system import RunCommand, SystemTools
 from cgd.tools.web import WebTools
 
 
@@ -321,6 +321,25 @@ def test_commands_only_reach_permitted_folders(bench: Bench):
     assert "lesbar" in text and "geheim" not in text and "fremd" not in text
     assert bench.files()["c.txt"] == "neu\n"
     assert not (bench.docs / "d.txt").exists() and ".ssh" not in text
+
+
+def test_commands_do_not_see_the_hidden_entries_of_the_home_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    work = tmp_path / "work"
+    for folder in (work, tmp_path / ".var", tmp_path / "Bilder"):
+        folder.mkdir()
+    (tmp_path / ".var/a").write_text("geheim")
+    (tmp_path / ".zshrc").write_text("geheim")
+    (tmp_path / "Bilder/a.txt").write_text("lesbar")
+    tools = SystemTools(FileScope([tmp_path], work, tmp_path / ".data", [tmp_path]))
+    script = "cd ~; cat Bilder/a.txt .var/a .zshrc; echo x >> .zshrc; echo neu > Bilder/b.txt"
+    action = tools.prepare(ToolCall("run_command", {}), RunCommand(command=script))
+    text = tools.execute(action, lambda: False).text
+    assert "lesbar" in text and "geheim" not in text
+    assert (tmp_path / ".zshrc").read_text() == "geheim"
+    assert (tmp_path / "Bilder/b.txt").read_text() == "neu\n"
 
 
 @pytest.mark.parametrize(

@@ -13,7 +13,7 @@ from pydantic import Field
 
 from cgd.domain.errors import ToolError
 from cgd.domain.models import Action, Origin, Risk, ToolCall, ToolOutput
-from cgd.policy.files import FileScope, is_secret
+from cgd.policy.files import FileScope, is_secret, outermost
 from cgd.tools.arguments import Arguments
 from cgd.tools.sandbox import LIMITS, run_limited
 
@@ -93,15 +93,19 @@ class SystemTools:
         return [*command, "--chdir", str(self._scope.write_dir), "--"]
 
     def _secrets(self) -> Iterator[Path]:
-        for top in self._scope.read_dirs:
+        for top in outermost(self._scope.read_dirs):
             for root, folders, files in os.walk(top):
+                closed: set[str] = set()
                 for name in (*folders, *files):
                     # Only the name counts: the user has permitted the folders above.
-                    if _is_secret(name):
+                    if _is_secret(name) or (
+                        name.startswith(".") and self._scope.is_hidden(Path(root, name))
+                    ):
+                        closed.add(name)
                         path = Path(root, name)
                         if path.exists() and not path.is_symlink():
                             yield path
-                folders[:] = [f for f in folders if not _is_secret(f)]
+                folders[:] = [f for f in folders if f not in closed]
             if self._scope.private_dir.is_relative_to(top) and self._scope.private_dir.exists():
                 yield self._scope.private_dir
 

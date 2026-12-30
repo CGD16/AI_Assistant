@@ -35,7 +35,12 @@ MAX_READ_CHARS = 8000
 MAX_ENTRIES = 200
 MAX_HITS = 40
 SEARCH_SECONDS = 10
-SKIPPED_DIRS = frozenset({"node_modules", ".venv", "venv", "__pycache__", ".cache", ".tox"})
+SKIPPED_DIRS = frozenset(
+    {
+        "node_modules", ".venv", "venv", "__pycache__", ".cache", ".tox", "site-packages",
+        "miniconda3", "anaconda3", "miniforge3",
+    }
+)  # fmt: skip
 
 WITHHELD = "geschützte Einträge ausgeblendet"
 

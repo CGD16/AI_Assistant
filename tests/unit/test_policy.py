@@ -4,10 +4,12 @@ from typing import Any
 
 import pytest
 
+from cgd.config import Settings
+from cgd.domain.grants import Grant
 from cgd.domain.models import Action, Control, Decision, Exposure, Risk, ToolCall
 from cgd.domain.orders import orders_sending, orders_store
 from cgd.policy.engine import AssistantPolicy
-from cgd.policy.files import FileScope, is_secret
+from cgd.policy.files import FileScope, is_secret, outermost
 from cgd.policy.plugins import Plugins
 from cgd.policy.web import canonical, refusal, urls_in
 
@@ -198,6 +200,37 @@ def test_folders_may_be_named_without_their_place(tmp_path: Path):
     assert scope.locate("../x") == tmp_path / "x"
     (work / "Dokumente").mkdir()
     assert scope.locate("Dokumente/a.md") == work / "Dokumente/a.md"
+
+
+def test_the_whole_home_directory_without_its_hidden_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for name in ("CGD_READ_DIRS", "CGD_WRITE_DIRS", "CGD_WRITE_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    settings = Settings()
+    (tmp_path / "Desktop").mkdir()
+    data = tmp_path / ".local/share/cgd"
+    scope = FileScope(settings.read_dirs, settings.write_dir, data, settings.write_dirs)
+    for name in ("a.txt", "Desktop/FAU/a.txt", "Docker/a.yml", "Pictures/a.png", "neu/.gitignore"):
+        assert scope.refusal(tmp_path / name) is None
+        assert scope.refusal(tmp_path / name, write=True) is None
+    assert scope.refusal(tmp_path) is None
+    for name in (".", "Desktop", "Desktop/Projekte", "Documents", "cgd-workspace"):
+        assert scope.refusal(tmp_path / name, write=True)
+    # Not even with a grant for the session, unlike a protected file in a project.
+    opened = scope.opened(Grant(can_change=True))
+    for name in (".ssh/id_rsa", ".config/x/Cookies", ".mozilla/a", ".zshrc", ".var/app/x", ".neu"):
+        for write in (False, True):
+            assert "geschützt" in (opened.refusal(tmp_path / name, write=write) or "")
+    assert scope.refusal(tmp_path / "Desktop/x/.env")
+    assert opened.refusal(tmp_path / "Desktop/x/.env") is None
+    assert scope.refusal(Path("/etc/passwd"))
+    assert scope.locate("Schreibtisch/a.txt") == tmp_path / "Desktop/a.txt"
+    assert outermost(scope.read_dirs) == [tmp_path]
+    # A hidden folder that the user has named is open.
+    named = FileScope([tmp_path, tmp_path / ".notizen"], settings.write_dir, data)
+    assert named.refusal(tmp_path / ".notizen/a.md") is None
 
 
 @pytest.mark.parametrize(
