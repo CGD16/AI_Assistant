@@ -28,7 +28,7 @@ from cgd.domain.models import (
     ToolCallRequested,
     ToolOutput,
 )
-from cgd.llm.fake import FakeModel
+from cgd.llm.fake import FakeEmbedder, FakeModel
 from cgd.orchestrator.context import IMAGE_TOKENS
 from cgd.orchestrator.service import MAX_ROUNDS, Orchestrator, fitting
 from cgd.policy.engine import AssistantPolicy
@@ -43,6 +43,7 @@ from cgd.tools.desktop import App, DesktopTools
 from cgd.tools.fake_desktop import FakeDesktop
 from cgd.tools.files import FileTools
 from cgd.tools.memory import MemoryTools
+from cgd.tools.recall import RecallTools
 from cgd.tools.registry import ToolRegistry
 from cgd.tools.sandbox import Sandbox
 from cgd.tools.system import SystemTools
@@ -141,6 +142,7 @@ def run(
             MemoryTools(store),
             SystemTools(scope),
             ControlTools(desktop or FakeDesktop(), plugins, ActionLog(config.data_dir / "log"), 3),
+            RecallTools(store, FakeEmbedder(is_installed=False), scope),
         )
         orchestrator = Orchestrator(
             model,

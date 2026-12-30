@@ -6,7 +6,7 @@ from cgd.domain.models import Action, Decision, Exposure, Risk
 from cgd.policy.commands import is_final, only_looks
 from cgd.policy.control import control, turned_off
 from cgd.policy.files import FileScope, display
-from cgd.policy.plugins import Plugins
+from cgd.policy.plugins import RECALL, Plugins
 from cgd.policy.secrets import for_saving
 from cgd.policy.web import could_reveal, is_known, refusal
 
@@ -78,6 +78,7 @@ class AssistantPolicy:
             action.url,
             action.command,
             action.inspects,
+            action.recalls,
             action.reads or action.writes,
             action.control,
         )
@@ -94,6 +95,9 @@ class AssistantPolicy:
         if action.command:
             return self._command(action, exposure)
         if action.inspects:
+            allowed = action.risk is Risk.READ and not action.app
+            return Decision("allow") if allowed else NOT_ENABLED
+        if action.recalls:
             allowed = action.risk is Risk.READ and not action.app
             return Decision("allow") if allowed else NOT_ENABLED
         if action.remembers or action.forgets:
@@ -158,7 +162,9 @@ class AssistantPolicy:
 def _plugins(action: Action) -> list[str]:
     """What has to be turned on. Applications count in addition to the files they show."""
     needed: list[str] = []
-    if action.reads or action.writes:
+    if action.recalls:
+        needed.append(RECALL)
+    if action.reads or action.writes or action.recalls == "documents":
         needed.append("files")
     if action.command:
         needed.append("terminal")

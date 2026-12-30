@@ -204,12 +204,12 @@ In use today:
 | Mouse, keyboard and screen | GNOME RemoteDesktop portal, PipeWire, Tesseract | Operates programs and reads the text on the screen |
 | App window | PySide6 with Qt WebEngine | Shows the interface in its own window |
 | Sandbox | bubblewrap, systemd | Runs programs without internet or access to personal files |
+| Search by words and meaning | SQLite FTS5, multilingual-e5-small with ONNX Runtime | Finds past conversations and passages of documents, on the processor |
 
 Planned:
 
 | Component | Technology | Phase |
 |---|---|---|
-| Semantic search | sqlite-vec, Qwen3-Embedding | 4 |
 | Document processing | Docling | 4 |
 | External tools | MCP, Playwright | 5 |
 | Smart home | Home Assistant | 8 |
@@ -309,10 +309,10 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 
 - [x] Implement working memory.
 - [x] Remember and forget on request, with a view to change and delete everything.
-- [ ] Search past conversations.
-- [ ] Integrate a vector database.
-- [ ] Build a RAG pipeline.
-- [ ] Add semantic retrieval.
+- [x] Search past conversations.
+- [x] Store vectors, in SQLite instead of a separate vector database.
+- [x] Build a RAG pipeline for the user's documents.
+- [x] Add semantic retrieval.
 - [ ] Implement memory consolidation.
 
 **Expected result:** Context-aware conversations across multiple sessions.
@@ -558,6 +558,8 @@ Say what you want in everyday language. CGD chooses the tools, a file name, a fi
 | "Welche Termine habe ich morgen im Kalender?" | opens the calendar, scrolls through the whole day by itself and then answers; needs the calendar plugin and [mouse and keyboard control](#operating-programs-with-mouse-and-keyboard) |
 | "Öffne Gmail und fass mir die erste Nachricht zusammen" | opens the page, clicks on the mail, and reads it once it is really open; needs [mouse and keyboard control](#operating-programs-with-mouse-and-keyboard) |
 | "Öffne Firefox" | brings the window to the front if Firefox is already open, otherwise starts it; the first needs mouse and keyboard control as well |
+| "Wie lange ist meine Kündigungsfrist?" | finds the passage in your rental agreement and names the document; see [searching](#searching-past-conversations-and-documents) |
+| "Was hatten wir letzte Woche besprochen?" | looks through your earlier conversations |
 | "Lösch alle Rechnungen in meinen Downloads" | shows the list and waits for your approval |
 
 - Python, JSON, TOML and shell files with syntax errors are not saved; the assistant has to correct them first. Libraries that a Python program needs but that are missing are pointed out. Whether a program does what you want is not guaranteed.
@@ -664,7 +666,7 @@ Applications run outside the sandbox with your normal rights.
 
 | Plugin | At first |
 |---|---|
-| Files, internet search, browser, code editor, terminal and commands, other programs | on |
+| Files, internet search, searching conversations and documents, browser, code editor, terminal and commands, other programs | on |
 | Email, calendar | off |
 | Mouse and keyboard control | off |
 
@@ -846,13 +848,35 @@ This applies only here; in the chat, "Hey CGD" is still needed. Everything that 
 - Passwords, PINs, keys and card numbers are refused, as far as they can be recognised.
 - If CGD claims to have remembered or forgotten something without having done so, a note below the answer points it out.
 - A deleted entry and its earlier versions are removed from the database file. The conversation in which you said it is not changed; delete it separately.
-- There is room for about 9,000 characters, because every entry is part of every conversation. CGD does not search past conversations yet, and it cannot remind you at a certain time.
+- There is room for about 9,000 characters, because every entry is part of every conversation. It cannot remind you at a certain time.
+
+### Searching past conversations and documents
+
+CGD finds earlier conversations and passages of your documents, by words and by meaning: "Was kostet die Wohnung?" also finds "Kaltmiete 640 Euro". Install the model for this once (135 MB):
+
+```bash
+python cgd.py get-search
+```
+
+Without it, CGD searches by words only. The model runs on the processor and needs no internet access and no GPU memory.
+
+| | What is searched |
+|---|---|
+| Conversations | All saved ones except the current one, also those from before this function existed. They can be limited to a period. |
+| PDF, Word, Excel, PowerPoint, OpenDocument, RTF, e-books, e-mails, notebooks | Up to 50 MB each, in the folders that the assistant may read |
+| Text, Markdown, LaTeX and web pages | Up to 1 MB each; larger ones are mostly data |
+
+- **The index is built in the background**, beginning about 20 seconds after the start, and updated every 10 minutes while CGD runs. *Einstellungen → Plugins* shows how far it is.
+- **Stays out:** files with credentials, hidden folders, linked files and source code. Passwords, keys, IBANs and card numbers inside other documents are removed as far as they can be recognised, so they cannot be found this way.
+- **Nothing asks:** searching only reads. The switch *Gespräche & Dokumente durchsuchen* turns it off and deletes the index of the documents. Turning off the files does the same.
+- **Not found:** the contents of scans and photos, for scans only the file name. A document counts with its first 300 passages, about 300,000 characters, and the index holds about 50,000 passages, the newest documents first.
+- The search always returns the closest passages, even if none fits. The assistant has to judge that, so check important answers in the document it names. English documents are found less reliably with German questions.
 
 ### Stored data
 
-Conversations and the memory are stored unencrypted in `~/.local/share/cgd/cgd.db`. The same folder contains the switches of the plugins, the list of actions on the desktop, and the permission of GNOME for remote control, which is deleted when you turn the control off.
+Conversations, the memory and the search index, which contains the text of your documents, are stored unencrypted in `~/.local/share/cgd/cgd.db`. The same folder contains the switches of the plugins, the list of actions on the desktop, and the permission of GNOME for remote control, which is deleted when you turn the control off.
 
-Conversations are deleted with the × next to a conversation in the sidebar, or with `/löschen` in the terminal. This removes the text from the database file as well, together with the backups for undoing changes. Files the assistant created or changed stay as they are, copies of added files are only deleted if you choose so, and what was remembered stays in the memory. Only you can delete conversations; the assistant has no tool for it. Backups of the computer and snapshots of the file system are not covered.
+Conversations are deleted with the × next to a conversation in the sidebar, or with `/löschen` in the terminal. This removes the text from the database file and the search index as well, together with the backups for undoing changes. Files the assistant created or changed stay as they are, copies of added files are only deleted if you choose so, and what was remembered stays in the memory. Only you can delete conversations; the assistant has no tool for it. If a later conversation quoted the deleted one in an answer, that answer stays until you delete the later one too. Backups of the computer and snapshots of the file system are not covered.
 
 The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -883,12 +907,12 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Approving by voice, in free wording | New, tested with synthetic speech |
 | Hands-free conversation mode with a face | Works |
 | Remembering and forgetting on request | Works |
-| Searching past conversations and documents | Open, Phase 4 |
+| Searching past conversations and documents by words and meaning | New, tested with the real models on made-up conversations and documents |
 | Plugins with switches and rights | Works |
 | Operating programs with mouse and keyboard, closing them | Works; clicks confirmed on a real 4K screen at 133 %, automated tests use a stand-in for GNOME |
 | Reading whole windows by scrolling and unfolding | New, tested with a stand-in for GNOME, and with the real model on a simulated calendar |
-| Clicks bound to their view, with a limit for each step | New, tested with a stand-in for GNOME, and with the real model on a simulated appointment form |
-| New tabs and documents in open windows, for every kind of program | New, tested with a stand-in for GNOME, and with the real model on a simulated desktop |
+| Clicks bound to their view, with a limit for each step | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
+| New tabs and documents in open windows, for every kind of program | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
 | Using open windows again, starting programs through the search of GNOME | New, tested with a stand-in for GNOME |
 | Knowing and operating several windows | New, not yet tested in a real GNOME session |
 | Opening sensitive data for one session | New |

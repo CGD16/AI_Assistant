@@ -1,4 +1,4 @@
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Callable, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Protocol
 
@@ -22,6 +22,7 @@ from cgd.domain.models import (
     Turn,
     TurnRef,
 )
+from cgd.domain.passages import Area, Hit, Passage
 
 
 class ChatModel(Protocol):
@@ -148,4 +149,66 @@ class Memory(Protocol):
 
     def delete_fact(self, fact_id: int) -> None:
         """Remove a fact and its earlier versions without leaving traces."""
+        ...
+
+
+class Embedder(Protocol):
+    """Turns texts into vectors that are close to each other if the meaning is similar."""
+
+    @property
+    def name(self) -> str:
+        """Vectors of different models cannot be compared."""
+        ...
+
+    @property
+    def is_installed(self) -> bool: ...
+
+    def of_passages(self, texts: Sequence[str]) -> Sequence[bytes]: ...
+
+    def closest(
+        self, query: str, vectors: Sequence[tuple[int, bytes]], limit: int
+    ) -> Sequence[tuple[int, float]]:
+        """The ids of the closest vectors with their similarity, the best first."""
+        ...
+
+
+class Archive(Protocol):
+    """Past conversations and the user's documents. Implemented by the same store."""
+
+    def conversations(
+        self, since: datetime | None, until: datetime | None, without_turn: int | None, limit: int
+    ) -> Sequence[SessionInfo]:
+        """Those that were active in a period, without the one that the turn belongs to."""
+        ...
+
+    def turns(self, session_id: int) -> Sequence[Turn]: ...
+
+    def find_words(self, area: Area, words: Sequence[str], limit: int) -> Sequence[int]:
+        """Passages with any of the words, the best first. Each has three letters or more."""
+        ...
+
+    def vectors(self, area: Area, model: str) -> Sequence[tuple[int, bytes]]: ...
+
+    def hits(self, ids: Sequence[int]) -> Sequence[Hit]: ...
+
+    def without_vector(self, model: str, limit: int) -> Sequence[tuple[int, str]]: ...
+
+    def save_vectors(self, model: str, vectors: Mapping[int, bytes]) -> None: ...
+
+    def documents(self) -> Mapping[str, tuple[int, int]]:
+        """Path, time of the last change in nanoseconds, and size of all that are known."""
+        ...
+
+    def save_document(
+        self, path: str, modified_ns: int, size: int, found: Sequence[Passage], problem: str = ""
+    ) -> None:
+        """Replace what is known of a document in one step."""
+        ...
+
+    def remove_documents(self, paths: Iterable[str]) -> None:
+        """Forget these documents without leaving traces."""
+        ...
+
+    def passage_counts(self) -> tuple[int, int, int]:
+        """Documents that were read, their passages, and all passages without a vector."""
         ...

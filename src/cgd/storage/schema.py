@@ -1,4 +1,14 @@
-from sqlalchemy import CheckConstraint, Column, ForeignKey, Index, Integer, MetaData, Table, Text
+from sqlalchemy import (
+    CheckConstraint,
+    Column,
+    ForeignKey,
+    Index,
+    Integer,
+    LargeBinary,
+    MetaData,
+    Table,
+    Text,
+)
 
 metadata = MetaData()
 
@@ -86,5 +96,35 @@ facts = Table(
     CheckConstraint("(replaced_by IS NULL) = (replaced_at IS NULL)", name="replaced_has_time"),
     Index("ix_facts_task", "task_id"),
     Index("ix_facts_replaced_by", "replaced_by"),
+    sqlite_autoincrement=True,
+)
+
+documents = Table(
+    "documents",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("path", Text, nullable=False, unique=True),
+    Column("modified_ns", Integer, nullable=False),
+    Column("size", Integer, nullable=False),
+    Column("problem", Text, nullable=False),  # why it could not be read; empty: it could
+    sqlite_autoincrement=True,
+)
+
+# Derived from messages and documents. The words are indexed in the virtual table `passage_words`,
+# which triggers keep up to date.
+passages = Table(
+    "passages",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("task_id", Integer, ForeignKey("tasks.id", ondelete="CASCADE")),
+    Column("document_id", Integer, ForeignKey("documents.id", ondelete="CASCADE")),
+    Column("place", Text, nullable=False),
+    Column("text", Text, nullable=False),
+    Column("vector", LargeBinary),
+    Column("model", Text),  # that made the vector
+    CheckConstraint("(task_id IS NULL) != (document_id IS NULL)", name="one_source"),
+    Index("ix_passages_task", "task_id"),
+    Index("ix_passages_document", "document_id"),
+    Index("ix_passages_model", "model"),
     sqlite_autoincrement=True,
 )

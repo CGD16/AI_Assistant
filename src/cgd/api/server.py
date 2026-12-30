@@ -2,7 +2,7 @@ import asyncio
 import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Generator
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from importlib.resources import files
 from typing import Any
 
@@ -21,7 +21,7 @@ from cgd.config import Settings
 from cgd.domain.errors import RequestError, SpeechError, StorageError, ToolError
 from cgd.domain.models import Fact
 from cgd.orchestrator.service import Orchestrator
-from cgd.policy.plugins import PLUGINS, Plugins
+from cgd.policy.plugins import PLUGINS, RECALL, Plugins
 from cgd.speech.listening import NameListener
 from cgd.speech.recognition import MAX_SECONDS, SAMPLE_RATE, SpeechRecognizer
 from cgd.speech.synthesis import MAX_CHARACTERS, SpeechSynthesizer
@@ -29,6 +29,7 @@ from cgd.tools import window_extension
 from cgd.tools.action_log import ActionLog
 from cgd.tools.attachments import Attachments
 from cgd.tools.control import ControlTools, show_windows
+from cgd.tools.library import Library
 from cgd.tools.memory import MemoryTools
 
 log = logging.getLogger(__name__)
@@ -61,17 +62,22 @@ def create_app(
     control: ControlTools,
     actions: ActionLog,
     prepare_model: Callable[[], Coroutine[Any, Any, None]] | None = None,
+    library: Library | None = None,
 ) -> FastAPI:
     preferences_file = settings.data_dir / "preferences.json"
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         loading = asyncio.create_task(prepare_model()) if prepare_model else None
+        if library:
+            library.start()
         yield
         if loading:
             loading.cancel()
         await orchestrator.aclose()
         await asyncio.to_thread(control.close)
+        if library:
+            await asyncio.to_thread(library.close)
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     # Rejects foreign host names that a website has pointed at 127.0.0.1 (DNS rebinding).
@@ -173,8 +179,16 @@ def create_app(
         return {"deleted": True}
 
     def plugins_view() -> p.PluginsView:
+        states = plugins.states()
+        if library:
+            with _problems():
+                status = library.status()
+            states = [
+                replace(s, hint=f"{s.hint} {status}".strip()) if s.id == RECALL else s
+                for s in states
+            ]
         return p.PluginsView(
-            plugins=[p.PluginView.model_validate(asdict(s)) for s in plugins.states()],
+            plugins=[p.PluginView.model_validate(asdict(s)) for s in states],
             actions=[p.ActionView.model_validate(a) for a in actions.latest(SHOWN_ACTIONS)],
         )
 

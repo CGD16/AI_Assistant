@@ -139,6 +139,7 @@ class Action:
     replaces: bool = False  # the content of an existing file
     command: str = ""  # shell command that runs with the user's real folders
     inspects: bool = False  # only looks at the state of the computer
+    recalls: Literal["", "conversations", "documents"] = ""  # what is searched in the index
     is_active: bool = False  # the file to open contains scripts that will run
     control: Control | None = None
     plugin: str = ""  # which plugin the affected application belongs to

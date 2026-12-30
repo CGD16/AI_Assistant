@@ -92,11 +92,21 @@ def test_only_one_process_and_private_directory(tmp_path: Path):
     SqliteStore(data).close()
 
 
+def is_declared(_: object, name: str | None, *__: object) -> bool:
+    return not (name or "").startswith("passage_words")
+
+
 def test_migrations_produce_the_declared_schema(tmp_path: Path):
     SqliteStore(tmp_path).close()
     engine = create_engine(f"sqlite:///{tmp_path / 'cgd.db'}")
     with engine.connect() as db:
-        assert compare_metadata(MigrationContext.configure(db), metadata) == []
+        # Alembic cannot describe virtual tables and the tables that belong to them.
+        assert (
+            compare_metadata(
+                MigrationContext.configure(db, opts={"include_object": is_declared}), metadata
+            )
+            == []
+        )
     engine.dispose()
 
 

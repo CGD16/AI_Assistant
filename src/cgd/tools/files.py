@@ -198,7 +198,7 @@ class FileTools:
                 f"Dateien mit der Endung {suffix} kann ich nicht erstellen. "
                 "Möglich sind Textformate, .docx, .odt, .pdf und .xlsx."
             )
-        old_text = "" if is_new or suffix in COMPOSED else _read_text(path)
+        old_text = "" if is_new or suffix in COMPOSED else read_text(path)
         # A file that was already broken may be repaired in several steps.
         was_valid = is_new or problem(old_text, suffix) is None
         if permitted and was_valid and (error := problem(content, suffix)):
@@ -230,7 +230,7 @@ class FileTools:
             # The policy says so, and that the user can open it.
             title = f"Datei ändern: {display(path)}"
             return Action(call, Risk.REVERSIBLE, title, writes=(path,), replaces=True)
-        return self._prepare_write(call, path, _edited(_read_text(path), arguments))
+        return self._prepare_write(call, path, _edited(read_text(path), arguments))
 
     def _prepare_delete(self, call: ToolCall, paths: list[Path]) -> Action:
         # Inside a folder that is deleted as well, nothing is left to do.
@@ -280,7 +280,7 @@ class FileTools:
                 data = compose(content, suffix) if suffix in COMPOSED else content.encode()
                 return self._write(action, data, save_undo) + _hint(action.writes[0], content)
             case EditFile():
-                text = _edited(_read_text(action.writes[0]), arguments)
+                text = _edited(read_text(action.writes[0]), arguments)
                 return self._write(action, text.encode(), save_undo)
             case CreateFolder():
                 return self._create_folder(action.writes[0], save_undo)
@@ -305,7 +305,7 @@ class FileTools:
             if path.stat().st_size > MAX_TEXT_BYTES:
                 text = _part_of_large(path, arguments.start_line)
                 return ToolOutput(text, Origin.PRIVATE)
-            text = _read_text(path)
+            text = read_text(path)
         return ToolOutput(_part_of(text, arguments.start_line), Origin.PRIVATE)
 
     def _list(self, path: Path) -> str:
@@ -371,7 +371,7 @@ class FileTools:
             if path.suffix.lower() in SEARCHABLE and is_document(path):
                 text = self._documents.read(path).text
             else:
-                text = _read_text(path)
+                text = read_text(path)
         except (ToolError, OSError):
             return
         found = 0
@@ -659,7 +659,7 @@ def _require_file(path: Path) -> None:
         raise ToolError(f"{display(path)} ist keine normale Datei.")
 
 
-def _read_text(path: Path) -> str:
+def read_text(path: Path) -> str:
     _require_file(path)
     if path.stat().st_size > MAX_TEXT_BYTES:
         raise ToolError(f"{display(path)} ist zu groß ({_size(path.stat().st_size)}).")

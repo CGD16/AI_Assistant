@@ -14,6 +14,7 @@ from cgd.domain.models import Fact, Message, Origin, Step, StepState, Summary, T
 
 LIST_WINDOWS = "list_windows"
 READ_ALL = "read_all"
+SEARCH_CONVERSATIONS = "search_conversations"
 KEPT_READINGS = 2  # their texts stay while other views follow
 IMAGE_TOKENS = 2000  # images are reduced to a size that needs at most this much
 INCOMPLETE = " [Antwort hier abgebrochen]"
@@ -146,8 +147,10 @@ def step_messages(steps: Sequence[Step]) -> list[Message]:
 
 
 def brief(step: Step) -> str:
-    """The result without what else was on the screen, which is neither saved nor shown."""
-    return step.result.partition("\n")[0] if step.origin is Origin.SCREEN else step.result
+    """The result without what is neither saved nor shown: what else was on the screen, and what
+    other conversations contain, because deleting one of them must delete all of it."""
+    is_brief = step.origin is Origin.SCREEN or step.call.name == SEARCH_CONVERSATIONS
+    return step.result.partition("\n")[0] if is_brief else step.result
 
 
 def _question(text: str, asked_at: datetime, note: str = "") -> Message:

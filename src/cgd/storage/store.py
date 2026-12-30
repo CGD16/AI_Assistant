@@ -1,7 +1,7 @@
 import fcntl
 import json
 import sqlite3
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -20,6 +20,7 @@ from sqlalchemy import (
     func,
     insert,
     select,
+    text,
     update,
 )
 from sqlalchemy.exc import SQLAlchemyError
@@ -38,11 +39,21 @@ from cgd.domain.models import (
     Turn,
     TurnRef,
 )
-from cgd.storage.schema import facts, messages, sessions, summaries, tasks, tool_calls
+from cgd.domain.passages import Area, Hit, Passage, of_turn
+from cgd.storage.schema import (
+    documents,
+    facts,
+    messages,
+    passages,
+    sessions,
+    summaries,
+    tasks,
+    tool_calls,
+)
 
 
 class SqliteStore:
-    """`ConversationStore` and `Memory` in one SQLite file, used by one process at a time."""
+    """`ConversationStore`, `Memory` and `Archive` in one SQLite file, for one process at a time."""
 
     def __init__(self, data_dir: Path):
         self._path = data_dir / "cgd.db"
@@ -70,6 +81,9 @@ class SqliteStore:
                         .where(tool_calls.c.state == old)
                         .values(state=new, result=result, updated_at=_now())
                     )
+                known = select(passages.c.task_id).where(passages.c.task_id.is_not(None))
+                for (task_id,) in db.execute(select(tasks.c.id).where(tasks.c.id.not_in(known))):
+                    _add_passages(db, task_id)
         except BaseException:
             self.close()
             raise
@@ -111,6 +125,7 @@ class SqliteStore:
             db.execute(
                 update(tasks).where(tasks.c.id == turn.turn_id).values(state=state, finished_at=now)
             )
+            _add_passages(db, turn.turn_id)
 
     def turns(self, session_id: int) -> Sequence[Turn]:
         question, answer = messages.alias(), messages.alias()
@@ -278,6 +293,105 @@ class SqliteStore:
             db.execute(delete(facts).where(facts.c.id == fact_id))
         self._empty_log()
 
+    # Searching
+
+    def conversations(
+        self, since: datetime | None, until: datetime | None, without_turn: int | None, limit: int
+    ) -> Sequence[SessionInfo]:
+        found = [s for s in self.sessions(1000) if not since or s.last_active >= since]
+        with self._transaction() as db:
+            begun = {
+                row.id: datetime.fromisoformat(row.created_at)
+                for row in db.execute(select(sessions.c.id, sessions.c.created_at))
+            }
+            current = db.scalar(select(tasks.c.session_id).where(tasks.c.id == without_turn))
+        return [s for s in found if s.id != current and (not until or begun[s.id] < until)][:limit]
+
+    def find_words(self, area: Area, words: Sequence[str], limit: int) -> Sequence[int]:
+        if not words:
+            return []
+        wanted = " OR ".join('"' + word.replace('"', '""') + '"' for word in words)
+        query = (
+            _passages(area, passages.c.id)
+            .join_from(passages, text("passage_words"), text("passage_words.rowid = passages.id"))
+            .where(text("passage_words MATCH :wanted"))
+            .order_by(text("bm25(passage_words)"))
+            .limit(limit)
+        )
+        with self._transaction() as db:
+            return [row[0] for row in db.execute(query, {"wanted": wanted})]
+
+    def vectors(self, area: Area, model: str) -> Sequence[tuple[int, bytes]]:
+        query = _passages(area, passages.c.id, passages.c.vector)
+        with self._transaction() as db:
+            found = db.execute(query.where(passages.c.model == model))
+            return [(row.id, row.vector) for row in found]
+
+    def hits(self, ids: Sequence[int]) -> Sequence[Hit]:
+        query = (
+            select(passages, documents.c.path, tasks.c.session_id, tasks.c.created_at)
+            .outerjoin(documents, documents.c.id == passages.c.document_id)
+            .outerjoin(tasks, tasks.c.id == passages.c.task_id)
+            .where(passages.c.id.in_(ids))
+        )
+        with self._transaction() as db:
+            found = {row.id: _hit(row) for row in db.execute(query)}
+        return [found[i] for i in ids if i in found]
+
+    def without_vector(self, model: str, limit: int) -> Sequence[tuple[int, str]]:
+        """The newest passages first, and conversations before documents."""
+        # Not "!=", for which SQLite would read every passage instead of using the index.
+        other = passages.c.model
+        is_missing = other.is_(None) | (other < model) | (other > model)
+        order = passages.c.task_id.is_(None), passages.c.id.desc()
+        query = select(passages.c.id, passages.c.text).where(is_missing).order_by(*order)
+        with self._transaction() as db:
+            return [(i, t) for i, t in db.execute(query.limit(limit))]
+
+    def save_vectors(self, model: str, vectors: Mapping[int, bytes]) -> None:
+        with self._transaction() as db:
+            for passage_id, vector in vectors.items():
+                db.execute(
+                    update(passages)
+                    .where(passages.c.id == passage_id)
+                    .values(vector=vector, model=model)
+                )
+
+    def documents(self) -> Mapping[str, tuple[int, int]]:
+        columns = documents.c.path, documents.c.modified_ns, documents.c.size
+        with self._transaction() as db:
+            return {path: (modified, size) for path, modified, size in db.execute(select(*columns))}
+
+    def save_document(
+        self, path: str, modified_ns: int, size: int, found: Sequence[Passage], problem: str = ""
+    ) -> None:
+        with self._transaction() as db:
+            db.execute(delete(documents).where(documents.c.path == path))
+            document_id = _insert(
+                db, documents, path=path, modified_ns=modified_ns, size=size, problem=problem
+            )
+            for passage in found:
+                _insert(
+                    db, passages, document_id=document_id, place=passage.place, text=passage.text
+                )
+
+    def remove_documents(self, paths: Iterable[str]) -> None:
+        for path in paths:  # one by one, so that a question of the user never has to wait long
+            with self._transaction() as db:
+                db.execute(delete(documents).where(documents.c.path == path))
+        self._empty_log()
+
+    def passage_counts(self) -> tuple[int, int, int]:
+        with self._transaction() as db:
+            read = select(func.count()).select_from(documents).where(documents.c.problem == "")
+            of_documents = passages.c.document_id.is_not(None)
+            total = select(func.count()).select_from(passages)
+            return (
+                db.scalar(read) or 0,
+                db.scalar(total.where(of_documents)) or 0,
+                db.scalar(total.where(passages.c.model.is_(None))) or 0,
+            )
+
     def _empty_log(self) -> None:
         # The log still contains the text until it has been written back and emptied.
         try:
@@ -302,6 +416,43 @@ class SqliteStore:
         except SQLAlchemyError as e:
             reason = getattr(e, "orig", None) or e
             raise StorageError(f"Datenbankfehler in {self._path}: {reason}") from e
+
+
+def _passages(area: Area, *columns: Any) -> Any:
+    if area.source == "documents":
+        inside = select(documents.c.id)
+        if area.folder:
+            start = area.folder.rstrip("/") + "/"
+            inside = inside.where(func.substr(documents.c.path, 1, len(start)) == start)
+        return select(*columns).where(passages.c.document_id.in_(inside))
+    wanted = select(tasks.c.id)
+    if area.since:
+        wanted = wanted.where(tasks.c.created_at >= _iso(area.since))
+    if area.until:
+        wanted = wanted.where(tasks.c.created_at < _iso(area.until))
+    if area.without_turn is not None:
+        is_current = tasks.c.id == area.without_turn
+        current = select(tasks.c.session_id).where(is_current).scalar_subquery()
+        wanted = wanted.where(tasks.c.session_id != func.coalesce(current, -1))
+    return select(*columns).where(passages.c.task_id.in_(wanted))
+
+
+def _add_passages(db: Connection, task_id: int) -> None:
+    """In the same transaction as the answer, so that a conversation can be found at once."""
+    found = db.execute(
+        select(messages.c.role, messages.c.content).where(messages.c.task_id == task_id)
+    )
+    texts = {role: content for role, content in found}
+    if "user" in texts:
+        for passage in of_turn(texts["user"], texts.get("assistant", "")):
+            _insert(db, passages, task_id=task_id, place=passage.place, text=passage.text)
+
+
+def _hit(row: Any) -> Hit:
+    at = datetime.fromisoformat(row.created_at) if row.created_at else None
+    return Hit(
+        row.id, row.text, row.place, row.path or "", row.session_id or 0, row.task_id or 0, at
+    )
 
 
 _FACTS = select(

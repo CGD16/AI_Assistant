@@ -20,6 +20,7 @@ READ, WRITE, START = "Lesen", "Schreiben", "Apps starten"
 CLOSE = "Apps schließen (fragt immer)"
 STEER = "Steuern"  # only together with the plugin CONTROL
 CONTROL = "control"
+RECALL = "recall"
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +45,13 @@ PLUGINS = {
             "web",
             "Internetsuche",
             "Suchen und Seiten lesen, ohne deinen Browser und ohne Anmeldungen.",
+            (READ,),
+        ),
+        Plugin(
+            RECALL,
+            "Gespräche & Dokumente durchsuchen",
+            "Findet frühere Gespräche und Stellen in deinen Dokumenten, auch nach Bedeutung. Der "
+            "Index bleibt auf diesem Computer. Ausschalten löscht den der Dokumente.",
             (READ,),
         ),
         Plugin("browser", "Browser", "Webseiten öffnen.", (START, CLOSE, STEER)),

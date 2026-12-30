@@ -23,13 +23,14 @@ from cgd.api.server import create_app
 from cgd.clients.connection import Service, ServiceError
 from cgd.clients.terminal import Terminal
 from cgd.config import USER_CONFIG, Settings
-from cgd.domain.errors import SpeechError, StorageError
+from cgd.domain.errors import ModelError, SpeechError, StorageError
+from cgd.llm.embedding import LocalEmbedder
 from cgd.llm.gateway import ModelGateway
 from cgd.llm.ollama import OllamaModel
 from cgd.orchestrator.service import Orchestrator
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope, display
-from cgd.policy.plugins import Plugins
+from cgd.policy.plugins import RECALL, Plugins
 from cgd.speech.recognition import SpeechRecognizer
 from cgd.speech.synthesis import SpeechSynthesizer
 from cgd.storage.store import SqliteStore
@@ -39,7 +40,9 @@ from cgd.tools.control import ControlTools
 from cgd.tools.desktop import DesktopTools
 from cgd.tools.files import FileTools
 from cgd.tools.gnome import Gnome
+from cgd.tools.library import Library
 from cgd.tools.memory import MemoryTools
+from cgd.tools.recall import RecallTools
 from cgd.tools.registry import ToolRegistry
 from cgd.tools.sandbox import Sandbox
 from cgd.tools.system import SystemTools
@@ -84,6 +87,18 @@ def install_speech(settings: Settings) -> None:
     print("Spracheingabe und Vorlesen sind installiert und funktionieren ohne Internet.")
 
 
+def text_embedder(settings: Settings) -> LocalEmbedder:
+    return LocalEmbedder(settings.data_dir / "models" / "multilingual-e5-small")
+
+
+def install_search(settings: Settings) -> None:
+    model = text_embedder(settings)
+    if not model.is_installed:
+        print("Das Modell für die Suche nach Bedeutung wird geladen (135 MB) …", flush=True)
+        model.install()
+    print("Die Suche nach Bedeutung ist installiert und funktioniert ohne Internet.")
+
+
 def serve(
     settings: Settings, *, open_browser: bool = False, stop_with_parent: bool = False
 ) -> None:
@@ -105,6 +120,11 @@ def serve(
         control = ControlTools(
             Gnome(settings.data_dir / "control-token"), plugins, actions, settings.control_pause_s
         )
+        embedder = text_embedder(settings)
+        library = Library(
+            store, embedder, scope, lambda: plugins.is_on(RECALL) and plugins.is_on("files")
+        )
+        plugins.on_change(library.changed)
         volatile = _volatile_dir()
         orchestrator = Orchestrator(
             ModelGateway(model, settings),
@@ -120,6 +140,7 @@ def serve(
                 memory,
                 SystemTools(scope),
                 control,
+                RecallTools(store, embedder, scope),
             ),
             AssistantPolicy(scope, plugins),
             store,
@@ -140,6 +161,7 @@ def serve(
             control,
             actions,
             model.prepare,
+            library,
         )
         server = uvicorn.Server(
             uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=3)
@@ -233,6 +255,7 @@ def main() -> None:
     commands.add_parser("chat", help="Chat im Terminal (Standard)")
     commands.add_parser("web", help="Weboberfläche starten und im Browser öffnen")
     commands.add_parser("get-speech", help="Modelle für Spracheingabe und Vorlesen laden")
+    commands.add_parser("get-search", help="Modell für die Suche nach Bedeutung laden")
     background = commands.add_parser("serve", help="nur den Dienst starten")
     background.add_argument("--stop-with-parent", action="store_true", help=argparse.SUPPRESS)
     arguments = parser.parse_args()
@@ -258,12 +281,14 @@ def main() -> None:
                     serve(settings, open_browser=True)
             case "get-speech":
                 install_speech(settings)
+            case "get-search":
+                install_search(settings)
             case "serve":
                 serve(settings, stop_with_parent=arguments.stop_with_parent)
             case _:
                 with _running_service(settings) as service:
                     Terminal(service).run()
-    except (ServiceError, SpeechError, StorageError) as e:
+    except (ServiceError, ModelError, SpeechError, StorageError) as e:
         sys.exit(f"Fehler: {e}")
 
 

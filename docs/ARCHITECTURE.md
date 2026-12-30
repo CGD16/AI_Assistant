@@ -49,7 +49,7 @@ The decisions that shape everything else:
 2. **The LLM proposes, code disposes.** The model can only emit tool-call *requests*. A deterministic permission engine, outside the model's influence, decides whether they run.
 3. **One agent loop, not many agents.** A single 24 GB GPU executes one large generation at a time, so parallel agents add latency and coordination errors, not throughput.
 4. **The prompt prefix is a performance budget.** A cold 22.8k-token prompt takes 7.5 s to first token; with its prefix cached it takes 0.2 s **[M]**. Prompt layout, tool lists and background jobs are designed around keeping that cache warm.
-5. **SQLite is the only database.** Relational data, full-text search (FTS5) and vectors (`sqlite-vec`) share one file and one transaction. Exact search over 50,000 vectors of 1,024 dimensions took 43 ms **[M]**, so a vector server solves no present problem.
+5. **SQLite is the only database.** Relational data, full-text search (FTS5) and vectors share one file and one transaction. Exact search over 50,000 vectors of 1,024 dimensions took 43 ms **[M]**, so a vector server solves no present problem.
 6. **Cascaded voice pipeline** (VAD → STT → LLM → TTS). It keeps tool use, permissions and memory identical for voice and text. Expected end-of-speech to first audio is about 1.3 s **[E]**, built mostly from measured parts.
 7. **Proactivity is notification, not action.** Background events may inform or suggest. They never obtain permissions the user did not grant beforehand.
 
@@ -730,6 +730,17 @@ A candidate passes the filter only if it is **durable** (likely still true next 
 6. **Pack** into the token budget with source, date and confidence.
 
 **Embeddings.** `Qwen3-Embedding-0.6B` (Apache 2.0) in a separate worker. A query takes 12 ms on the GPU and 101 ms on the CPU; bulk indexing reaches 187 chunks/s on the GPU against 1.7 on the CPU, at 502 tokens per chunk **[M]**. Therefore: **queries on the CPU, bulk indexing on the GPU** while voice is inactive, because the worker needs about 1.8 GB (section 13.2). Do not serve embeddings through Ollama with the settings in 13.6: with one permitted model, each request would displace the LLM. `BGE-M3` (MIT) is the alternative; compare both on 50 of your own German and English queries before indexing at scale. Store the model name with each vector: changing the model requires a complete re-index.
+
+**Implemented so far** (`cgd/tools/recall.py`, `cgd/tools/library.py`, `cgd/llm/embedding.py`, tables `documents`, `passages` and `passage_words`): search in past conversations and in documents. It deliberately differs from the design above and below in these points:
+
+- The model asks for a search with the tools `search_conversations` and `search_documents`; nothing is retrieved before it has seen the question. The results are marked as private data. They stay in the prompt like every tool result, so the cached beginning does not change.
+- `multilingual-e5-small` (MIT, 8 bits, 118 MB) with ONNX Runtime on four CPU threads replaces Qwen3-Embedding. It needs no GPU memory and no worker process: about 75 passages/s, 2 ms for a query **[M]**. With 12 German and English cases, `multilingual-e5-base` was no better and half as fast **[M]**. A German question missed an English document among 150 similar German ones **[M]**.
+- Vectors are plain columns with 16-bit numbers, compared exactly with NumPy. `sqlite-vec` is not needed for at most 50,000 passages of documents.
+- FTS5 uses the trigram tokenizer, which finds parts of German compound words. Its `secure-delete` option and `secure_delete` of SQLite remove deleted words from the file.
+- There is no threshold: the likeness of fitting passages (from 0.77) and of unrelated ones (up to 0.80) overlaps **[M]**. The result tells the model that nothing may fit, and it has to judge.
+- Only the first line of a result of `search_conversations` is saved, so that deleting a conversation deletes it everywhere, except for what a later answer quotes.
+- Changed files are recognised by time and size. A low-priority thread does the indexing. Passages have at most 1,000 characters, end at pages, headings, lines or sentences, and do not overlap.
+- Recency, confidence, reranking, summaries per conversation and an evaluation set are still missing.
 
 **Chunking.** By structure, not fixed length: headings and paragraphs, about 400–600 tokens, with the heading path prefixed. Tables remain intact and repeat their header row. Code splits by function or class. Conversations split by exchange. Only non-structured text gets a 10–15 % overlap.
 

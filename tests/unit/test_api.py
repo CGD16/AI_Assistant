@@ -1,9 +1,10 @@
 import asyncio
 import stat
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from fastapi import FastAPI
@@ -18,11 +19,11 @@ from cgd.api.server import create_app
 from cgd.config import Settings
 from cgd.domain.errors import SpeechError
 from cgd.domain.models import Finished, TextDelta
-from cgd.llm.fake import FakeModel
+from cgd.llm.fake import FakeEmbedder, FakeModel
 from cgd.orchestrator.service import Orchestrator
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope
-from cgd.policy.plugins import Plugins
+from cgd.policy.plugins import RECALL, Plugins
 from cgd.speech.listening import Heard, NameListener
 from cgd.speech.recognition import SpeechRecognizer
 from cgd.speech.synthesis import SpeechSynthesizer
@@ -34,7 +35,9 @@ from cgd.tools.control import ControlTools
 from cgd.tools.desktop import DesktopTools
 from cgd.tools.fake_desktop import FakeDesktop
 from cgd.tools.files import FileTools
+from cgd.tools.library import Library
 from cgd.tools.memory import MemoryTools
+from cgd.tools.recall import RecallTools
 from cgd.tools.registry import ToolRegistry
 from cgd.tools.sandbox import Sandbox
 from cgd.tools.system import SystemTools
@@ -81,6 +84,7 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         memory := MemoryTools(store),
         SystemTools(scope),
         control,
+        RecallTools(store, FakeEmbedder(is_installed=False), scope),
     )
     orchestrator = Orchestrator(
         model,
@@ -347,6 +351,29 @@ def test_the_chosen_face_is_kept(client: TestClient):
     for face in ("male", "female"):
         picture = client.get(f"/static/avatars/{face}.jpeg")
         assert picture.headers["content-type"] == "image/jpeg"
+
+
+def test_the_settings_show_the_state_of_the_index(tmp_path: Path):
+    store = SqliteStore(tmp_path)
+    plugins = Plugins(tmp_path / "plugins.json")
+    scope = FileScope([], tmp_path / "w", tmp_path)
+    library = Library(store, FakeEmbedder(), scope, lambda: plugins.is_on(RECALL))
+    none = cast(Any, None)
+    control = ControlTools(FakeDesktop(), plugins, ActionLog(tmp_path / "log"), 3)
+
+    class Idle:
+        async def aclose(self) -> None: ...
+
+    app = create_app(
+        Settings(), cast(Any, Idle()), Auth(TOKEN, 8765), none, none, none, none, none, plugins,
+        control, ActionLog(tmp_path / "log"), None, library,
+    )  # fmt: skip
+    with TestClient(app, base_url=ORIGIN) as client:
+        states = client.get("/api/plugins", headers=BEARER).json()["plugins"]
+        hint = next(s["hint"] for s in states if s["id"] == RECALL)
+        assert hint.endswith("0 Dokumente im Index.")
+    assert not any(t.name == "library" for t in threading.enumerate())  # ends with the service
+    store.close()
 
 
 def test_plugins_are_switched_only_by_the_user(client: TestClient):

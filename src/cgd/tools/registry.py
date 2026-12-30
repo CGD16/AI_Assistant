@@ -28,6 +28,7 @@ from cgd.tools.files import (
     WriteFile,
 )
 from cgd.tools.memory import UNDO, Forget, MemoryTools, Remember
+from cgd.tools.recall import RecallTools, SearchConversations, SearchDocuments
 from cgd.tools.sandbox import RunCode, Sandbox
 from cgd.tools.system import RunCommand, SystemStatus, SystemTools
 from cgd.tools.web import FetchUrl, WebSearch, WebTools
@@ -38,6 +39,8 @@ TOOLS: Mapping[str, type[Arguments]] = {
         ListDirectory,
         ReadFile,
         SearchFiles,
+        SearchDocuments,
+        SearchConversations,
         WriteFile,
         EditFile,
         CreateFolder,
@@ -71,6 +74,7 @@ class ToolRegistry:
         memory: MemoryTools,
         system: SystemTools,
         control: ControlTools,
+        recall: RecallTools,
     ):
         self._files = files
         self._web = web
@@ -79,6 +83,7 @@ class ToolRegistry:
         self._memory = memory
         self._system = system
         self._control = control
+        self._recall = recall
         # The order is fixed: the tool list is part of the cached beginning of every prompt.
         self._schemas = tuple(
             ToolSchema(name, cleandoc(kind.__doc__ or ""), _parameters(kind))
@@ -98,6 +103,8 @@ class ToolRegistry:
             return self._web.prepare(call, arguments)
         if isinstance(arguments, Remember | Forget):
             return self._memory.prepare(call, arguments)
+        if isinstance(arguments, SearchConversations | SearchDocuments):
+            return self._recall.prepare(call, arguments)
         if isinstance(arguments, STEPS):
             return self._control.prepare(call, arguments)
         if isinstance(arguments, WriteFile | EditFile) and REMOVED in str(call.arguments):
@@ -138,6 +145,8 @@ class ToolRegistry:
             return self._web.execute(action, arguments)
         if isinstance(arguments, Remember | Forget):
             return self._memory.execute(action, arguments, save_undo)
+        if isinstance(arguments, SearchConversations | SearchDocuments):
+            return self._recall.execute(action, arguments)
         with _os_errors():
             match arguments:
                 case RunCode():

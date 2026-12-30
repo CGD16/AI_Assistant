@@ -48,7 +48,7 @@ class Desk:
         self.policy = AssistantPolicy(scope, self.plugins)
         none = cast(Any, None)
         self.tools = ToolRegistry(
-            none, none, none, DesktopTools(scope), none, none, self.control
+            none, none, none, DesktopTools(scope), none, none, self.control, none
         )  # fmt: skip
         self.running = ["Texteditor"]
         self.launched: list[tuple[str, ...]] = []

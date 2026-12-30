@@ -8,6 +8,7 @@ import pytest
 
 from cgd.domain.errors import ToolError
 from cgd.domain.models import Action, Exposure, ToolCall
+from cgd.llm.fake import FakeEmbedder
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope
 from cgd.policy.plugins import Plugins
@@ -19,6 +20,7 @@ from cgd.tools.desktop import DesktopTools
 from cgd.tools.fake_desktop import FakeDesktop
 from cgd.tools.files import MAX_READ_CHARS, FileTools
 from cgd.tools.memory import MemoryTools
+from cgd.tools.recall import RecallTools
 from cgd.tools.registry import ToolRegistry
 from cgd.tools.sandbox import Sandbox
 from cgd.tools.system import SystemTools
@@ -39,9 +41,10 @@ class Bench:
             WebTools("http://127.0.0.1:1"),
             Sandbox(scope, root / "data" / "runs"),
             DesktopTools(scope),
-            MemoryTools(SqliteStore(root / "data")),
+            MemoryTools(store := SqliteStore(root / "data")),
             SystemTools(scope),
             ControlTools(FakeDesktop(), plugins, ActionLog(root / "log"), 3),
+            RecallTools(store, FakeEmbedder(is_installed=False), scope),
         )
         self.policy = AssistantPolicy(scope, plugins)
         self.undo_data = ""
