@@ -141,7 +141,7 @@ def test_a_new_tab_in_the_window_that_is_open(desk: Desk):
 
     def react(events: list[list[Any]]) -> None:
         if events[0][0] == "key":
-            desk.desktop.texts = ["Neuer Tab"]
+            desk.desktop.texts, desk.desktop.title = ["Neuer Tab"], "Neuer Tab"
 
     desk.desktop.on_play = react
     text = desk.run("open_app", name="Firefox Nightly", new="tab")
@@ -269,7 +269,7 @@ def test_the_user_takes_over_in_the_overview(desk: Desk):
 def test_a_known_window_needs_no_search(desk: Desk):
     desk.desktop.add("firefox", "Wetter", workspace=2)
     desk.desktop.add("org.gnome.TextEditor", "notiz.txt")
-    text = desk.run("open_app", name="Firefox Nightly")
+    text = desk.run("open_app", name="Firefox Nightly", new="current")
     assert "war schon offen und ist jetzt im Vordergrund" in text
     assert desk.desktop.focus()["title"] == "Wetter" and not desk.desktop.played
 

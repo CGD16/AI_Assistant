@@ -58,19 +58,21 @@ PLUGINS = (
 class OpenApp(Arguments):
     """Open an installed desktop application by its name, for example Firefox.
 
-    If it is already open, its window comes to the front instead of a second one being opened.
+    If it is already open, its window is used again, with a new tab or document for the new task if
+    the program has those and the present one is in use.
     This includes system applications such as settings, calculator, calendar or terminal. Also
     accepts "Browser", "Editor" and "Dateimanager" for the usual application of that kind.
     """
 
     name: Annotated[str, Field(min_length=1, max_length=100)]
     new: Annotated[
-        Literal["", "tab", "window"],
+        Literal["auto", "current", "tab", "window"],
         Field(
-            description="tab: an empty tab in the window that is open. window: another window, "
-            "only if the user has asked for a new window"
+            description="auto: right for a new task. current: go on in the tab that is open, only "
+            "if it belongs to this task. tab: one more empty tab. window: only if the user asks "
+            "for a new window, wants to see two things side by side, or has to keep them apart"
         ),
-    ] = ""
+    ] = "auto"
 
 
 class OpenFile(Arguments):

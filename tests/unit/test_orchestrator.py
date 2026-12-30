@@ -1265,6 +1265,7 @@ def test_shortcut_and_text_in_a_program_run_through_without_questions(
     monkeypatch.setattr(control, "is_running", lambda app: True)  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
     monkeypatch.setattr(control, "SWITCH_SECONDS", 0.1)
     model = FakeModel(
+        request("open_app", name="Firefox"),
         request("press_keys", keys="ctrl+l", app="Firefox"),
         request("type_text", text="wetter", app="Firefox", then_press="enter"),
         [TextDelta("Erledigt."), END],
@@ -1284,7 +1285,8 @@ def test_shortcut_and_text_in_a_program_run_through_without_questions(
 
     desktop.on_play = react
     run(store, model, scenario, desktop)
-    assert [s.state for s in store.turns(1)[0].steps] == [StepState.OK] * 2
+    assert [s.state for s in store.turns(1)[0].steps] == [StepState.OK] * 3
+    assert "Ein neuer Tab ist offen" in store.turns(1)[0].steps[0].result
     assert ["key", ord("w"), 1] in desktop.played
 
 

@@ -22,7 +22,7 @@ from cgd.domain.grants import Grant
 from cgd.domain.models import Action, Control, Origin, Risk, ToolCall, ToolOutput
 from cgd.policy.control import is_own, refusal
 from cgd.policy.plugins import CONTROL, Plugins
-from cgd.policy.secrets import without_secrets
+from cgd.policy.secrets import is_secret_text, without_secrets
 from cgd.tools import window_extension
 from cgd.tools.action_log import ActionLog
 from cgd.tools.arguments import Arguments
@@ -40,6 +40,15 @@ from cgd.tools.effects import Attempts, Fingerprint, fingerprint, has_reacted, i
 from cgd.tools.gnome import Steering
 from cgd.tools.reading import Collection, is_expander, moved, says
 from cgd.tools.screen import Item, View, can_be_found, decode, differs, has_changed, letters, read
+from cgd.tools.tabs import (
+    OFFICE,
+    RETITLED,
+    WRITTEN_IN,
+    is_blank,
+    is_secluded,
+    shortcut,
+    suitable,
+)
 from cgd.tools.targets import (
     contradiction,
     fits,
@@ -78,11 +87,6 @@ ALIKE = 0.85  # a name may be read a little differently
 SEARCH_FAILED = frozenset(
     {"OVERVIEW_FAILED", "SEARCH_NO_MATCH", "SEARCH_AMBIGUOUS", "SEARCH_LIMIT"}
 )
-# By kind or by name of the program.
-NEW_TAB = {
-    "WebBrowser": "ctrl+t", "FileManager": "ctrl+t", "org.gnome.TextEditor": "ctrl+t",
-    "TerminalEmulator": "ctrl+shift+t",
-}  # fmt: skip
 TYPED_AT_MOST = 80  # characters; longer texts are pasted if possible
 EURO = 0x20AC
 LOCAL_KINDS = frozenset({"Calculator", "Spreadsheet", "WordProcessor", "Presentation"})
@@ -122,6 +126,12 @@ OTHER_NAMES = {
 }  # fmt: skip
 
 
+APP = Field(
+    max_length=100,
+    description="The application to do this in. It is started or brought to the front first",
+)
+
+
 class InWindow(Arguments):
     window: Annotated[
         int | None,
@@ -137,6 +147,8 @@ class LookAtScreen(InWindow):
 
     Call this before you click. Clicks, keys and typing also show the screen afterwards.
     """
+
+    app: Annotated[str, APP] = ""
 
 
 class ListWindows(Arguments):
@@ -201,12 +213,6 @@ class Scroll(InWindow):
 
     direction: Literal["down", "up"]
     steps: Annotated[int, Field(ge=1, le=30)] = 5
-
-
-APP = Field(
-    max_length=100,
-    description="The application to do this in. It is started or brought to the front first",
-)
 
 
 class ReadAll(InWindow):
@@ -420,6 +426,8 @@ class ControlTools:
         self._goals: list[str] = []  # what the clicks of this turn were for, one entry each
         self._saved_goals: list[str] = []  # those before something was saved
         self._last_app: App | None = None  # the program that was seen or operated last
+        self._tabs: dict[str, str] = {}  # programs whose open tab the model knows, with its title
+        self._opened = set[str]()  # programs that were opened for the request of this turn
         self._searches = Counter[str]()  # without success, for each program in this turn
         self._interrupted_turn: int | None = None
         self._must_look = False  # before going on with what was interrupted
@@ -471,8 +479,12 @@ class ControlTools:
                 return Action(call, Risk.REVERSIBLE, title, control=wanted, plugin=app.plugin)
             case OpenApp():
                 app = find(arguments.name)
-                wanted = self._meant(Control("switch", app.name), self._window_of(app))
-                more = {"": "", "tab": ", neuer Tab", "window": ", neues Fenster"}[arguments.new]
+                wanted = Control("switch", app.name)
+                if self._plugins.is_on(CONTROL):
+                    plan, window, _ = self._plan(app, arguments.new)
+                    if plan != "window":
+                        wanted = self._meant(wanted, window or self._window_of(app))
+                more = {"tab": ", neuer Tab", "window": ", neues Fenster"}.get(arguments.new, "")
                 title = f"Programm öffnen: {app.name}{more}"
                 return Action(call, Risk.REVERSIBLE, title, control=wanted, plugin=app.plugin)
             case ListWindows():
@@ -590,6 +602,9 @@ class ControlTools:
             place=place,
             is_entry=is_entry,
         )
+        is_on = self._plugins.is_on(CONTROL) and self._plugins.is_on(plugin or CONTROL)
+        if target and is_on and _writes_over(arguments, target) and not is_secret_text(text):
+            self._check_tab(wanted, target)  # before anybody is asked for permission
         risk = Risk.READ if kind == "look" else Risk.REVERSIBLE
         return Action(call, risk, title, detail, control=wanted, plugin=plugin)
 
@@ -917,6 +932,8 @@ class ControlTools:
             self._must_look = action.resumes
             if not action.resumes:  # otherwise, what had no effect before has none now either
                 self._attempts.clear()
+                self._tabs.clear()
+                self._opened.clear()
         self._current_turn = action.turn_id
         needed = [action.plugin] if action.plugin else []
         if action.control.needs_input:
@@ -996,6 +1013,8 @@ class ControlTools:
         try:
             before = self._focus().window_id if getattr(arguments, "go_back", False) else 0
             output = self._operate(action, wanted, arguments, can_paste)
+            if not (isinstance(arguments, OpenApp | CloseApp) and output.is_failed):
+                self._remember_tab()
             return self._go_back(before, output) if before else output
         except Interrupted:
             self._turn = None
@@ -1677,9 +1696,14 @@ class ControlTools:
         return refusal(Control("switch", find(arguments.name).name)) is None
 
     def _open(self, wanted: Control, arguments: OpenApp) -> ToolOutput:
+        """An open window is used again, but not a tab that contains something else."""
         app = find(arguments.name)
-        was_open = self._bring_up(app, new_window=arguments.new == "window")
+        plan, window, why = self._plan(app, arguments.new)
+        was_open = self._bring_up(app, new_window=plan == "window", window=window)
         self._view = self._print = None  # the numbers belong to what was in front before
+        if was_open and plan == "tab" and is_secluded(app, self._focus().title):
+            plan, why = "window", "das offene Fenster ist ein privates"
+            self._bring_up(app, new_window=True)
         is_sure = self._focus().app == app.name
         front = (
             "und ist jetzt im Vordergrund"
@@ -1687,40 +1711,117 @@ class ControlTools:
             else "und wurde nach vorn geholt. Es verrät aber nicht, ob es wirklich vorn ist: Prüfe "
             "das mit look_at_screen"
         )
+        code = ""
         if not was_open:
             state = f"{app.name} war nicht offen, wurde gestartet {front}."
-        elif arguments.new == "window":
+        elif plan == "window":
             state = f"{app.name} war schon offen, wurde um ein neues Fenster gebeten {front}."
+            state += f" Grund: {why}." if why else ""
             if not self._inventory().is_complete:
                 state += " Ob es ein neues Fenster ist, verrät GNOME nicht."
         else:
             state = f"{app.name} war schon offen {front}. Ein neues Fenster gibt es nicht."
-        if was_open and arguments.new == "tab":
-            done, code = self._new_tab(app, wanted)
-            text = f"{state} {done} {not_entered(app.name)}"
-            return ToolOutput(text, code=code, is_failed=bool(code))
-        return ToolOutput(f"{state} {not_entered(app.name)}")
+            if plan == "tab":
+                done, code = self._new_tab(app, wanted)
+                state += f" {done}"
+        if not code:
+            self._opened.add(app.name)
+        return ToolOutput(f"{state} {not_entered(app.name)}", code=code, is_failed=bool(code))
+
+    def _plan(
+        self, app: App, new: Literal["auto", "current", "tab", "window"]
+    ) -> tuple[Literal["current", "tab", "window"], Window | None, str]:
+        """How to open a program that may be open, in which window, and why in a new one."""
+        if new == "auto":
+            is_going_on = app.name in self._opened
+            plan = "current" if is_going_on or not shortcut(app) else "tab"
+        else:
+            plan = new
+        found = self._inventory()
+        windows = found.of(app.name)
+        if plan != "tab" or not shortcut(app) or not (found.is_complete and windows):
+            return plan, None, ""
+        usable = [w for w in windows if not self._hides(w)]
+        window, why = suitable(app, usable, found, may_move=new == "tab")
+        return ("tab", window, "") if window else ("window", None, why)
 
     def _new_tab(self, app: App, wanted: Control) -> tuple[str, str]:
         """What has happened, and a code if it did not work."""
-        kinds = (keys for kind, keys in NEW_TAB.items() if kind in app.kinds or kind == app.id)
-        if (keys := next(kinds, None)) is None:
+        if not (keys := shortcut(app)):
             return "Neue Tabs kennt CGD in diesem Programm nicht. Nimm das offene Fenster.", ""
         name, title, *_ = self._focus()
-        if name != app.name and not (not name and self._chosen == app):
-            raise ToolError(CHANGED, "WINDOW_CHANGED")
+        self._check_still_front(app)
+        if is_blank(app, title):
+            return "Der offene Tab ist leer und wird benutzt.", ""
         if reason := refusal(replace(wanted, kind="keys", text=keys, window=title), self._grant):
             raise ToolError(reason)
         before, _ = self._picture()
         with _step(f"Neuer Tab in {app.name}"):
             self._play(_pressed(keys))
-        if self._reacts(before, LookAtScreen(), None):
-            return "Ein neuer Tab ist offen.", ""
+        has_changed_view = self._reacts(before, LookAtScreen(), None)
+        self._check_still_front(app)
+        if has_changed_view and self._is_retitled(app, title if name else ""):
+            now = self._focus().title
+            is_shown = now and not self._is_private(app.name, now, app.plugin, None)
+            title_now = f" Titel: „{without_secrets(now)[:TITLE]}“." if is_shown else ""
+            if app.kinds & OFFICE:
+                return (
+                    "Ein neues, leeres Dokument ist offen, in einem eigenen Fenster, weil das "
+                    f"Programm keine Tabs hat.{title_now}",
+                    "",
+                )
+            return f"Ein neuer Tab ist offen.{title_now}", ""
         return (
-            "Ein neuer Tab ist nicht zu sehen, der Bildschirm zeigt dasselbe wie vorher. "
-            "[NO_STATE_CHANGE]",
+            "Ein neuer Tab ist nicht zu sehen, vorn ist noch dasselbe wie vorher. Gib dort nichts "
+            "ein. Vielleicht wartet ein Dialog, oder das Programm zeigt ein Vollbild: Sieh mit "
+            "look_at_screen nach. Lässt sich das nicht ohne Verlust beenden, nimm open_app mit "
+            "new window. [NO_STATE_CHANGE]",
             "NO_STATE_CHANGE",
         )
+
+    def _check_still_front(self, app: App) -> None:
+        name = self._focus().app
+        if name != app.name and not (not name and self._chosen == app):
+            raise ToolError(CHANGED, "WINDOW_CHANGED")
+
+    def _is_retitled(self, app: App, before: str) -> bool:
+        """A moving picture in the old tab is no new tab. Its title tells, a moment later."""
+        if not before or not app.kinds & RETITLED:
+            return True
+        end = time.monotonic() + SWITCH_SECONDS
+        while _same_title(self._focus().title, before):
+            if time.monotonic() > end or self._stops():
+                return False
+            time.sleep(0.1)
+        return True
+
+    def _check_tab(self, wanted: Control, app: App) -> None:
+        """Nothing is entered in a tab that CGD has neither opened nor seen for this task."""
+        if not shortcut(app) or refusal(wanted) or not self._has_window(app):
+            return
+        front = self._focus()
+        title = wanted.window or (front.title if front.app == app.name else "")
+        known = self._tabs.get(app.name)
+        is_other = bool(known and title and app.kinds & WRITTEN_IN) and not _same_title(
+            title, known or ""
+        )
+        if (known is not None and not is_other) or is_blank(app, title):
+            return
+        raise ToolError(
+            f"Noch nichts eingegeben: In {app.name} ist schon etwas offen, das vielleicht nicht zu "
+            "dieser Aufgabe gehört. Für etwas Neues rufe open_app auf, das öffnet dort einen "
+            "leeren Tab. Soll es genau in das, was offen ist, sieh es dir zuerst mit "
+            "switch_to_app an. Danach gib den Text noch einmal ein.",
+            "TAB_IN_USE",
+        )
+
+    def _remember_tab(self) -> None:
+        """What is in front now is known to the model, or was opened for its task."""
+        front = self._focus()
+        name = front.app or (self._chosen.name if self._chosen else "")
+        if name and not is_own(name, front.title):
+            is_private = self._is_private(name, front.title, front.plugin, None)
+            self._tabs[name] = "" if is_private else front.title
 
     def show_page(
         self, action: Action, open_page: Callable[[], str], cancelled: Callable[[], bool]
@@ -1738,7 +1839,7 @@ class ControlTools:
         title = f"Wechseln zu: {app.name}"
         switch = replace(action, title=title, url="", app=None, control=wanted, plugin=app.plugin)
         try:
-            self.execute(switch, OpenApp(name=app.name), cancelled)
+            self.execute(switch, OpenApp(name=app.name, new="current"), cancelled)
         except Interrupted as e:
             raise Interrupted(f"{done} {e}", e.code, e.cause) from e
         except ToolError as e:
@@ -1750,11 +1851,14 @@ class ControlTools:
         found = self._inventory()
         return bool(found.of(app.name)) if found.is_complete else is_running(app)
 
-    def _bring_up(self, app: App, *, new_window: bool = False) -> bool:
+    def _bring_up(
+        self, app: App, *, new_window: bool = False, window: Window | None = None
+    ) -> bool:
         """Bring the window of a program to the front, or start it. Returns whether it was open.
 
-        An open window is always used again. If GNOME does not tell the windows, its search does the
-        same: it brings an open program to the front, and starts any other.
+        An open window is always used again, unless a new one is wanted. If GNOME does not tell the
+        windows, its search does the same: it brings an open program to the front, and starts any
+        other.
         """
         found = self._inventory()
         if not (new_window or found.is_complete or self._own_focus):
@@ -1765,7 +1869,7 @@ class ControlTools:
                 return True  # CGD has put it there itself, and nobody has done anything since
         was_open = self._has_window(app)
         if was_open and found.is_complete and not new_window:
-            self._raise(found.of(app.name)[0].id, app.name)
+            self._raise((window or found.of(app.name)[0]).id, app.name)
             return True
         with _step(f"{app.name} {'in den Vordergrund holen' if was_open else 'starten'}"):
             try:
@@ -1776,20 +1880,22 @@ class ControlTools:
                 start(app)  # nothing is open that this could open a second time
             is_up = self._comes_up(app, SWITCH_SECONDS if was_open else START_SECONDS)
             if new_window and was_open and found.is_complete:
-                self._wait_for_window(app, len(found.of(app.name)))
+                self._wait_for_window(app, {w.id for w in found.of(app.name)})
             if not is_up:
                 self._check_front(app, was_open=was_open)
         self._searches[app.id] = 0
         self._last_app = app
         return was_open
 
-    def _wait_for_window(self, app: App, before: int) -> None:
+    def _wait_for_window(self, app: App, before: set[int]) -> None:
+        """Only the new one may be in front afterwards, not one that was open before."""
         end = time.monotonic() + SWITCH_SECONDS
-        while len(self._inventory().of(app.name)) <= before:
+        while not (new := [w for w in self._inventory().of(app.name) if w.id not in before]):
             if time.monotonic() > end or self._stops():
                 message = f"{app.name} hat kein neues Fenster geöffnet."
                 raise ToolError(message, "NO_STATE_CHANGE")
             time.sleep(0.1)
+        self._raise(new[0].id, app.name)
 
     def _check_front(self, app: App, *, was_open: bool) -> None:
         """GNOME sometimes only announces a window instead of showing it."""
@@ -2034,6 +2140,14 @@ def _names(text: str, app: str) -> Literal["", "part", "exact"]:
 def _moves(arguments: PressKeys) -> bool:
     """Whether something must change on the screen if the keys arrive."""
     return canonical(arguments.keys) in MOVING_KEYS
+
+
+def _writes_over(arguments: Steps, app: App) -> bool:
+    """Whether an input would end up in what is open, or replace it by another page."""
+    if getattr(arguments, "window", None) is not None:
+        return False  # one certain window, which the model knows from the list
+    is_address = isinstance(arguments, PressKeys) and canonical(arguments.keys) == "ctrl+l"
+    return isinstance(arguments, TypeText) or (is_address and "WebBrowser" in app.kinds)
 
 
 def _check_click(arguments: Click) -> None:

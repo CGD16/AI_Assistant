@@ -682,7 +682,9 @@ Before the assistant starts a program, it checks whether it is already open:
 
 | | What happens |
 |---|---|
-| Already open | Its window comes to the front. A browser usually opens web pages there as a new tab. "Mach einen neuen Tab auf" presses Ctrl+T, or Ctrl+Shift+T in a terminal. |
+| Already open | Its window is used again. For a new task, a new tab opens there, or a new document in editors and office programs. An empty tab, or the one of the running task, is used as it is. Web pages usually open as a new tab, too. |
+| A new window | Only if you ask for one, want to see two things side by side, or if the open window is a private one, lies on another workspace, or waits with a dialog. The last three need the GNOME extension, except for a private window whose title is known. |
+| Something else is open there | Nothing is typed into it, and no page is replaced, before the assistant has looked at it or opened a new tab. |
 | Not open | The assistant presses the Super key, types the name into the search of GNOME, chooses the result and waits for the window. If the search does not show the program, it is started directly. |
 | "Öffne ein **neues Fenster**" | A program that is open gets another window. The model is told to do this only if you ask for it. |
 
@@ -874,6 +876,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Operating programs with mouse and keyboard, closing them | Works; clicks confirmed on a real 4K screen at 133 %, automated tests use a stand-in for GNOME |
 | Reading whole windows by scrolling and unfolding | New, tested with a stand-in for GNOME, and with the real model on a simulated calendar |
 | Clicks bound to their view, with a limit for each step | New, tested with a stand-in for GNOME, and with the real model on a simulated appointment form |
+| New tabs and documents in open windows, for every kind of program | New, tested with a stand-in for GNOME, and with the real model on a simulated desktop |
 | Using open windows again, starting programs through the search of GNOME | New, tested with a stand-in for GNOME |
 | Knowing and operating several windows | New, not yet tested in a real GNOME session |
 | Opening sensitive data for one session | New |

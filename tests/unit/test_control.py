@@ -64,6 +64,11 @@ class Bench:
     def run(self, tool: str, /, **arguments: Any) -> str:
         return self.execute(self.prepare(tool, **arguments))
 
+    def knows(self, *apps: str) -> None:
+        """What is open there belongs to the task."""
+        for name in apps:
+            self.tools._tabs[name] = ""  # pyright: ignore[reportPrivateUsage]
+
     def pressed(self) -> list[int]:
         return [event[1] for event in self.desktop.played if event[0] == "key" and event[2] == 1]
 
@@ -432,12 +437,14 @@ def test_a_running_program_is_brought_up_first(bench: Bench, running: list[str])
     chosen = chooses(bench)
     bench.desktop.app = "cgd"
     running.append("Texteditor")
+    bench.knows("Texteditor")
     bench.run("type_text", text="Hallo", app="Texteditor")
     assert chosen == ["Texteditor"] and bench.pressed()[-5:] == [ord(c) for c in "Hallo"]
 
 
 def test_nothing_is_entered_if_the_program_does_not_come_up(bench: Bench, running: list[str]):
     bench.desktop.app = "org.gnome.Ptyxis"
+    bench.knows("Firefox")
     action = bench.prepare("type_text", text="xyz", app="Firefox")
     with pytest.raises(ToolError, match="Firefox ist geöffnet, aber im Vordergrund ist noch Term"):
         bench.execute(action)
@@ -448,6 +455,7 @@ def test_a_program_that_does_not_tell_its_window_works_at_the_second_attempt(
     bench: Bench, running: list[str]
 ):
     bench.desktop.app = ""
+    bench.knows("Firefox")
     action = bench.prepare("type_text", text="xyz", app="Firefox")
     with pytest.raises(ToolError, match="verrät aber nicht.*Einschalten") as failed:
         bench.execute(action)
@@ -653,6 +661,7 @@ def test_only_editors_that_can_contain_a_terminal_ask(
         return iter(apps)
 
     monkeypatch.setattr(desktop, "installed", installed)
+    bench.knows("Texteditor", "VS Code")
     assert bench.decide("type_text", text="Hallo", app="Texteditor").outcome == "allow"
     assert bench.decide("type_text", text="Hallo", app="VS Code").outcome == "allow"
     assert bench.decide("type_text", text="rm -r x", app="Texteditor").outcome == "allow"
@@ -662,6 +671,7 @@ def test_only_editors_that_can_contain_a_terminal_ask(
 def test_a_program_that_does_not_tell_is_brought_up_only_once(bench: Bench, running: list[str]):
     """Each time, the overview opens, which looked like an input of the user before."""
     bench.desktop.app = ""
+    bench.knows("Firefox")
     with pytest.raises(ToolError):
         bench.run("type_text", text="a", app="Firefox")
     bench.desktop.played.clear()
@@ -677,6 +687,7 @@ def test_a_program_that_does_not_tell_is_brought_up_only_once(bench: Bench, runn
 
 def test_a_program_that_was_brought_up_works_without_questions(bench: Bench, running: list[str]):
     bench.desktop.app = ""
+    bench.knows("Firefox")
     with pytest.raises(ToolError):
         bench.run("press_keys", keys="ctrl+l", app="Firefox")
     bench.exposure = Exposure(private=True, web=True)

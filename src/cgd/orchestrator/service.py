@@ -132,7 +132,7 @@ CORRECTABLE = frozenset(
     {
         "NO_STATE_CHANGE", "REPEAT_BLOCKED", "LOOK_FIRST", "SCREEN_CHANGED", "INVALID_ARGUMENTS",
         "TARGET_MISMATCH", "TARGET_AMBIGUOUS", "TARGET_NOT_FOUND", "STALE_VIEW", "INVALID_NUMBER",
-        "NOT_CLICKABLE", "SELF_WINDOW", "GOAL_LIMIT", "ALREADY_SAVED",
+        "NOT_CLICKABLE", "SELF_WINDOW", "GOAL_LIMIT", "ALREADY_SAVED", "TAB_IN_USE",
     }
 )  # fmt: skip
 # Clicks that did not reach what was meant. After two in a row, more of them are no use.
