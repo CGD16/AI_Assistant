@@ -1061,9 +1061,32 @@ function fitInput() {
   $("input").style.height = `${$("input").scrollHeight + 2}px`;
 }
 
+// In narrow windows the sidebar lies above the chat for a moment. In wide ones it stands beside
+// it, and whether it does so is kept.
+const narrow = matchMedia("(max-width: 760px)");
+
 function openMenu(open) {
   $("sidebar").classList.toggle("open", open);
-  $("menu").setAttribute("aria-expanded", open);
+  showMenuState();
+}
+
+function showMenuState() {
+  const isShown = narrow.matches
+    ? $("sidebar").classList.contains("open") : !document.body.classList.contains("collapsed");
+  $("menu").setAttribute("aria-expanded", isShown);
+}
+narrow.addEventListener("change", () => openMenu(false));
+showMenuState();
+
+function toggleSidebar() {
+  if (narrow.matches) return openMenu(!$("sidebar").classList.contains("open"));
+  const sidebar = !document.body.classList.toggle("collapsed");
+  showMenuState();
+  fetch("/api/preferences", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sidebar }),
+  }).catch(() => {}); // it is only forgotten at the next start
 }
 
 $("form").addEventListener("submit", (event) => {
@@ -1209,7 +1232,13 @@ document.addEventListener("keydown", (event) => {
   else stop();
 });
 $("new").addEventListener("click", () => { location.hash = "#neu"; openMenu(false); $("input").focus(); });
-$("menu").addEventListener("click", () => openMenu(!$("sidebar").classList.contains("open")));
+$("menu").addEventListener("click", toggleSidebar);
+document.addEventListener("keydown", (event) => {
+  if (event.key.toLowerCase() !== "b" || !(event.ctrlKey || event.metaKey)) return;
+  if (event.altKey || event.shiftKey || event.repeat || isDialogOpen() || stage.isOpen) return;
+  event.preventDefault();
+  toggleSidebar();
+});
 $("sessions").addEventListener("click", () => openMenu(false));
 document.querySelector("main").addEventListener("click", (event) => {
   if (!$("menu").contains(event.target)) openMenu(false);

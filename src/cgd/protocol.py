@@ -250,6 +250,7 @@ class Preferences(Wire):
 
     avatar: Literal["male", "female"] = "male"  # the face in the conversation mode
     voice_critical: bool = False  # critical actions may be permitted by voice as well
+    sidebar: bool = True  # shown in wide windows
 
 
 class PluginView(Wire):

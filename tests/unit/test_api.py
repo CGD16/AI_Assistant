@@ -332,6 +332,20 @@ def test_memory_can_be_viewed_changed_and_deleted(client: TestClient):
     assert client.get("/api/memory").json() == []
 
 
+def test_the_sidebar_stays_collapsed_and_changes_nothing_else(client: TestClient):
+    Settings().data_dir.mkdir()
+    client.headers.update(BEARER)
+    assert "<body>" in client.get("/").text
+    client.put("/api/preferences", json={"avatar": "female"})
+    assert client.put("/api/preferences", json={"sidebar": False}).status_code == 200
+    assert '<body class="collapsed">' in client.get("/").text
+    client.put("/api/preferences", json={"avatar": "male"})
+    saved = client.get("/api/status").json()["preferences"]
+    assert saved["sidebar"] is False and saved["avatar"] == "male"
+    client.put("/api/preferences", json={"sidebar": True})
+    assert "<body>" in client.get("/").text
+
+
 def test_the_chosen_face_is_kept(client: TestClient):
     Settings().data_dir.mkdir()
     assert client.put("/api/preferences", json={"avatar": "female"}).status_code == 401
@@ -441,7 +455,7 @@ def test_critical_actions_by_voice_are_only_turned_on_by_the_user(client: TestCl
     assert client.put(path, json=on).status_code == 200
     control._last_use = time.monotonic()  # pyright: ignore[reportPrivateUsage]
     assert client.put(path, json={"avatar": "female", "voice_critical": True}).status_code == 200
-    assert client.put(path, json={"avatar": "female"}).status_code == 200  # off always works
+    assert client.put(path, json={"voice_critical": False}).status_code == 200  # always works
     assert client.get("/api/status").json()["preferences"]["voice_critical"] is False
 
 

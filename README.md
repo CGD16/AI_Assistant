@@ -489,7 +489,7 @@ python cgd.py                            # the other commands work without "uv r
 python -m pip install --group dev        # only for tests and checks
 ```
 
-App, browser and terminal can be used at the same time and share their conversations. The app and the browser start with a new chat; earlier conversations are in the sidebar. If a service is already running, the app connects to it, so after an update an old one has to be stopped first. The service only accepts connections from this computer, and a browser has to be signed in once through `uv run cgd web`.
+App, browser and terminal can be used at the same time and share their conversations. The app and the browser start with a new chat; earlier conversations are in the sidebar, which ☰ or Ctrl+B hides and shows; the app remembers which. If a service is already running, the app connects to it, so after an update an old one has to be stopped first. The service only accepts connections from this computer, and a browser has to be signed in once through `uv run cgd web`.
 
 ### Using the GPU
 

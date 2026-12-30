@@ -130,7 +130,11 @@ def create_app(
     async def index(request: Request) -> Response:
         if not auth.allows(request):
             return HTMLResponse(LOGIN_HINT, status_code=401)
-        return HTMLResponse(files("cgd").joinpath("web/index.html").read_text("utf-8"))
+        page = files("cgd").joinpath("web/index.html").read_text("utf-8")
+        if not preferences.load(preferences_file).sidebar:
+            # Already in the page, so that the sidebar does not flash up on every start.
+            page = page.replace("<body>", '<body class="collapsed">', 1)
+        return HTMLResponse(page)
 
     @app.get("/api/sessions", dependencies=protected)
     async def sessions() -> list[p.SessionView]:
@@ -245,7 +249,10 @@ def create_app(
 
     @app.put("/api/preferences", dependencies=protected)
     async def change_preferences(changed: p.Preferences) -> p.Preferences:
-        if changed.voice_critical and not preferences.load(preferences_file).voice_critical:
+        """Only what is given changes."""
+        before = preferences.load(preferences_file)
+        changed = before.model_copy(update=changed.model_dump(exclude_unset=True))
+        if changed.voice_critical and not before.voice_critical:
             by_user()
         with _problems():
             preferences.save(preferences_file, changed)
