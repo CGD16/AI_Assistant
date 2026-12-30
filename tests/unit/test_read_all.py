@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from clicking import complete
 from PIL import Image, ImageDraw, ImageFont
 
 from cgd.domain.claims import asks_to_look, is_unfinished
@@ -64,6 +65,7 @@ class Desk:
         self.show()
 
     def prepare(self, tool: str, /, **arguments: Any) -> Action:
+        arguments = complete(self.tools, tool, arguments)
         action = self.tools.prepare(
             ToolCall(tool, arguments),
             TOOLS[tool].model_validate(arguments),  # type: ignore[arg-type]
@@ -72,6 +74,7 @@ class Desk:
         return replace(action, turn_id=self.turn)
 
     def run(self, tool: str, /, **arguments: Any) -> ToolOutput:
+        arguments = complete(self.tools, tool, arguments)
         parsed = TOOLS[tool].model_validate(arguments)
         return self.tools.execute(self.prepare(tool, **arguments), parsed, lambda: False)  # type: ignore[arg-type]
 
@@ -237,8 +240,20 @@ def test_a_small_date_is_found_on_a_second_look(tmp_path: Path, monkeypatch: pyt
     monkeypatch.setattr(control, "read", reads)
     desk.run("look_at_screen")
     assert "DO 31" in desk.prepare("click", target="31").title
-    desk.run("look_at_screen")
-    assert "DO 31" in desk.prepare("click", x=322, y=100).title, "also without a description"
+
+
+def test_a_single_digit_is_a_day():
+    items = (Item("SA 2", 0, 0, 9, 9), Item("12", 0, 20, 9, 29), Item("s", 0, 40, 9, 49))
+    view = View(Image.new("RGB", (100, 100)), items)
+    assert view.find("2") == [items[0]] and view.find("s") == []
+
+
+def test_a_misread_letter_or_a_symbol_is_found_but_no_other_number():
+    texts = ["Titel hinzuf&gen", ">", "Montag, 30. November"]
+    items = tuple(Item(text, 0, 20 * n, 9, 20 * n + 9) for n, text in enumerate(texts))
+    view = View(Image.new("RGB", (100, 100)), items)
+    assert view.find("Titel hinzufügen") == [items[0]] and view.find(">") == [items[1]]
+    assert view.find("Montag, 31. November") == []
 
 
 def test_a_short_number_means_a_whole_word():

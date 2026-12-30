@@ -699,11 +699,16 @@ Before the assistant starts a program, it checks whether it is already open:
 Mouse and keyboard work in every application, not only in browsers: mail programs, file managers, editors, office programs, terminals. If something has to be opened or clicked, the assistant does it instead of telling you where to click. For example "Öffne die erste E-Mail und fass sie zusammen":
 
 - **A click counts only if something has happened.** The assistant first moves the pointer, then compares the screen before and after the click, so that a line that only lights up under the pointer is no success. If a mail did not open, the step fails with `NO_STATE_CHANGE`.
+- **Every click names its view, its target and its purpose.** The numbers of a list end with the view they belong to. An older number, a number that does not exist, or a text that is not what was meant is refused, never replaced by something similar. If the screen has changed in between, the assistant has to look again first.
+- **Labels are not buttons.** Time zones, short names of weekdays and scraps of text are only clicked if they light up under the pointer. A date is refused where a time is needed, and another day than the one that was asked for.
+- **Three clicks for one step**, for example setting the end time; then only the keyboard or an honest answer is left. After two misses in a row, it has to check for a wrong dialog and close it, or stop.
+- **Saved means done.** As soon as the program says "Termin gespeichert" or the save button is gone, the steps of this entry are closed. Only the result may be checked.
+- **Never in its own window.** If CGD is in front, a click first brings back the program it was working in and looks again.
 - **No endless repeating.** After a failed click, one other way is tried. Then this target is blocked as long as the screen looks the same, also if you say "weiter"; a new request lifts this. After six failed steps, the answer ends and names what did not work.
 - **After an interruption**, "weiter" makes it look at the screen first and continue with the next open step.
 - **What is not in the list** is searched for once more, also in small print. If it is still missing, the model is told to scroll to it or to click by position, and not to click something similar. The same search on the same screen is blocked the second time.
 - **Summaries need the opened text.** If the last step failed, the answer carries a notice that it may only be based on the overview. Texts that were hard to recognise are marked for the model, so that it can say that it is not sure.
-- **Gaps:** a video or an animation can look like an effect, so repeating ends later there. Entries of a list are recognised by the date or time in their row.
+- **Gaps:** a video or an animation can look like an effect, so repeating ends later there. Whether a text is a button is only guessed from its wording and from whether it lights up, so a control that does neither can be refused. Entries of a list are recognised by the date or time in their row.
 
 #### Reading what does not fit on the screen
 
@@ -868,6 +873,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Plugins with switches and rights | Works |
 | Operating programs with mouse and keyboard, closing them | Works; clicks confirmed on a real 4K screen at 133 %, automated tests use a stand-in for GNOME |
 | Reading whole windows by scrolling and unfolding | New, tested with a stand-in for GNOME, and with the real model on a simulated calendar |
+| Clicks bound to their view, with a limit for each step | New, tested with a stand-in for GNOME, and with the real model on a simulated appointment form |
 | Using open windows again, starting programs through the search of GNOME | New, tested with a stand-in for GNOME |
 | Knowing and operating several windows | New, not yet tested in a real GNOME session |
 | Opening sensitive data for one session | New |

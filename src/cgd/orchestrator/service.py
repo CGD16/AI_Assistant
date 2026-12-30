@@ -131,9 +131,21 @@ UNREAD = (
 CORRECTABLE = frozenset(
     {
         "NO_STATE_CHANGE", "REPEAT_BLOCKED", "LOOK_FIRST", "SCREEN_CHANGED", "INVALID_ARGUMENTS",
-        "TARGET_MISMATCH", "TARGET_AMBIGUOUS", "TARGET_NOT_FOUND",
+        "TARGET_MISMATCH", "TARGET_AMBIGUOUS", "TARGET_NOT_FOUND", "STALE_VIEW", "INVALID_NUMBER",
+        "NOT_CLICKABLE", "SELF_WINDOW", "GOAL_LIMIT", "ALREADY_SAVED",
     }
 )  # fmt: skip
+# Clicks that did not reach what was meant. After two in a row, more of them are no use.
+MISSES = frozenset(
+    {
+        "NO_STATE_CHANGE", "SCREEN_CHANGED", "TARGET_MISMATCH", "TARGET_NOT_FOUND",
+        "STALE_VIEW", "INVALID_NUMBER", "NOT_CLICKABLE", "LOOK_FIRST",
+    }
+)  # fmt: skip
+MISSES_IN_A_ROW = 2
+# These change the situation or show it completely, so a click may work again afterwards.
+RECOVERS = frozenset({"press_keys", "type_text", "read_all", "switch_to_app"})
+MISS_LIMIT = "MISS_LIMIT"
 STOPPED_AT = ("[NO_STATE_CHANGE]", "[RETRY_LIMIT]", "[REPEAT_BLOCKED]")
 
 GRANT_ACTIVE = (
@@ -660,11 +672,17 @@ class Orchestrator:
                 action = replace(action, turn_id=running.ref.turn_id, resumes=running.resumes)
             except ToolError as e:
                 step = replace(step, code=e.code)
+                if code := _misses_too_often(running.steps, call):
+                    step = replace(step, code=code)
+                    return self._put_step(running, step, StepState.ERROR, MISSED[code])
                 if e.code in CORRECTABLE and (reason := _gives_up(running.steps, call)):
                     step = replace(step, code=RETRY_LIMIT)
                     return self._put_step(running, step, StepState.ERROR, reason)
                 return self._put_step(running, step, StepState.ERROR, str(e))
             step = replace(step, title=action.title, detail=action.detail)
+            if code := _misses_too_often(running.steps, call):
+                step = replace(step, code=code)
+                return self._put_step(running, step, StepState.ERROR, MISSED[code])
             if action.control and (reason := _gives_up(running.steps, call)):
                 step = replace(step, code=RETRY_LIMIT)
                 return self._put_step(running, step, StepState.ERROR, reason)
@@ -1059,6 +1077,41 @@ def _gives_up(steps: Sequence[Step], call: ToolCall) -> str:
         "Der Nutzer hat nichts abgelehnt. Sag ihm in einem Satz, woran es lag, und versuche es "
         "erst wieder, wenn er darum bittet. [RETRY_LIMIT]"
     )
+
+
+MISSED = {
+    MISS_LIMIT: (
+        f"Nicht geklickt: Die letzten {MISSES_IN_A_ROW} Klicks haben ihr Ziel verfehlt. Prüfe erst "
+        "mit look_at_screen, ob ein falscher Dialog offen ist, und schließe ihn mit press_keys "
+        "escape. Ist keiner offen, nimm die Tastatur oder read_all. Sonst hör auf und sag dem "
+        "Nutzer genau, was jetzt zu sehen ist und was fehlt. [MISS_LIMIT]"
+    ),
+    RETRY_LIMIT: (
+        "Nicht mehr geklickt: Auch danach haben Klicks ihr Ziel verfehlt. Der Nutzer hat nichts "
+        "abgelehnt. Sag ihm genau, was jetzt eingestellt ist und was fehlt. [RETRY_LIMIT]"
+    ),
+}
+
+
+def _misses_too_often(steps: Sequence[Step], call: ToolCall) -> str:
+    """The code with which another click is refused, or an empty text."""
+    if call.name != "click":
+        return ""
+    missed = recovered = refused = 0
+    for step in steps:
+        if step.call.name == "click":
+            if step.code in (MISS_LIMIT, RETRY_LIMIT):
+                refused += 1
+            elif step.code in MISSES:
+                missed += 1
+            elif step.state is StepState.OK:
+                missed = 0
+        elif step.call.name in RECOVERS and step.state is StepState.OK:
+            recovered += missed >= MISSES_IN_A_ROW
+            missed = 0
+    if missed < MISSES_IN_A_ROW:
+        return ""
+    return RETRY_LIMIT if recovered or refused else MISS_LIMIT
 
 
 def _refusal_key(action: Action, decision: Decision, exposure: Exposure) -> str:

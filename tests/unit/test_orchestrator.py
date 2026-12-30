@@ -1419,6 +1419,10 @@ def test_only_the_first_message_is_covered_by_the_order(store: SqliteStore, tmp_
 FIRST = "The US Struck Cuba"
 
 
+def click_on(target: str, view: int) -> list[ModelEvent]:
+    return request("click", target=target, view=view, goal=f"{target} öffnen")
+
+
 def mailbox() -> FakeDesktop:
     return FakeDesktop([f"{FIRST}               20:45"], "Rechner", "Posteingang")
 
@@ -1427,9 +1431,10 @@ def test_the_loop_ends_and_going_on_does_not_begin_it_again(store: SqliteStore, 
     """As it happened: nine times the same click on a mail that did not open."""
     turned_on(tmp_path)
     desktop = mailbox()
-    look, click = request("look_at_screen"), request("click", target=FIRST)
+    look = request("look_at_screen")
+    clicks = [click_on(FIRST, view) for view in (1, 2, 3, 3, 3)]
     says = [TextDelta("Die Nachricht kommt von Post factum."), END]
-    model = FakeModel(look, *[click] * 7, says, look, click, says)
+    model = FakeModel(look, *clicks, says, look, click_on(FIRST, 4), says)
 
     async def scenario(o: Orchestrator) -> None:
         client = Client()
@@ -1445,9 +1450,9 @@ def test_the_loop_ends_and_going_on_does_not_begin_it_again(store: SqliteStore, 
     first, second = store.turns(1)
     results = [s.result for s in first.steps[1:]]
     assert all(s.state is StepState.ERROR for s in first.steps[1:])
-    assert ["NO_STATE_CHANGE" in r for r in results] == [True, True, *[False] * 5]
-    assert all("gesperrt" in r for r in results[2:6]) and "RETRY_LIMIT" in results[6]
-    asked = next(m for m in reversed(model.requests[9].messages) if m.role == "user")
+    assert ["NO_STATE_CHANGE" in r for r in results] == [True, True, *[False] * 3]
+    assert "MISS_LIMIT" in results[2] and all("RETRY_LIMIT" in r for r in results[3:])
+    asked = next(m for m in reversed(model.requests[7].messages) if m.role == "user")
     assert "nächsten offenen Schritt" in asked.content
     assert "gesperrt" in second.steps[1].result
     assert desktop.played.count(["button", control.LEFT, 1]) == 2
@@ -1455,17 +1460,46 @@ def test_the_loop_ends_and_going_on_does_not_begin_it_again(store: SqliteStore, 
 
 def test_whoever_only_calls_the_same_gets_no_more_tools(store: SqliteStore, tmp_path: Path):
     turned_on(tmp_path)
-    click = request("click", target=FIRST)
+    clicks = [click_on(FIRST, view) for view in (1, 2, 3, 3, 3)]
     model = FakeModel(
-        request("look_at_screen"), *[click] * 8, [TextDelta("Es ging nicht."), END], *[click] * 9
+        request("look_at_screen"), *clicks, [TextDelta("Es ging nicht."), END], *clicks
     )
 
     async def scenario(o: Orchestrator) -> None:
         await start(o).finished()
 
     run(store, model, scenario, mailbox())
-    assert len(model.requests) == 10 and not model.requests[9].tools
+    assert len(model.requests) == 7 and not model.requests[6].tools
     assert store.turns(1)[0].answer == "Es ging nicht."
+
+
+def test_after_two_misses_only_another_way_is_open(store: SqliteStore, tmp_path: Path):
+    turned_on(tmp_path)
+    desktop = mailbox()
+    look, escape = request("look_at_screen"), request("press_keys", keys="escape")
+    model = FakeModel(
+        look, click_on(FIRST, 9), click_on("Papierkorb", 1), click_on(FIRST, 1), escape,
+        click_on(FIRST, 2), [TextDelta("Fertig."), END],
+    )  # fmt: skip
+
+    def played(events: list[list[Any]]) -> None:
+        if ["button", control.LEFT, 1] in events:
+            desktop.texts = ["Last night the government said", "that ships were sent"]
+        elif events[0][0] == "key":
+            desktop.texts = [desktop.texts[0], "Entwürfe"]
+
+    desktop.on_play = played
+
+    async def scenario(o: Orchestrator) -> None:
+        await start(o).finished()
+
+    run(store, model, scenario, desktop)
+    steps = store.turns(1)[0].steps
+
+    assert [s.state for s in steps[1:4]] == [StepState.ERROR] * 3
+    assert "veraltet" in steps[1].result and "MISS_LIMIT" in steps[3].result
+    assert [s.state for s in steps[4:]] == [StepState.OK] * 2, steps[-1].result
+    assert desktop.played.count(["button", control.LEFT, 1]) == 1
 
 
 def test_clicking_instead_of_describing_it(store: SqliteStore, tmp_path: Path):
@@ -1475,7 +1509,7 @@ def test_clicking_instead_of_describing_it(store: SqliteStore, tmp_path: Path):
     model = FakeModel(
         request("look_at_screen"),
         [TextDelta("Klicke auf die erste E-Mail, um sie zu öffnen."), END],
-        request("click", target=FIRST),
+        click_on(FIRST, 1),
         [TextDelta("Die Regierung hat sich geäußert."), END],
     )
 
@@ -1490,7 +1524,7 @@ def test_clicking_instead_of_describing_it(store: SqliteStore, tmp_path: Path):
 
 def test_one_yes_is_enough_while_the_program_does_not_tell(store: SqliteStore, tmp_path: Path):
     turned_on(tmp_path)
-    look, click = request("look_at_screen"), request("click", target="Weiter")
+    look, click = request("look_at_screen"), click_on("Weiter", 1)
     model = FakeModel(look, click, look, [TextDelta("Fertig."), END])
 
     async def scenario(o: Orchestrator) -> None:

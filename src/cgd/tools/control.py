@@ -36,10 +36,19 @@ from cgd.tools.desktop import (
     start,
     usual_browser,
 )
-from cgd.tools.effects import Attempts, Fingerprint, fingerprint, has_reacted
+from cgd.tools.effects import Attempts, Fingerprint, fingerprint, has_reacted, is_other_screen
 from cgd.tools.gnome import Steering
 from cgd.tools.reading import Collection, is_expander, moved, says
-from cgd.tools.screen import Item, View, decode, differs, has_changed, letters, read
+from cgd.tools.screen import Item, View, can_be_found, decode, differs, has_changed, letters, read
+from cgd.tools.targets import (
+    contradiction,
+    fits,
+    is_mere_label,
+    is_save_button,
+    is_scrap,
+    same_goal,
+    says_saved,
+)
 from cgd.tools.windows import Inventory, Layout, Window, arranged, inventory
 
 LEFT, RIGHT = 0x110, 0x111
@@ -51,6 +60,7 @@ CLOSE_SECONDS = 5
 OWN = "CGD"
 START_SECONDS = 8  # until the window of a program that was started is active
 SWITCH_SECONDS = 2.5
+CLICKS_PER_GOAL = 3  # within one answer, except for entries of a list
 SCROLLS = 10  # at most, to read or find one thing within one answer
 LOADING_SECONDS = 1.0  # before the end of a page is taken for its end
 SCROLLS_UP = 5  # of these
@@ -157,19 +167,31 @@ class ArrangeWindows(Arguments):
 class Click(InWindow):
     """Click with the mouse on something you have seen on the screen, in any application.
 
-    Say where in one of three ways: number of a text from the newest list, which is the most
-    precise; or only target, the text exactly as it is on the screen; or, for symbols without text,
-    x and y in the picture from 0 to 1000 (from left to right, from top to bottom) with target as a
-    description. To click in a certain window, call look_at_screen with window first.
+    Always give view, target and goal. If the text is there several times, add number from the
+    same list. For symbols without text, add x and y in the picture from 0 to 1000 (from left to
+    right, from top to bottom). To click in a certain window, call look_at_screen with window first.
     """
 
+    view: Annotated[int, Field(ge=1, description="Number of the newest view (Ansicht)")]
+    target: Annotated[
+        str,
+        Field(
+            min_length=1,
+            max_length=200,
+            description="Always needed: the text exactly as in the list; with x, y what is there",
+        ),
+    ]
+    goal: Annotated[
+        str,
+        Field(
+            min_length=2,
+            max_length=100,
+            description="The one step this click is for, such as: Endzeit ändern",
+        ),
+    ]
     number: Annotated[int | None, Field(ge=1)] = None
     x: Annotated[int | None, Field(ge=0, le=1000)] = None
     y: Annotated[int | None, Field(ge=0, le=1000)] = None
-    target: Annotated[
-        str,
-        Field(max_length=200, description="The text to click on, or with x and y what is there"),
-    ] = ""
     button: Literal["left", "right"] = "left"
     double: bool = False
 
@@ -393,6 +415,11 @@ class ControlTools:
         self._scrolls = Counter[Hashable]()  # for each thing that was read in this turn
         self._thorough: View | None = None  # the newest view, read once more with small texts
         self._missing = set[str]()  # not found on it
+        self._next_snapshot = count(1)
+        self._snapshot = 0  # number of the newest view; clicks have to name it
+        self._goals: list[str] = []  # what the clicks of this turn were for, one entry each
+        self._saved_goals: list[str] = []  # those before something was saved
+        self._last_app: App | None = None  # the program that was seen or operated last
         self._searches = Counter[str]()  # without success, for each program in this turn
         self._interrupted_turn: int | None = None
         self._must_look = False  # before going on with what was interrupted
@@ -461,8 +488,19 @@ class ControlTools:
                 return Action(call, Risk.REVERSIBLE, title, control=wanted, plugin=window.plugin)
             case ArrangeWindows():
                 return self._prepare_arranging(call, arguments)
+            case Click() if app := self._instead_of_own():
+                wanted = Control("switch", app.name)
+                title = f"Wechseln zu: {app.name}, statt in CGD zu klicken"
+                return Action(call, Risk.REVERSIBLE, title, control=wanted, plugin=app.plugin)
             case _:
                 return self._prepare_step(call, arguments)
+
+    def _instead_of_own(self) -> App | None:
+        """Where a click belongs if the window of CGD is in front, which is never clicked."""
+        if not self._plugins.is_on(CONTROL) or self._inventory().is_complete:
+            return None  # with all windows known, the one under the click counts
+        front = self._focus()
+        return (self._chosen or self._last_app) if is_own(front.app, front.title) else None
 
     def _prepare_closing(self, call: ToolCall, arguments: CloseApp) -> Action:
         if arguments.window is not None:
@@ -565,7 +603,9 @@ class ControlTools:
                 target = without_secrets(arguments.target)
                 name = {"left": "Klick", "right": "Rechtsklick"}[arguments.button]
                 name = "Doppelklick" if arguments.double else name
-                return "click", f"{name} auf „{label or target}“", f"{label}\n{target}", ""
+                goal = without_secrets(arguments.goal)
+                title = f"{name} auf „{label or target}“ für „{goal}“"
+                return "click", title, f"{label}\n{target}", ""
             case Scroll():
                 way = {"down": "unten", "up": "oben"}[arguments.direction]
                 return "scroll", f"Nach {way} scrollen", "", ""
@@ -781,37 +821,53 @@ class ControlTools:
             message = "Rufe zuerst look_at_screen auf, um zu sehen, wohin du klickst."
             raise ToolError(message, "LOOK_FIRST")
         target = arguments.target.strip()
+        if arguments.view != self._snapshot:
+            raise ToolError(
+                f"Nicht geklickt: Ansicht {arguments.view} ist veraltet, ihre Nummern und Stellen "
+                f"gelten nicht mehr. Die neueste ist Ansicht {self._snapshot}. Suche das Ziel dort "
+                "neu, statt die alte Nummer zu übernehmen. Liegt sie dir nicht vor, rufe "
+                "look_at_screen auf.",
+                "STALE_VIEW",
+            )
         if arguments.number is not None:
             if arguments.number > len(view.items):
-                message = f"Es gibt nur {len(view.items)} Texte auf dem Bildschirm."
-                raise ToolError(message, "INVALID_ARGUMENTS")
+                raise ToolError(
+                    f"Nicht geklickt: Ansicht {self._snapshot} hat nur {len(view.items)} Texte. "
+                    f"Nummer {arguments.number} gibt es nicht. Nummern sind keine Koordinaten.",
+                    "INVALID_NUMBER",
+                )
             item = view.items[arguments.number - 1]
             x, y = item.centre
         elif arguments.x is not None and arguments.y is not None:
             width, height = view.size
             x, y = arguments.x * (width - 1) // 1000, arguments.y * (height - 1) // 1000
             item = view.item_at(x, y)
-            if not (item or target):
-                item = self._read_again(view).item_at(x, y)
-            if not (item or target):
-                message = "Gib mit target an, was sich an dieser Stelle befindet."
-                raise ToolError(message, "INVALID_ARGUMENTS")
+            if item and is_scrap(item):  # maybe a symbol that was read as a letter
+                return Spot(x, y, item.text)
         else:
             item = self._found(view, target)
             x, y = item.centre
         if item is None:
             return Spot(x, y)
-        if target and not _fits(item.text, target) and (others := view.find(target)):
+        # A symbol may stand beside a text, but nothing else may be meant on the text itself.
+        is_inside = item.left <= x <= item.right and item.top <= y <= item.bottom
+        others = [] if fits(item.text, target) else view.find(target)
+        if others or (is_inside and not fits(item.text, target)):
+            hint = f" Gemeint ist wohl: {_numbered(view, others)}" if others else ""
             raise ToolError(
-                f"Nicht geklickt: Dort steht „{item.text}“, nicht „{target}“. Die Nummern gelten "
-                f"nur für die neueste Liste. Gemeint ist wohl: {_numbered(view, others)}",
+                f"Nicht geklickt: Dort steht „{item.text}“, nicht „{target}“.{hint}",
+                "TARGET_MISMATCH",
+            )
+        if is_inside and (why := contradiction(item.text, arguments.goal)):
+            raise ToolError(
+                f"Nicht geklickt: „{item.text}“ passt nicht zu „{arguments.goal}“. {why}",
                 "TARGET_MISMATCH",
             )
         return Spot(x, y, item.text, view.is_entry(item))
 
     def _found(self, view: View, target: str) -> Item:
         found = view.find(target)
-        if not found and letters(target) not in self._missing:
+        if not found and (letters(target) or target) not in self._missing:
             found = self._read_again(view).find(target)
         if len(found) == 1:
             return found[0]
@@ -821,13 +877,13 @@ class ControlTools:
                 f"{_numbered(self._view or view, found)}",
                 "TARGET_AMBIGUOUS",
             )
-        if letters(target) in self._missing:
+        if (letters(target) or target) in self._missing:
             raise ToolError(
                 f"Nicht geklickt: „{target}“ wurde auf genau diesem Bildschirm schon vergeblich "
                 "gesucht. Rufe jetzt read_all mit until auf, oder nimm x und y mit target.",
                 "REPEAT_BLOCKED",
             )
-        self._missing.add(letters(target))
+        self._missing.add(letters(target) or target)
         raise ToolError(
             f"Nicht geklickt: „{target}“ steht nicht in der neuesten Liste. Klicke nicht "
             "stattdessen auf etwas anderes. Siehst du es auf dem Bild, nimm x und y mit target als "
@@ -856,6 +912,8 @@ class ControlTools:
             self._futile = 0
             self._searches.clear()
             self._scrolls.clear()
+            self._goals.clear()
+            self._saved_goals.clear()
             self._must_look = action.resumes
             if not action.resumes:  # otherwise, what had no effect before has none now either
                 self._attempts.clear()
@@ -954,6 +1012,13 @@ class ControlTools:
             return self._arrange(action, wanted, arguments)
         if isinstance(arguments, OpenApp):
             return self._open(wanted, arguments)
+        if isinstance(arguments, Click) and wanted.kind == "switch":
+            self._bring_up(find(wanted.app))
+            return self._not_done(
+                f"Vorn war das Fenster von CGD, jetzt ist es {wanted.app}. Suche das Ziel in "
+                "dieser neuen Ansicht.",
+                "SELF_WINDOW",
+            )
         if isinstance(arguments, CloseApp) and (output := self._close_windows(wanted)):
             return output
         named = getattr(arguments, "app", "") or (
@@ -1024,6 +1089,8 @@ class ControlTools:
                 "Element. Geht das nicht, sag dem Nutzer genau, was nicht geklappt hat.",
                 "REPEAT_BLOCKED",
             )
+        if isinstance(arguments, Click) and spot:
+            self._check_goal(arguments.goal, is_entry=spot.is_entry)
         if self._futile >= FUTILE_AT_MOST:
             raise ToolError(
                 f"Die letzten {self._futile} Eingaben haben auf dem Bildschirm nichts geändert. "
@@ -1035,23 +1102,32 @@ class ControlTools:
             self._check_place(action, wanted, arguments, app, is_named=is_named)
         before, _ = self._picture()
         events = self._events(arguments, app, wanted.window_id, can_paste)
-        if spot and self._view:
-            if has_changed(self._view, before, spot.x, spot.y):
-                return self._not_done(
-                    "An dieser Stelle ist inzwischen etwas anderes.", "SCREEN_CHANGED"
-                )
+        if isinstance(arguments, Click) and spot and self._view:
+            is_other = has_changed(self._view, before, spot.x, spot.y)
+            if is_other or is_other_screen(self._view.image, before):
+                return self._outdated(action)
+            still = before
             # What only lights up under the pointer is no effect of the click.
             with _step("Mauszeiger bewegen"):
                 self._play(events[:POINTING])
             events = events[POINTING:]
             _sleep(HOVER_SECONDS, self._stops)
             before, _ = self._picture()
+            is_highlighted = has_reacted(still, before, spot.x, spot.y)
+            if is_mere_label(spot.label, arguments.goal) and not is_highlighted:
+                raise ToolError(
+                    f"Nicht geklickt: „{spot.label}“ ist wohl nur eine Beschriftung. Unter dem "
+                    "Mauszeiger reagiert dort nichts. Nimm das Feld oder den Knopf selbst.",
+                    "NOT_CLICKABLE",
+                )
             with _step("Prüfen, wohin die Eingabe geht"):
                 self._check_place(action, wanted, arguments, app, is_named=is_named)
+            self._goals.append(arguments.goal)
         title = self._focus().title
         with _step(f"Eingabe in {app.name}" if app else "Eingabe"):
             self._play(events)
         has_effect = self._reacts(before, arguments, spot) or self._focus().title != title
+        earlier = {letters(i.text) for i in self._view.items} if self._view else set[str]()
         output = self._look("")
         if has_effect and spot and spot.is_entry and seen and self._looks_like(seen):
             _sleep(REACT_SECONDS / 2, self._stops)  # what it opens may still be loading
@@ -1066,8 +1142,52 @@ class ControlTools:
             self._attempts.add(wanted.kind, goal, place, seen, is_clear=is_futile)
         effect, is_failed = self._effect(arguments, spot, is_futile=is_futile, is_same=is_same)
         code = "NO_STATE_CHANGE" if is_futile else ""
+        may_save = spot is not None or wanted.enters or wanted.text in ("enter", "ctrl+s")
+        done = [i.text for i in self._view.items if says_saved(i.text)] if may_save else []
+        if message := next((text for text in done if letters(text) not in earlier), ""):
+            return self._saved(action, f"das Programm meldet „{message}“", output)
+        if spot and has_effect and is_save_button(spot.label) and self._is_gone(spot.label):
+            return self._saved(action, f"„{spot.label}“ ist nicht mehr zu sehen", output)
+        now_in_front = self._focus().app
+        if spot and wanted.app and now_in_front and now_in_front != wanted.app:
+            effect += (
+                f" Achtung: Im Vordergrund ist jetzt {now_in_front}. War das nicht gewollt, "
+                "schließe es mit escape, bevor du weitermachst."
+            )
         text = f"{action.title}: {effect}{output.text}"
         return replace(output, text=text, code=code, is_failed=is_failed)
+
+    def _is_gone(self, label: str) -> bool:
+        view = self._view
+        return view is not None and bool(view.items) and not view.find(label)
+
+    def _saved(self, action: Action, sign: str, output: ToolOutput) -> ToolOutput:
+        """The work is done. More clicks would only change it again."""
+        self._saved_goals += self._goals
+        self._view = None
+        text = (
+            f"{action.title}: erledigt, {sign}. [SAVED] Hör hier mit dem Bearbeiten auf. Prüfe "
+            "höchstens noch mit look_at_screen oder read_all den Endzustand und antworte dann. "
+            f"Nur wenn das Programm noch etwas fragt, beantworte das.{output.text}"
+        )
+        return replace(output, text=text, code="SAVED")
+
+    def _check_goal(self, goal: str, *, is_entry: bool) -> None:
+        """A step that does not succeed after some clicks will not succeed by more of them."""
+        if any(same_goal(goal, g) for g in self._saved_goals):
+            raise ToolError(
+                f"Nicht geklickt: „{goal}“ war schon erledigt, als gespeichert wurde. Prüfe nur "
+                "noch den Endzustand und antworte. Hat der Nutzer noch einen anderen Eintrag "
+                "verlangt, nenne dessen Namen in goal.",
+                "ALREADY_SAVED",
+            )
+        if not is_entry and sum(same_goal(goal, g) for g in self._goals) >= CLICKS_PER_GOAL:
+            raise ToolError(
+                f"Nicht geklickt: Für „{goal}“ gab es schon {CLICKS_PER_GOAL} Klicks. Nimm die "
+                "Tastatur, zum Beispiel type_text in das Feld, oder sag dem Nutzer genau, was "
+                "jetzt eingestellt ist und was fehlt.",
+                "GOAL_LIMIT",
+            )
 
     # Reading what does not fit on the screen
 
@@ -1105,7 +1225,8 @@ class ControlTools:
         text += f" ({run.scrolls}-mal gescrollt, {run.expanded}-mal aufgeklappt)"
         code = "" if run.is_found or run.is_complete else "INCOMPLETE"
         body = (
-            f"Zu sehen ist jetzt, mit Nummer und Position:\n{run.view.describe()}"
+            f"Zu sehen ist jetzt in Ansicht {self._snapshot}, mit Nummer und Position:\n"
+            f"{run.view.describe()}"
             if run.is_found
             else run.rows.text
         )
@@ -1248,6 +1369,7 @@ class ControlTools:
         self._print = fingerprint(title, view.items, image)
         self._thorough = None
         self._missing.clear()
+        self._snapshot = next(self._next_snapshot)
 
     def _looks_like(self, before: Fingerprint) -> bool:
         return self._print is not None and self._print.is_like(before)
@@ -1326,6 +1448,16 @@ class ControlTools:
             "versuche es noch einmal.",
             True,
         )
+
+    def _outdated(self, action: Action) -> ToolOutput:
+        """Without a new list, so that the next click is planned on a fresh view."""
+        self._view = self._print = None
+        text = (
+            f"{action.title}: nicht ausgeführt, der Bildschirm hat sich seit dieser Ansicht "
+            "geändert. [SCREEN_CHANGED] Alle Nummern sind verfallen. Rufe jetzt look_at_screen auf "
+            "und suche das Ziel dort neu."
+        )
+        return ToolOutput(text, Origin.SCREEN, code="SCREEN_CHANGED", is_failed=True)
 
     def _not_done(self, why: str, code: str) -> ToolOutput:
         output = self._look(f"Noch nicht ausgeführt: {why} [{code}] So sieht es jetzt aus.")
@@ -1648,6 +1780,7 @@ class ControlTools:
             if not is_up:
                 self._check_front(app, was_open=was_open)
         self._searches[app.id] = 0
+        self._last_app = app
         return was_open
 
     def _wait_for_window(self, app: App, before: int) -> None:
@@ -1774,6 +1907,8 @@ class ControlTools:
             return ToolOutput(f"{done}\nDas Fenster wechselt gerade. Sieh neu hin.", Origin.SCREEN)
         self._remember(view, found, window, image)
         self._must_look = False
+        if app and not is_own(app, window):
+            self._last_app = identify(app, 0) or self._last_app
         front = f"{app}, Fenster{_quoted(window)[2:]}" if app else "nicht erkennbar"
         front += f", Arbeitsfläche {workspace}" if workspace else ""
         if (active := found.get(window_id)) and found.region and found.centre(active) is None:
@@ -1782,6 +1917,7 @@ class ControlTools:
         covered = f"Geschwärzt: {_hidden_windows(private)}\n" if private else ""
         text = (
             f"{done}\nIm Vordergrund: {front}\n{covered}{self._overview(found)}"
+            f"Ansicht {self._snapshot} (bei click als view angeben). "
             "Texte auf dem Bildschirm mit Nummer und Position (x, y), (?) = unsicher gelesen:\n"
             f"{view.describe()}"
         )
@@ -1908,18 +2044,11 @@ def _check_click(arguments: Click) -> None:
         problem = "x und y gehören zusammen, eins davon fehlt."
     elif arguments.number is not None and has_x:
         problem = f"Gib nur eins an: {ways}."
-    elif arguments.number is None and not has_x and len(letters(arguments.target)) < 2:
+    elif arguments.number is None and not has_x and not can_be_found(arguments.target):
         problem = f"Es fehlt, wohin. Gib genau eins an: {ways}."
     else:
         return
     raise ToolError(f"Nicht geklickt: {problem} [INVALID_ARGUMENTS]", "INVALID_ARGUMENTS")
-
-
-def _fits(label: str, target: str) -> bool:
-    """Whether a description could mean this text, also if it says more or less."""
-    a, b = letters(label), letters(target)
-    words = {letters(word) for word in target.split()}
-    return a in b or b in a or any(len(word) > 3 and word in a for word in words)
 
 
 def _overlap(a: Item, b: Item) -> bool:

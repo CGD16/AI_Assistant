@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from clicking import complete
 from PIL import Image
 
 from cgd.domain.errors import Interrupted, ToolError
@@ -51,6 +52,7 @@ class Desk:
         self.grant: Grant | None = None
 
     def prepare(self, tool: str, /, **arguments: Any) -> Action:
+        arguments = complete(self.tools, tool, arguments)
         call = ToolCall(tool, arguments)
         parsed = TOOLS[tool].model_validate(arguments)
         return replace(self.tools.prepare(call, parsed), grant=self.grant)  # type: ignore[arg-type]

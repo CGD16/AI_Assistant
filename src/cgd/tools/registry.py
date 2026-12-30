@@ -181,7 +181,7 @@ class ToolRegistry:
             problems = "; ".join(
                 f"{'.'.join(map(str, p['loc'])) or 'Eingabe'}: {p['msg']}" for p in e.errors()
             )
-            raise ToolError(f"Ungültige Angaben: {problems}") from e
+            raise ToolError(f"Ungültige Angaben: {problems}", "INVALID_ARGUMENTS") from e
 
 
 def _shows_secrets(action: Action) -> bool:

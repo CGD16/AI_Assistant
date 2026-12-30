@@ -6,6 +6,7 @@ import re
 import subprocess
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from itertools import groupby
 
 from PIL import Image, ImageChops, ImageDraw, ImageOps, ImageStat
@@ -20,7 +21,8 @@ MAX_DOUBLED = 5_000_000  # pixels; larger screens have text that is large enough
 FRAMES = frozenset("|[]{}()_—-=")  # borders of buttons and fields look like these
 MIN_CONFIDENCE = 35
 SURE = 60  # below, a word may have been misread
-MAX_ITEMS = 160
+MAX_ITEMS = 200
+ALIKE = 0.8  # of the letters of two texts
 # A wider gap than this, in heights of a line, separates two buttons or columns.
 GAP = 1.6
 SURROUNDINGS = (90, 30)  # pixels around a place that must not have changed before a click
@@ -40,6 +42,9 @@ WHEN = re.compile(
     re.VERBOSE | re.IGNORECASE,
 )
 ROW = 2.8  # heights of a line; an entry may have its date one or two lines further up
+
+
+DAY_BEFORE = re.compile(r"^[^\W\d]+\.?,\s*")  # "Do, 31. Dez."
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,17 +85,21 @@ class View:
     def find(self, text: str) -> list[Item]:
         """The texts that a description means, best those that say exactly this."""
         wanted = letters(text)
-        if len(wanted) < 2:
+        if not can_be_found(text):
             return []
+        if not wanted:  # such as ">"
+            return [i for i in self.items if i.text.strip() == text.strip()]
         known = [(i, letters(i.text)) for i in self.items]
         if exact := [i for i, found in known if found == wanted]:
             return exact
         # "31" stands for "DO 31", but not for "2031".
         words = [i for i in self.items if wanted in map(letters, i.text.split())]
-        if len(wanted) == 2 and words:
+        if len(wanted) <= 2 and words:
             return words
         if len(wanted) > 2 and (longer := [i for i, found in known if wanted in found]):
             return longer
+        if alike := [i for i in self.items if is_alike(i.text, text)]:
+            return alike
         # "E-Mail von Anna: Einladung" stands for the text "Einladung".
         parts = [(i, len(found)) for i, found in known if len(found) > 5 and found in wanted]
         longest = max((length for _, length in parts), default=0)
@@ -98,6 +107,9 @@ class View:
 
     def is_entry(self, item: Item) -> bool:
         """Whether it belongs to a list of messages or files, where a click only opens it."""
+        # A date beside a time is a field of a form, not a message.
+        if WHEN.fullmatch(DAY_BEFORE.sub("", item.text.strip())):
+            return False
         height = max(12, item.bottom - item.top)
         return any(
             other.left > item.right
@@ -150,7 +162,17 @@ def read(picture: Image.Image, grant: Grant | None = None, *, thorough: bool = F
             box = _around(words)
             is_unsure = any(word.is_unsure for word in words)
             items.append(Item(safe[:120], box.left, box.top, box.right, box.bottom, is_unsure))
-    return View(image, tuple(items if thorough else items[:MAX_ITEMS]), is_sensitive)
+    return View(image, tuple(items if thorough else _most_useful(items)), is_sensitive)
+
+
+def _most_useful(items: list[Item]) -> list[Item]:
+    """If there are too many, scraps are left out before whole words, wherever they are."""
+    if (extra := len(items) - MAX_ITEMS) <= 0:
+        return items
+    scraps = [i for i in items if len(letters(i.text)) < 2 and not i.text.strip().isdigit()]
+    scraps += [i for i in items if i.is_unsure and i not in scraps]
+    left_out = {id(i) for i in scraps[:extra]}
+    return [i for i in items if id(i) not in left_out][:MAX_ITEMS]
 
 
 def decode(png: bytes) -> Image.Image:
@@ -173,6 +195,24 @@ def differs(old: Image.Image, now: Image.Image) -> bool:
         return True
     difference = ImageChops.difference(old, now).convert("L")
     return ImageStat.Stat(difference).extrema[0][1] > VISIBLE
+
+
+def can_be_found(text: str) -> bool:
+    """A single letter could be anywhere. A digit is a day or a page, a symbol a button."""
+    plain = letters(text)
+    return len(plain) != 1 or plain.isdigit() if text.strip() else False
+
+
+def numbers(text: str) -> set[str]:
+    return set(re.findall(r"\d+", text))
+
+
+def is_alike(a: str, b: str) -> bool:
+    """The same text with a letter read wrongly. Another number is always something else."""
+    plain, other = letters(a), letters(b)
+    if min(len(plain), len(other)) < 5 or numbers(a) != numbers(b):
+        return False
+    return SequenceMatcher(None, plain, other).ratio() >= ALIKE
 
 
 def letters(text: str) -> str:

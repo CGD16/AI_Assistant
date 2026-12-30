@@ -15,6 +15,7 @@ AROUND = (150, 70)  # pixels around a click, where even a small change counts
 NEARBY = 30  # changed points around a click, such as a tick in a box
 ELSEWHERE = 0.0005  # part of the screen; a clock or a blinking cursor changes less
 SAME_PLACE = 0.02  # part of the screen
+OTHER_SCREEN = 0.4  # part of the picture
 ATTEMPTS = 2  # the first one, and one in another way
 
 
@@ -48,6 +49,15 @@ def fingerprint(title: str, items: Iterable[Item], image: Image.Image) -> Finger
         frozenset(hash(word) for word in words if len(word) > 2),
         image.convert("L").resize(THUMBNAIL, Image.Resampling.BOX),
     )
+
+
+def is_other_screen(before: Image.Image, now: Image.Image) -> bool:
+    """Whether most of the picture is different, not only a clock or a video in a page."""
+    if before.size != now.size:
+        return True
+    small = [i.convert("L").resize(THUMBNAIL, Image.Resampling.BOX) for i in (before, now)]
+    counts = ImageChops.difference(*small).histogram()
+    return sum(counts[VISIBLE // 2 :]) > OTHER_SCREEN * sum(counts)
 
 
 def has_reacted(before: Image.Image, after: Image.Image, x: int, y: int) -> bool:

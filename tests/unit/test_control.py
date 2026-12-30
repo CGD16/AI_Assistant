@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from clicking import complete
 
 from cgd.domain.errors import Interrupted, ToolError
 from cgd.domain.models import Action, Control, Decision, Exposure, Origin, Risk, ToolCall
@@ -47,6 +48,7 @@ class Bench:
         self.exposure = Exposure()
 
     def prepare(self, tool: str, /, **arguments: Any) -> Action:
+        arguments = complete(self.tools, tool, arguments)
         call = ToolCall(tool, arguments)
         return self.tools.prepare(call, TOOLS[tool].model_validate(arguments))  # type: ignore[arg-type]
 
@@ -258,6 +260,28 @@ def test_the_window_of_cgd_is_never_operated(bench: Bench):
     assert bench.tools.could_be_own_click
 
 
+def test_a_click_in_the_window_of_cgd_goes_back_to_the_program(bench: Bench, running: list[str]):
+    """No click there, but the program that was seen last comes to the front, with a new view."""
+    chooses(bench)
+    bench.run("look_at_screen")
+    window = object()
+    bench.tools.set_own_focus(window, True)
+    bench.desktop.app = "cgd"
+    action = bench.prepare("click", number=1)
+    assert action.control and (action.control.kind, action.control.app) == ("switch", "Firefox")
+    assert bench.policy.decide(action, bench.exposure).outcome == "allow"
+
+    def comes(name: str, is_new: bool) -> None:
+        bench.tools.set_own_focus(window, False)
+        bench.desktop.app = "firefox"
+
+    bench.desktop.on_choose = comes
+    text = bench.execute(action)
+    assert "SELF_WINDOW" in text and "[1] Neuer Beitrag" in text and "Ansicht 2" in text
+    assert ["button", control.LEFT, 1] not in bench.desktop.played
+    assert "Klick auf" in bench.prepare("click", number=1).title
+
+
 # Carrying out
 
 
@@ -267,7 +291,7 @@ def test_look_then_click_on_what_was_seen(bench: Bench):
     text = bench.run("look_at_screen")
     assert "[1] Neuer Beitrag" in text and "Firefox" in text
     assert bench.decide("click", target="Beitrag", number=1).outcome == "allow"
-    decision = bench.decide("click", target="", number=2)
+    decision = bench.decide("click", number=2)
     assert (decision.outcome, decision.grantable) == ("ask", False)  # "Jetzt kaufen"
     bench.run("click", target="Beitrag", number=1)
     move, _, down, _, up = bench.desktop.played
@@ -276,8 +300,8 @@ def test_look_then_click_on_what_was_seen(bench: Bench):
     # Also if the text was not recognised, but the model says what it is.
     assert bench.decide("click", target="Konto löschen", x=900, y=900).outcome == "ask"
     # By position, the label still counts.
-    action = bench.prepare("click", target="Knopf", x=150, y=290)
-    assert action.control and action.control.text == "Jetzt kaufen\nKnopf"
+    action = bench.prepare("click", target="Kaufen", x=150, y=290)
+    assert action.control and action.control.text == "Jetzt kaufen\nKaufen"
 
 
 def test_no_click_where_something_else_has_appeared(bench: Bench):
@@ -285,7 +309,9 @@ def test_no_click_where_something_else_has_appeared(bench: Bench):
     action = bench.prepare("click", target="Beitrag", number=1)
     bench.desktop.texts = ["██████████", "Jetzt kaufen"]
     text = bench.execute(action)
-    assert text.startswith("Noch nicht ausgeführt") and "SCREEN_CHANGED" in text and "[1]" in text
+    assert "nicht ausgeführt" in text and "SCREEN_CHANGED" in text and "[1]" not in text
+    with pytest.raises(ToolError, match="look_at_screen"):
+        bench.prepare("click", target="Jetzt kaufen")
     assert bench.log.latest(1)[0]["outcome"] == "nicht ausgeführt"
     assert not bench.desktop.played
 
