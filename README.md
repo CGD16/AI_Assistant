@@ -6,7 +6,7 @@ CGD is a personal AI assistant designed to go beyond traditional chatbot capabil
 
 The long-term vision is to develop an AI system that acts as an intelligent interface between the user and their digital environment.
 
-**Status:** Phases 2 and 3 are complete, Phase 1 almost, and Phases 4 and 7 have begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. It carries out everyday requests by itself and asks only before something that cannot be taken back, such as deleting or sending. If you turn it on, it also operates any other program with mouse and keyboard, across several windows, uses what is already open instead of opening it twice, reads on by itself when something does not fit on the screen, checks whether each click had an effect, and lets go as soon as you touch them yourself. Passwords and other sensitive data stay closed unless you open them for one conversation. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
+**Status:** Phases 2 and 3 are complete, Phase 1 almost, and Phases 4 and 7 have begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. It carries out everyday requests by itself and asks only before something that cannot be taken back, such as deleting or sending. If you turn it on, it also operates any other program with mouse and keyboard, across several windows, uses windows that are already open and starts new tasks there in a new tab, reads on by itself when something does not fit on the screen, checks before each click that it hits what is meant and afterwards whether it had an effect, and lets go as soon as you touch them yourself. Passwords and other sensitive data stay closed unless you open them for one conversation. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
 
 ---
 
@@ -647,7 +647,7 @@ Older Office formats such as `.doc` and `.xls`, and page images of Office files,
 | | What happens |
 |---|---|
 | Run a program | At once: the assistant writes Python or Bash code, which runs in a sandbox. |
-| Open an application | At once. With [mouse and keyboard control](#operating-programs-with-mouse-and-keyboard) on, a window that is already open is used again. Without it, the application is started as if you had clicked its icon. "Browser" and "Editor" mean the usual ones. |
+| Open an application | At once. With [mouse and keyboard control](#operating-programs-with-mouse-and-keyboard) on, a window that is already open is used again, with a new tab for a new task. Without it, the application is started as if you had clicked its icon. "Browser" and "Editor" mean the usual ones. |
 | Open a file | At once: source code in the code editor, web pages in the browser, everything else in its default application. Programs are refused. A web page asks first if web pages were read in the conversation, because its scripts could send something away. |
 | Open a web page | At once, usually as a new tab if the browser is already open. After web pages were read, an unknown address that could carry data asks. |
 | Run a shell command | At once if it only looks, such as `ls` or `grep`. Everything else asks and shows the command. |
@@ -682,18 +682,30 @@ Before the assistant starts a program, it checks whether it is already open:
 
 | | What happens |
 |---|---|
-| Already open | Its window is used again. For a new task, a new tab opens there, or a new document in editors and office programs. An empty tab, or the one of the running task, is used as it is. Web pages usually open as a new tab, too. |
-| A new window | Only if you ask for one, want to see two things side by side, or if the open window is a private one, lies on another workspace, or waits with a dialog. The last three need the GNOME extension, except for a private window whose title is known. |
-| Something else is open there | Nothing is typed into it, and no page is replaced, before the assistant has looked at it or opened a new tab. |
+| Already open, new task | Its window is used again, with a new tab or an empty document. |
+| Already open, same task | The assistant goes on in the present tab. It also does so if the title says that the tab is empty. |
+| Something else is open there | Before the assistant types into a program that you named, or enters an address in its browser, it has to look at what is open or open a new tab. |
 | Not open | The assistant presses the Super key, types the name into the search of GNOME, chooses the result and waits for the window. If the search does not show the program, it is started directly. |
-| "Öffne ein **neues Fenster**" | A program that is open gets another window. The model is told to do this only if you ask for it. |
+| A new window | If you ask for one, want to see two things side by side, or want to keep things apart, such as work and private. Also if the open window is a private one of the browser, waits with a dialog, or lies on another workspace. |
 
+For example:
+
+| You say | What happens |
+|---|---|
+| "Schreib im Texteditor eine Einkaufsliste" | A new tab; the text that is open stays as it is. |
+| "Ergänze in dem Text, der offen ist, …" | The line is added to that text. |
+| "Öffne Firefox in einem eigenen Fenster" | A new window. |
+
+New tabs open with Ctrl+T in browsers, file managers and the text editor of GNOME, with Ctrl+Shift+T in terminals, and with Ctrl+N in VS Code and other editors. Office programs have no tabs, so Ctrl+N opens the new document in a window of its own. Programs for which CGD knows no tabs, such as the calculator, only come to the front.
+
+- A new tab counts only if the screen has changed and, in browsers, editors and office programs that tell it, the title too. Otherwise the assistant types nothing and looks for a dialog first. It notices a program in full screen only in this way.
+- Without *Mehrere Fenster erkennen*, described below, CGD does not know about other workspaces and waiting dialogs beforehand. If a browser does not tell its title, as Firefox Nightly often does not, CGD may open one tab too many and cannot recognise a private window.
 - Before the assistant chooses a result, it reads the search and checks that the name is there. If the program is open and appears several times, it chooses nothing and says so. If the search is on a screen that is not shared, it cannot read it and checks only which window is in front afterwards.
 - After every failed search, the overview is closed again. After two for the same program, the assistant stops searching in this answer and names the reason. If you use mouse or keyboard yourself, it lets go and leaves the overview as it is.
 - Some programs do not tell whether they are in front. The answer then says so instead of claiming success.
 - Password managers are only started, never searched for or operated.
 - Opening takes a few seconds longer this way, because the search is read first.
-- The search of GNOME finds programs, not single windows or tabs. To reach a certain window, turn on *Mehrere Fenster erkennen*, described below. Then open windows are found without the search.
+- The search of GNOME finds programs, not single windows or tabs. To reach a certain window, turn on *Mehrere Fenster erkennen*. Then open windows are found without the search.
 - Many programs keep running in the background without a window. Without *Mehrere Fenster erkennen*, CGD takes them for open. The search then still opens their window, but the answer says that they were already open.
 
 #### Working in any application
@@ -746,7 +758,7 @@ So that browsers and other programs tell which window is in front, click *Einsch
 |---|---|---|
 | Knows | every window with title, workspace, position and whether it is covered or minimized | the windows that programs tell, and which programs run |
 | Switches to | one certain window, directly | a program, through the search of GNOME |
-| Arranges windows, closes one in the background | yes | no |
+| Arranges windows, closes one in the background | yes | no; two windows side by side only with Super+Left and Super+Right, not yet tested |
 | Confidential windows beside the active one | blacked out | visible, apart from recognised credentials |
 
 - Listing, arranging and closing need no focus. Clicking and typing do: the window comes to the front first, and the assistant can switch back afterwards.
