@@ -8,6 +8,8 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+from cgd.domain.forbidden import is_forbidden
+
 
 def _words(text: str) -> frozenset[str]:
     return frozenset(text.split())
@@ -26,7 +28,7 @@ class Grant:
     files: tuple[str, ...] = ()  # if named, nothing else is open
 
     def covers(self, name: str) -> bool:
-        """Whether a protected file is open. ".env" stands for ".env.local" as well."""
+        """Whether a protected file is open. "token" stands for "token.json" as well."""
         name = name.casefold()
         named = any(name == f or name.startswith(f"{f}.") for f in self.files)
         return self.logins and (named or not self.files)
@@ -176,7 +178,8 @@ def _granted(sentence: str) -> Wish:
         and not READS.search(but[1])
     ):
         sentence, can_change = sentence[: but.start()], False
-    files = tuple(dict.fromkeys(f.casefold() for f in FILE.findall(sentence)))
+    named = dict.fromkeys(f.casefold() for f in FILE.findall(sentence))
+    files = tuple(f for f in named if not is_forbidden(f))
     plain = FILE.sub(" ", sentence)
     is_any, is_login, is_money = (bool(kind.search(plain)) for kind in (ANY_DATA, LOGINS, FINANCES))
     if not (is_any or is_login or is_money or files):

@@ -1260,7 +1260,7 @@ A process already running as your user can read most of what CGD can. CGD does n
 | **R4 Sensitive or financial** | Credentials, payments, locks | Ask with re-authentication; payments not implemented | No |
 | **R5 Administrative** | `sudo`, system services, policies | Deny; CGD displays the command for you to run | No |
 
-The class can depend on the arguments: writing a new file is R1, overwriting without a backup R3. "Read-only" does not mean harmless: `~/.ssh`, `~/.gnupg`, browser profiles, keyrings and `.env` files are blocked for all tools.
+The class can depend on the arguments: writing a new file is R1, overwriting without a backup R3. "Read-only" does not mean harmless: `~/.ssh`, `~/.gnupg`, browser profiles, keyrings and `.env` files are blocked for all tools. A grant for the session opens some protected files, but never `.env` files or anything of SSH (`domain/forbidden.py`).
 
 ### 15.3 Decision procedure
 

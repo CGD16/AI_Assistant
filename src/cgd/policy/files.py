@@ -2,9 +2,11 @@
 
 import copy
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from functools import lru_cache
 from pathlib import Path
 
+from cgd.domain.forbidden import HARMLESS, is_forbidden
 from cgd.domain.grants import Grant
 
 # Compared in lower case with every part of a path.
@@ -31,13 +33,17 @@ FOLDER_NAMES = {
     "heruntergeladenes": "downloads", "projects": "projekte", "musik": "music",
     "bilder": "pictures", "fotos": "pictures", "öffentlich": "public", "vorlagen": "templates",
 }  # fmt: skip
-HARMLESS = re.compile(r"\.env\.(example|sample|template|dist)", re.IGNORECASE)
 
 
 def is_secret(path: Path) -> bool:
-    if any(part.lower() in SECRET_DIRS for part in path.parts):
+    return any(map(is_secret_name, path.parts))
+
+
+@lru_cache(maxsize=100_000)
+def is_secret_name(name: str) -> bool:
+    if name.lower() in SECRET_DIRS:
         return True
-    return any(SECRET_FILES.fullmatch(part) and not HARMLESS.fullmatch(part) for part in path.parts)
+    return bool(SECRET_FILES.fullmatch(name)) and not HARMLESS.fullmatch(name)
 
 
 class FileScope:
@@ -65,6 +71,10 @@ class FileScope:
     def is_protected(self, path: Path) -> bool:
         """Whether credentials are to be expected there, with or without a grant."""
         return any(map(is_secret, self._inner(path)))
+
+    def is_forbidden(self, path: Path) -> bool:
+        """Whether it is an `.env` file or belongs to SSH, which no grant opens."""
+        return any(is_forbidden(part) for inner in self._inner(path) for part in inner.parts)
 
     def _inner(self, path: Path) -> list[Path]:
         """Names above a permitted directory do not matter: the user chose that directory."""
@@ -102,6 +112,8 @@ class FileScope:
 
     def refusal(self, path: Path, *, write: bool = False) -> str | None:
         """Why access is refused, or None. The path must have been resolved before."""
+        if self.is_forbidden(path):
+            return f"{display(path)} ist verboten: .env-Dateien und SSH-Schlüssel bleiben immer zu."
         is_closed = self.is_protected(path) and not self._is_opened(path, write=write)
         if is_closed or self.is_hidden(path) or path.is_relative_to(self.private_dir):
             return f"{display(path)} ist geschützt (Zugangsdaten oder private Daten)."
@@ -115,6 +127,23 @@ class FileScope:
         ):
             return f"{display(path)} selbst darf nicht ersetzt, verschoben oder gelöscht werden."
         return None
+
+    def opens_below(self, root: Path) -> Callable[[str, str], bool]:
+        """Tells for a folder and a name in it whether that may be read, if the folder itself may
+        be read, is `root` or below it, and the entry is no link.
+
+        The same answer as from `refusal`, but quick enough for hundreds of thousands of files.
+        """
+        is_usual = self._grant is None and not self.is_protected(root)
+        # Only there, more than the name of the entry matters.
+        special = {str(resolve(Path.home())), str(self.private_dir.parent)}
+
+        def opens(folder: str, name: str) -> bool:
+            if is_usual and folder not in special:
+                return not is_secret_name(name)
+            return self.refusal(Path(folder, name)) is None
+
+        return opens
 
 
 def resolve(path: Path) -> Path:

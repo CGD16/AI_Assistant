@@ -3,6 +3,7 @@
 import re
 from dataclasses import replace
 
+from cgd.domain.forbidden import MENTIONED
 from cgd.domain.grants import Grant
 from cgd.domain.models import Action, Control, Decision, Exposure
 from cgd.domain.orders import orders_sending
@@ -26,7 +27,7 @@ VAULTS = re.compile(
 LOGIN_WINDOWS = re.compile(
     r"""
     about:logins | password-manager | passwor[dt](?:s|-?manager|verwaltung)\b | passwörter
-    | zugangsdaten | schlüsselbund | \.env\b
+    | zugangsdaten | schlüsselbund
     """,
     re.VERBOSE | re.IGNORECASE,
 )
@@ -207,6 +208,8 @@ def _in_terminal(wanted: Control, exposure: Exposure) -> Decision | None:
     """There, an input can run as a command, with all rights of the user."""
     if wanted.kind == "keys" and wanted.text in HARMLESS_IN_TERMINAL:
         return None
+    if wanted.kind == "text" and MENTIONED.search(wanted.text):
+        return Decision("deny", "Auf .env-Dateien und SSH-Schlüssel greift CGD nie zu.")
     reason = "Was hier eingegeben wird, kann im Terminal als Befehl laufen."
     is_single = exposure.web or (wanted.kind == "text" and is_final(wanted.text))
     return Decision("ask", reason, grantable=not is_single, grant="terminal", is_critical=True)
@@ -249,7 +252,7 @@ def refusal(wanted: Control, grant: Grant | None = None) -> str | None:
 
 def _is_forbidden(wanted: Control, grant: Grant | None) -> bool:
     open_ = grant.on_screen if grant and wanted.kind in ("look", "scroll", "switch") else None
-    if SYSTEM_DIALOGS.search(wanted.app):
+    if SYSTEM_DIALOGS.search(wanted.app) or MENTIONED.search(wanted.window):
         return True
     if (
         VAULTS.search(wanted.app or wanted.assumed) or LOGIN_WINDOWS.search(wanted.window)

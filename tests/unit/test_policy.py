@@ -64,7 +64,8 @@ def test_a_change_cannot_pass_as_reading_and_every_path_counts():
 
 @pytest.mark.parametrize(
     "name",
-    [".env", ".env.local", "prod.env", "id_rsa", "id_ed25519.pub", "server.PEM", "tls.key",
+    [".env", ".env.local", "prod.env", "my.example.env", ".env.example.local",
+     "id_rsa", "id_ed25519.pub", "server.PEM", "tls.key",
      "Passwörter.txt", "passwords.csv", "credentials.json", "aws_credentials", "client_secret.json",
      "vault.kdbx", ".netrc", ".bash_history", ".git/config", ".SSH/known_hosts", "token",
      "secrets/notiz.txt", "service-account-prod.json"],
@@ -75,7 +76,8 @@ def test_secrets(name: str):
 
 @pytest.mark.parametrize(
     "name",
-    [".env.example", "environment.yml", "keynote.txt", "monkey.py", "tokenizer.py", ".gitignore",
+    [".env.example", ".example.env", "example.env", ".Sample.env",
+     "environment.yml", "keynote.txt", "monkey.py", "tokenizer.py", ".gitignore",
      "passwortregeln-artikel.md", "secretary.txt", "Rechnung.pdf"],
 )  # fmt: skip
 def test_harmless_names(name: str):
@@ -220,11 +222,12 @@ def test_the_whole_home_directory_without_its_hidden_entries(
         assert scope.refusal(tmp_path / name, write=True)
     # Not even with a grant for the session, unlike a protected file in a project.
     opened = scope.opened(Grant(can_change=True))
-    for name in (".ssh/id_rsa", ".config/x/Cookies", ".mozilla/a", ".zshrc", ".var/app/x", ".neu"):
+    assert opened.refusal(tmp_path / ".ssh/id_rsa")
+    for name in (".config/x/Cookies", ".mozilla/a", ".zshrc", ".var/app/x", ".neu"):
         for write in (False, True):
             assert "geschützt" in (opened.refusal(tmp_path / name, write=write) or "")
-    assert scope.refusal(tmp_path / "Desktop/x/.env")
-    assert opened.refusal(tmp_path / "Desktop/x/.env") is None
+    assert scope.refusal(tmp_path / "Desktop/x/token.json")
+    assert opened.refusal(tmp_path / "Desktop/x/token.json") is None
     assert scope.refusal(Path("/etc/passwd"))
     assert scope.locate("Schreibtisch/a.txt") == tmp_path / "Desktop/a.txt"
     assert outermost(scope.read_dirs) == [tmp_path]

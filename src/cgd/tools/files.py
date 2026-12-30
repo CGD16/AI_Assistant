@@ -8,6 +8,7 @@ import os
 import shutil
 import tempfile
 import time
+from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from functools import partial
 from itertools import islice
@@ -26,6 +27,7 @@ from cgd.tools.arguments import Arguments
 from cgd.tools.code import missing_modules, problem
 from cgd.tools.compose import COMPOSED, NOT_TEXT, compose
 from cgd.tools.documents import SEARCHABLE, DocumentReader, is_document
+from cgd.tools.names import ranked
 from cgd.tools.sandbox import tree_state
 
 MAX_TEXT_BYTES = 5_000_000  # larger files are read line by line, but not searched
@@ -42,7 +44,8 @@ SKIPPED_DIRS = frozenset(
     }
 )  # fmt: skip
 
-WITHHELD = "geschützte Einträge ausgeblendet"
+WITHHELD = "geschützte Einträge ausgeblendet"  # a grant for the session may open them
+FORBIDDEN = "verbotene Einträge ausgeblendet: .env oder SSH, bleiben immer zu"
 
 SaveUndo = Callable[[str], None]
 PathText = Annotated[str, Field(min_length=1, max_length=4096)]
@@ -69,11 +72,18 @@ class ReadFile(Arguments):
 
 
 class SearchFiles(Arguments):
-    """Search a directory and its subdirectories for file names or for text inside files."""
+    """Find folders and files by a keyword from their name, or search for text inside files.
 
-    path: PathText
+    Subfolders are included. With "names", spelling does not have to be exact, several words may be
+    spread over the path, and the best matches come first.
+    """
+
+    path: Annotated[
+        str,
+        Field(min_length=1, max_length=4096, description='"~" searches everywhere'),
+    ] = "~"
     query: Annotated[str, Field(min_length=2, max_length=200, description="Text, no wildcards")]
-    search_in: Literal["names", "contents"]
+    search_in: Literal["names", "contents"] = "names"
 
 
 class WriteFile(Arguments):
@@ -317,10 +327,13 @@ class FileTools:
         if not path.is_dir():
             raise ToolError(f"{display(path)} ist kein Ordner.")
         lines: list[str] = []
-        hidden = 0
+        hidden = forbidden = 0
         for entry in sorted(path.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
             if self._scope.refusal(resolve(entry)):
-                hidden += 1
+                if self._scope.is_forbidden(resolve(entry)):
+                    forbidden += 1
+                else:
+                    hidden += 1
             elif entry.is_dir():
                 lines.append(f"{entry.name}/")
             else:
@@ -332,6 +345,8 @@ class FileTools:
             result += f"\n… und {len(lines) - MAX_ENTRIES} weitere Einträge"
         if hidden:
             result += f"\n({hidden} {WITHHELD})"
+        if forbidden:
+            result += f"\n({forbidden} {FORBIDDEN})"
         return result
 
     def _search(self, root: Path, query: str, *, contents: bool) -> str:
@@ -339,10 +354,12 @@ class FileTools:
             raise ToolError(f"{display(root)} ist kein Ordner.")
         deadline = time.monotonic() + SEARCH_SECONDS
         needle = query.casefold()
+        if not contents:
+            return self._search_names(root, query, deadline)
         hits: list[str] = []
         note = ""
         protected: list[Path] = []
-        for path in self._search_order(root, protected, contents=contents):
+        for path in self._search_order(root, protected):
             if time.monotonic() > deadline:
                 note = "\n(Zeitlimit erreicht, die Suche ist unvollständig. Suche in Unterordnern.)"
                 break
@@ -350,22 +367,51 @@ class FileTools:
                 note = "\n(Es gibt weitere Treffer. Suche genauer.)"
                 break
             name = path.relative_to(root)
-            if not contents:
-                if needle in path.name.casefold():
-                    hits.append(f"{name}/" if path.is_dir() else str(name))
-            elif path.is_file():
-                hits.extend(f"{name}:{hit}" for hit in self._matching_lines(path, needle))
-        hidden = [p for p in protected if contents or needle in p.name.casefold()]
-        if hidden:
-            kind = "nicht durchsucht" if contents else "passen zum Namen, es gibt sie also"
-            note += f"\n({len(hidden)} {WITHHELD}, {kind})"
+            hits.extend(f"{name}:{hit}" for hit in self._matching_lines(path, needle))
+        note += self._left_out(protected, "nicht durchsucht")
         return ("\n".join(hits[:MAX_HITS]) or "Keine offenen Treffer.") + note
 
-    def _search_order(self, root: Path, protected: list[Path], *, contents: bool) -> Iterator[Path]:
+    def _search_names(self, root: Path, query: str, deadline: float) -> str:
+        entries: list[tuple[str, bool]] = []
+        note = ""
+        protected: list[Path] = []
+        start = len(str(root).rstrip("/")) + 1
+        for entry in self._walk(root, protected):
+            if time.monotonic() > deadline:
+                note = "\n(Zeitlimit erreicht, die Suche ist unvollständig. Suche in Unterordnern.)"
+                break
+            entries.append((entry.path[start:], entry.is_dir()))
+        hits = ranked(entries, query, deadline)
+        if len(hits) > MAX_HITS:
+            note += f"\n(Die besten {MAX_HITS} von {len(hits)} Treffern.)"
+        # "Projekt .env" means the file as well, with a word for where it is.
+        meant = {query.casefold(), *(part for part in query.casefold().split() if "." in part)}
+        hidden = [p for p in protected if any(part in p.name.casefold() for part in meant)]
+        note += self._left_out(hidden, "passen zum Namen, es gibt sie also")
+        # From there, a path without its beginning would mean the working directory.
+        before = "~/" if root == resolve(Path.home()) else ""
+        lines: list[str] = []
+        empty: list[str] = []
+        for way, is_folder in hits[:MAX_HITS]:
+            is_empty = is_folder and _is_empty(root / way)
+            line = f"{before}{way}{'/' if is_folder else ''}"
+            (empty if is_empty else lines).append(line + (" (leer)" if is_empty else ""))
+        lines += empty  # hardly ever what is meant
+        return ("\n".join(lines) or "Keine offenen Treffer.") + note
+
+    def _left_out(self, paths: list[Path], why: str) -> str:
+        forbidden = sum(map(self._scope.is_forbidden, paths))
+        counts = ((len(paths) - forbidden, WITHHELD), (forbidden, FORBIDDEN))
+        return "".join(f"\n({count} {what}, {why})" for count, what in counts if count)
+
+    def _search_order(self, root: Path, protected: list[Path]) -> Iterator[Path]:
         """Documents last, because opening them takes much longer than reading text."""
         documents: list[Path] = []
-        for path in self._walk(root, protected):
-            if contents and path.suffix.lower() in SEARCHABLE:
+        for entry in self._walk(root, protected):
+            if not entry.is_file():
+                continue
+            path = Path(entry.path)
+            if path.suffix.lower() in SEARCHABLE:
                 documents.append(path)
             else:
                 yield path
@@ -387,30 +433,34 @@ class FileTools:
                 if found == 5:
                     return
 
-    def _walk(self, root: Path, protected: list[Path]) -> Iterator[Path]:
+    def _walk(self, root: Path, protected: list[Path]) -> Iterator[os.DirEntry[str]]:
         """Everything below `root` that may be read. Symbolic links are not followed.
 
+        What is near comes first, so that a time limit does not leave out whole branches.
         Files that only a grant would open are added to `protected`.
         """
-        pending = [root]
+        pending = deque([str(root)])
+        is_open = self._scope.opens_below(root)
         while pending:
-            directory = pending.pop()
+            directory = pending.popleft()
             try:
-                entries = sorted(directory.iterdir())
+                with os.scandir(directory) as found:
+                    entries = sorted(found, key=lambda entry: entry.name)
             except OSError:
                 continue
-            for path in entries:
-                if path.is_symlink():
+            for entry in entries:
+                if entry.is_symlink():
                     continue
-                if self._scope.refusal(path):
-                    if path.is_file() and self._scope.is_protected(path):
+                if not is_open(directory, entry.name):
+                    path = Path(entry.path)
+                    if entry.is_file() and self._scope.is_protected(path):
                         protected.append(path)
                     continue
-                if path.is_dir():
-                    if path.name in SKIPPED_DIRS:
+                if entry.is_dir():
+                    if entry.name in SKIPPED_DIRS:
                         continue
-                    pending.append(path)
-                yield path
+                    pending.append(entry.path)
+                yield entry
 
     def _write(self, action: Action, data: bytes, save_undo: SaveUndo) -> str:
         path = action.writes[0]
@@ -653,6 +703,14 @@ def _require_unmoved(action: Action) -> None:
     for path in (*action.reads, *action.writes):
         if resolve(path) != path:
             raise ToolError(f"{display(path)} hat sich seit der Prüfung geändert.")
+
+
+def _is_empty(folder: Path) -> bool:
+    """Whether there is no file in it, also not in the first few of its subfolders."""
+    for looked_at, (_, _, files) in enumerate(os.walk(folder)):
+        if files or looked_at >= 20:
+            return False
+    return True
 
 
 def _require_file(path: Path) -> None:

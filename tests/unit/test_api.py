@@ -214,7 +214,7 @@ def test_added_files_are_stored_as_copies(client: TestClient):
     assert len(add("ä" * 300 + ".pdf").encode()) < 200
     before = sorted((work / "anhaenge").iterdir())
     for name in (".env", "id_rsa", "Passwörter.txt"):
-        assert "geschützt" in add(name)
+        assert "geschützt" in (answer := add(name)) or "verboten" in answer
     assert sorted((work / "anhaenge").iterdir()) == before
 
 

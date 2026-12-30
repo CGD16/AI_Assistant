@@ -5,7 +5,6 @@ import shutil
 import subprocess
 import time
 from collections.abc import Callable, Iterator
-from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
 
@@ -13,7 +12,7 @@ from pydantic import Field
 
 from cgd.domain.errors import ToolError
 from cgd.domain.models import Action, Origin, Risk, ToolCall, ToolOutput
-from cgd.policy.files import FileScope, is_secret, outermost
+from cgd.policy.files import FileScope, is_secret_name, outermost
 from cgd.tools.arguments import Arguments
 from cgd.tools.sandbox import LIMITS, run_limited
 
@@ -98,7 +97,7 @@ class SystemTools:
                 closed: set[str] = set()
                 for name in (*folders, *files):
                     # Only the name counts: the user has permitted the folders above.
-                    if _is_secret(name) or (
+                    if is_secret_name(name) or (
                         name.startswith(".") and self._scope.is_hidden(Path(root, name))
                     ):
                         closed.add(name)
@@ -108,11 +107,6 @@ class SystemTools:
                 folders[:] = [f for f in folders if f not in closed]
             if self._scope.private_dir.is_relative_to(top) and self._scope.private_dir.exists():
                 yield self._scope.private_dir
-
-
-@lru_cache(maxsize=100_000)
-def _is_secret(name: str) -> bool:
-    return is_secret(Path(name))
 
 
 def _status() -> str:

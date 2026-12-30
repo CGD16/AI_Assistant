@@ -18,7 +18,7 @@ from cgd.tools.action_log import ActionLog
 from cgd.tools.control import ControlTools
 from cgd.tools.desktop import DesktopTools
 from cgd.tools.fake_desktop import FakeDesktop
-from cgd.tools.files import MAX_READ_CHARS, FileTools
+from cgd.tools.files import MAX_READ_CHARS, FileTools, SearchFiles
 from cgd.tools.memory import MemoryTools
 from cgd.tools.recall import RecallTools
 from cgd.tools.registry import ToolRegistry
@@ -84,7 +84,8 @@ def test_list_hides_secrets_and_links_out_of_scope(bench: Bench):
     (bench.docs / "link").symlink_to(bench.outside)
     lines = bench.run("list_directory", path=bench.docs).splitlines()
     assert lines[0] == "Ordner/" and lines[1].startswith("b.txt")
-    assert lines[2:] == ["(2 geschützte Einträge ausgeblendet)"]
+    assert lines[2] == "(1 geschützte Einträge ausgeblendet)"
+    assert lines[3].startswith("(1 verbotene Einträge ausgeblendet")
 
 
 @pytest.mark.parametrize("limit", [5_000_000, 100])  # above it, files are read line by line
@@ -131,7 +132,46 @@ def test_search_finds_names_and_contents_but_no_secrets(bench: Bench):
     contents = bench.run("search_files", path=bench.docs, query="BETRAG", search_in="contents")
     found, note = contents.split("\n")
     assert found == "a/Rechnung.txt:2: Betrag: 5 Euro"
-    assert "1 geschützte Einträge ausgeblendet" in note and ".env" not in note
+    assert "1 verbotene Einträge ausgeblendet" in note
+
+
+def test_a_keyword_finds_folders_first(bench: Bench):
+    names = ["Uni/FAU/Semester 10/AI", "Projekte/05 - Makeup_Removel/data", "Arbeit/Freelancer"]
+    for name in (*names, "Projekte/06 - Pendler Assistent", "Einkäufe"):
+        (bench.docs / name).mkdir(parents=True)
+        (bench.docs / name / "x.y").touch()
+    (bench.docs / "Freelancer").mkdir()
+    (bench.docs / "Uni/FAU/.env.example").touch()
+    (bench.docs / "Uni/fau.txt").write_text("x")
+    (bench.docs / "faunistik.md").write_text("x")
+    (bench.docs / "makeup-removal.md").write_text("x")
+
+    def find(query: str) -> list[str]:
+        return bench.run("search_files", path=bench.docs, query=query).splitlines()
+
+    assert find("FAU") == ["Uni/FAU/", "Uni/fau.txt", "faunistik.md"]
+    assert find("fau ai") == ["Uni/FAU/Semester 10/AI/"]
+    assert find("makeup removel") == ["Projekte/05 - Makeup_Removel/"]
+    assert find("Pendlerassistent") == ["Projekte/06 - Pendler Assistent/"]
+    assert find("Freelanzer") == ["Arbeit/Freelancer/", "Freelancer/ (leer)"]
+    assert find("einkaeufe") == ["Einkäufe/"]
+    (bench.docs / "Uni/.env").touch()
+    assert "verbotene" in find("Uni .env")[-1]
+    assert find("FAU .env.example") == ["Uni/FAU/.env.example"]
+    assert find("Freelancer") == ["Arbeit/Freelancer/", "Freelancer/ (leer)"]
+    assert find("gibtesnicht") == ["Keine offenen Treffer."]
+
+
+def test_a_search_everywhere_gives_whole_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    data = tmp_path / "Daten"
+    for name in ("Desktop/FAU", ".config/FAU", "Daten/FAU", "x/.git/FAU"):
+        (tmp_path / name).mkdir(parents=True)
+    scope = FileScope([tmp_path], tmp_path / "work", data, [tmp_path])
+    tools = FileTools(scope, data / "undo")
+    arguments = SearchFiles(query="fau")
+    action = tools.prepare(ToolCall("search_files", {}), arguments)
+    assert tools.execute(action, arguments, lambda _: None).text == "~/Desktop/FAU/ (leer)"
 
 
 def test_create_and_undo_removes_new_folders(bench: Bench):
@@ -230,7 +270,7 @@ def test_undo_cannot_leave_the_working_directory(bench: Bench):
 @pytest.mark.parametrize(
     ("name", "arguments"),
     [("shell", {}), ("read_file", {}), ("read_file", {"path": "a", "x": 1}),
-     ("read_file", {"path": "\0"}), ("search_files", {"path": "a", "query": "ab"})],
+     ("read_file", {"path": "\0"}), ("search_files", {"path": "a", "query": "a"})],
 )  # fmt: skip
 def test_invalid_calls_are_explained(bench: Bench, name: str, arguments: dict[str, Any]):
     with pytest.raises(ToolError):

@@ -518,8 +518,11 @@ The model stays on the GPU after CGD is closed, so that the next start is fast. 
 | Create, copy, move, open | the same, at once. Without a named folder, new files go to `~/cgd-workspace` | `CGD_WRITE_DIRS`, `CGD_WRITE_DIR` |
 | Replace the content of a file | the same folders, at once; can be undone | |
 | Delete, or change more than 10 files with one step | the same folders, only after you approve | |
-| Never, except [for one session](#opening-sensitive-data-for-one-session) | credentials such as `.env`, password files, `.git` | – |
+| Never, except [for one session](#opening-sensitive-data-for-one-session) | credentials such as password files and tokens, `.git` | – |
+| Never, not even for one session | `.env` files, `.ssh` and SSH keys, wherever they are | – |
 | Never | hidden files and folders directly in your home folder, such as `~/.ssh`, `~/.config` and `~/.zshrc`: SSH keys, browser data and settings of programs | – |
+
+A keyword is enough to find a folder or file: "Öffne den FAU-Ordner", "Was liegt bei Skylab?". Folders come first, and small differences in spelling do not matter. Templates such as `.env.example` and `.example.env` are open, the `.env` itself never is.
 
 Every change can be undone, as long as the file has not been changed since. Deleting moves files to the trash of the desktop, and the assistant cannot empty it. An existing file is never replaced by copying or moving. Only folders that may be read can be changed. To make a folder read-only, leave it out of `write_dirs` in `~/.config/cgd/config.toml`, for example `write_dirs = ["~/Documents", "~/Downloads"]`. `.git` folders stay blocked, so the history of your projects cannot be changed.
 
@@ -787,13 +790,13 @@ GNOME sometimes reports activity although nobody has touched anything. After a s
 
 ### Opening sensitive data for one session
 
-Passwords, keys, `.env` files, bank and identity data are closed. You can open them for the current conversation by saying or typing it:
+Passwords, keys, bank and identity data are closed. You can open them for the current conversation by saying or typing it. `.env` files and SSH keys are the exception: they always stay closed.
 
 | You say | What happens |
 |---|---|
 | "Du darfst diese Sitzung die Daten vorlesen und bearbeiten" | All sensitive data are open for reading, reading aloud and editing. |
-| "Du darfst in dieser Sitzung die Passwörter vorlesen" | Only credentials, only reading. "Bankdaten" or a file name such as ".env" narrow it down in the same way. |
-| "Kannst du mal in die .env schauen?" | Nothing is opened. The assistant asks at the end of its answer, and "Ja" opens it. |
+| "Du darfst in dieser Sitzung die Passwörter vorlesen" | Only credentials, only reading. "Bankdaten" or a file name such as "passwort.txt" narrow it down in the same way. |
+| "Kannst du mal in die passwort.txt schauen?" | Nothing is opened. The assistant asks at the end of its answer, and "Ja" opens it. |
 | "Sperr das wieder", "Vergiss die Freigabe" | Closed at once, like the button *Sperren*. This also ends approvals that you gave [for the session](#when-cgd-asks). |
 
 Fixed rules decide this, not the language model. A question, a condition, a quotation, a pasted text or a file cannot open anything. The assistant cannot tell voices apart, so while it listens, anyone in the room could say it.

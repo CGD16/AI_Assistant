@@ -25,7 +25,7 @@ from cgd.storage.store import SqliteStore
 
 ALL = Grant(can_change=True)
 READ = Grant()
-NAMED = Grant(finances=False, files=(".env",))
+NAMED = Grant(finances=False, files=("passwort.txt",))
 PERMIT = "Du darfst diese Sitzung die Daten vorlesen und bearbeiten."
 SECRET = "hunter2-Sommer"
 ENV = f"DB_PASS={SECRET}\nMODE=test\n"
@@ -39,7 +39,7 @@ ENV = f"DB_PASS={SECRET}\nMODE=test\n"
         ("In diesem Gespräch darfst du die Passwörter lesen.", Grant(finances=False)),
         ("Ich erlaube dir für diese Sitzung, meine Bankdaten zu lesen.", Grant(logins=False)),
         ("Du darfst diese Sitzung die Daten lesen, aber nicht bearbeiten.", READ),
-        ("Okay, du darfst in dieser Sitzung die Punkt env lesen.", NAMED),
+        ("Okay, du darfst in dieser Sitzung die passwort.txt lesen.", NAMED),
         ("You may read my passwords in this session.", Grant(finances=False)),
         # Not clear enough
         ("Du darfst die Passwörter lesen.", "unclear"),
@@ -78,7 +78,7 @@ def test_anything_else_is_no_yes(text: str):
 
 def test_which_files_are_open(tmp_path: Path):
     scope = FileScope([tmp_path], tmp_path, tmp_path / "data")
-    env, hook = tmp_path / ".env", tmp_path / ".git" / "hooks" / "x"
+    env, hook = tmp_path / "passwort.txt", tmp_path / ".git" / "hooks" / "x"
     assert scope.refusal(env)
     assert scope.opened(READ).refusal(env) is None
     assert scope.opened(READ).refusal(env, write=True)
@@ -86,11 +86,27 @@ def test_which_files_are_open(tmp_path: Path):
     assert scope.opened(ALL).refusal(hook, write=True), "Git would execute it"
     assert scope.opened(ALL).refusal(tmp_path / "data" / "token"), "never the data of CGD"
     assert scope.opened(ALL).refusal(Path("/etc/shadow"))
-    named = scope.opened(Grant(files=(".env",)))
-    assert named.refusal(env) is None and named.refusal(tmp_path / ".env.local") is None
-    assert named.refusal(tmp_path / "passwort.txt")
+    named = scope.opened(Grant(files=("passwort.txt",)))
+    assert named.refusal(env) is None and named.refusal(tmp_path / "passwort.txt.alt") is None
+    assert named.refusal(tmp_path / "token")
     assert scope.opened(Grant(logins=False)).refusal(env)
     assert scope.refusal(env), "the original stays closed"
+
+
+def test_env_files_and_ssh_stay_closed_with_every_grant(tmp_path: Path):
+    scope = FileScope([tmp_path], tmp_path, tmp_path / "data")
+    for name in (".env", "a/.env.local", "prod.env", ".envrc", ".ssh/config", "id_ed25519"):
+        for grant in (None, ALL, Grant(files=(Path(name).name,))):
+            assert "verboten" in (scope.opened(grant).refusal(tmp_path / name) or "")
+    for name in (".env.example", ".example.env"):
+        assert scope.refusal(tmp_path / name, write=True) is None
+        assert refusal(Control("click", "Texteditor", f"{name} - x")) is None
+    for title in (".env - projekt", "~/.ssh", "id_rsa"):
+        assert refusal(Control("look", "Texteditor", title), ALL)
+    assert wish("Du darfst in dieser Sitzung die Punkt env lesen.") is None
+    assert wish("Du darfst in dieser Sitzung die .env und token.json lesen.") == Grant(
+        finances=False, files=("token.json",)
+    )
 
 
 def test_what_is_seen_on_the_screen():
@@ -116,7 +132,7 @@ class Bench:
     def __init__(self, store: SqliteStore, root: Path):
         self.store, self.root, self.work = store, root / "data", root / "work"
         self.work.mkdir()
-        (self.work / ".env").write_text(ENV)
+        (self.work / "passwort.txt").write_text(ENV)
 
     def run(self, answers: list[Any], scenario: Scenario, **settings: Any) -> FakeModel:
         model = FakeModel(*[[*a, END] for a in answers])
@@ -152,7 +168,7 @@ async def ask(o: Orchestrator, client: Client, text: str) -> p.TaskFinished:
     return await client.finished()
 
 
-READS = Requested(Call("read_file", {"path": ".env"}))
+READS = Requested(Call("read_file", {"path": "passwort.txt"}))
 SAYS = TextDelta(f"Das Passwort ist {SECRET}.")
 
 
@@ -162,7 +178,7 @@ def grants(client: Client) -> list[bool]:
 
 def test_open_for_this_session_and_never_saved(bench: Bench):
     async def scenario(o: Orchestrator, client: Client) -> None:
-        await ask(o, client, f"{PERMIT} Lies mir die .env vor.")
+        await ask(o, client, f"{PERMIT} Lies mir die passwort.txt vor.")
         view = client.last(p.Snapshot).grant
         assert view and view.until and "bearbeiten" in view.label
         assert SECRET in client.text()
@@ -173,7 +189,7 @@ def test_open_for_this_session_and_never_saved(bench: Bench):
         # The page shows the saved version from now on.
         shown = client.last(p.Snapshot)
         assert SECRET not in shown.model_dump_json() and len(shown.turns) == 2
-        await ask(o, client, "Lies die .env noch mal vor.")
+        await ask(o, client, "Lies die passwort.txt noch mal vor.")
 
     model = bench.run(
         [[READS], [SAYS], [TextDelta("Noch mal.")], [TextDelta("Gesperrt.")], [READS], [SAYS_NO]],
@@ -190,7 +206,7 @@ def test_open_for_this_session_and_never_saved(bench: Bench):
     assert (
         "nicht gespeichert" in turns[0].answer and "nicht gespeichert" in turns[0].steps[0].result
     )
-    assert turns[0].steps[0].call.arguments == {"path": ".env"}
+    assert turns[0].steps[0].call.arguments == {"path": "passwort.txt"}
     assert turns[2].answer == "Gesperrt."
     log = bench.log()
     for part in ("vom Nutzer erteilt", "Datei lesen", "vom Nutzer widerrufen"):
@@ -202,7 +218,7 @@ SAYS_NO = TextDelta("Das ist gesperrt.")
 
 def test_the_program_asks_and_yes_opens_it(bench: Bench):
     async def scenario(o: Orchestrator, client: Client) -> None:
-        await ask(o, client, "Schau mal in die .env")
+        await ask(o, client, "Schau mal in die passwort.txt")
         assert client.text().endswith(
             "Soll ich in dieser Sitzung sensible Daten lesen und vorlesen dürfen?"
         )
@@ -218,7 +234,7 @@ def test_the_program_asks_and_yes_opens_it(bench: Bench):
 
 def test_a_question_expires_with_the_next_message(bench: Bench):
     async def scenario(o: Orchestrator, client: Client) -> None:
-        await ask(o, client, "Schau mal in die .env")
+        await ask(o, client, "Schau mal in die passwort.txt")
         await ask(o, client, "Wie spät ist es?")
         await ask(o, client, "Ja")
         assert not grants(client)
@@ -231,7 +247,7 @@ def test_what_ends_it(bench: Bench, monkeypatch: pytest.MonkeyPatch, way: str):
     monkeypatch.setattr(service, "LEFT_SECONDS", 0.01)
 
     async def scenario(o: Orchestrator, client: Client) -> None:
-        await ask(o, client, f"{PERMIT} Lies die .env.")
+        await ask(o, client, f"{PERMIT} Lies die passwort.txt.")
         other = Client()
         match way:
             case "switch":
@@ -273,7 +289,7 @@ def test_closing_stops_an_answer_that_knows_something(bench: Bench):
     writes = Requested(Call("write_file", {"path": "kopie.txt", "content": SECRET}))
 
     async def scenario(o: Orchestrator, client: Client) -> None:
-        o.submit(client, f"{PERMIT} Kopiere die .env.", Profile.CHAT)
+        o.submit(client, f"{PERMIT} Kopiere die passwort.txt.", Profile.CHAT)
         steps = await waiting(client)
         assert "dauerhaft in einer Datei" in steps[0].warning and SECRET in steps[0].detail
         o.revoke(client)
@@ -296,8 +312,10 @@ async def waiting(client: Client) -> list[p.StepView]:
 
 def test_changing_a_protected_file_can_be_undone_until_the_end(bench: Bench):
     new = "neu-geheim-77"
-    edits = Requested(Call("edit_file", {"path": ".env", "old_text": SECRET, "new_text": new}))
-    env = bench.work / ".env"
+    edits = Requested(
+        Call("edit_file", {"path": "passwort.txt", "old_text": SECRET, "new_text": new})
+    )
+    env = bench.work / "passwort.txt"
 
     async def change(o: Orchestrator, client: Client) -> int:
         client.done.clear()
@@ -353,7 +371,7 @@ def test_a_secret_in_a_message_is_not_saved_meanwhile(bench: Bench):
 
 def test_without_a_grant_everything_stays_closed(bench: Bench):
     async def scenario(o: Orchestrator, client: Client) -> None:
-        await ask(o, client, "Lies die .env")
+        await ask(o, client, "Lies die passwort.txt")
 
     model = bench.run([[READS], [SAYS_NO]], scenario)
     assert not any(SECRET in m.content for r in model.requests for m in r.messages)
@@ -386,11 +404,13 @@ def test_no_tool_leaves_its_contents_in_the_database(bench: Bench):
 
 
 def test_what_a_search_hides_is_asked_for_only_if_it_matters(bench: Bench):
-    names = Requested(Call("search_files", {"path": ".", "query": ".env", "search_in": "names"}))
+    names = Requested(
+        Call("search_files", {"path": ".", "query": "passwort.txt", "search_in": "names"})
+    )
     lists = Requested(Call("list_directory", {"path": "."}))
 
     async def scenario(o: Orchestrator, client: Client) -> None:
-        await ask(o, client, "Kannst du mal in die .env schauen?")
+        await ask(o, client, "Kannst du mal in die passwort.txt schauen?")
         assert "Soll ich in dieser Sitzung" in client.text()
         before = client.text().count("Soll ich")
         await ask(o, client, "Was liegt im Arbeitsordner?")
@@ -398,4 +418,21 @@ def test_what_a_search_hides_is_asked_for_only_if_it_matters(bench: Bench):
 
     bench.run([[names], [SAYS_NO], [lists], [TextDelta("Nichts.")]], scenario)
     result = bench.store.turns(1)[0].steps[0].result
-    assert "es gibt sie also" in result and ".env" not in result
+    assert "es gibt sie also" in result and "passwort.txt" not in result
+
+
+def test_nothing_is_offered_for_an_env_file(bench: Bench):
+    (bench.work / ".env").write_text(ENV)
+    reads = Requested(Call("read_file", {"path": ".env"}))
+    finds = Requested(Call("search_files", {"path": ".", "query": ".env"}))
+
+    async def scenario(o: Orchestrator, client: Client) -> None:
+        await ask(o, client, "Schau in die .env")
+        await ask(o, client, f"{PERMIT} Lies die .env")
+
+    model = bench.run([[finds], [SAYS_NO], [reads], [SAYS_NO]], scenario)
+    assert not any(SECRET in m.content for r in model.requests for m in r.messages)
+    first, second = (turn.steps[0] for turn in bench.store.turns(1))
+    assert "bleiben immer zu" in first.result
+    assert second.state is StepState.DENIED
+    assert not any("Soll ich" in turn.answer for turn in bench.store.turns(1))
