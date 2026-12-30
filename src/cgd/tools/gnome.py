@@ -7,7 +7,7 @@ import queue
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -16,8 +16,9 @@ from cgd.domain.errors import Interrupted, ToolError
 PYTHON = "/usr/bin/python3"  # has the libraries of GNOME, unlike the one that runs CGD
 HELPER = Path(__file__).with_name("gnome_helper.py")
 ENVIRONMENT = (
-    "HOME", "LANG", "USER", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY",
-    "DISPLAY", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP",
+    "HOME", "USER", "LANG", "LANGUAGE", "LC_ALL", "LC_MESSAGES", "XDG_DATA_DIRS", "XDG_DATA_HOME",
+    "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY", "DISPLAY",
+    "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP",
 )  # fmt: skip
 ANSWER_SECONDS = 15
 PATIENCE = 30  # seconds to wait until the user has let go
@@ -68,6 +69,15 @@ class Steering(Protocol):
         goes_on: bool,
     ) -> list[str]:
         """Like `play`, but for windows by their id. Only if `multi_window_supported`."""
+        ...
+
+    def look_up(self, app_id: str, terms: Sequence[str]) -> dict[str, Any]:
+        """How the search of GNOME finds a program, asked without opening it.
+
+        `term` is what to type, or empty if the search does not know the program. `name` is what
+        it shows, in the language of the desktop, and `is_first` says that nothing else can be the
+        first result.
+        """
         ...
 
     def is_untouched(self) -> bool:
@@ -158,6 +168,9 @@ class Gnome:
             "patience": PATIENCE,
         }  # fmt: skip
         return self._ask(request, cancelled, 60)["ignored"]
+
+    def look_up(self, app_id: str, terms: Sequence[str]) -> dict[str, Any]:
+        return self._ask({"op": "look_up", "app_id": app_id, "terms": list(terms)})
 
     def is_untouched(self) -> bool:
         return self._ask({"op": "untouched"})["is_untouched"]

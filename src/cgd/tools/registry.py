@@ -14,7 +14,7 @@ from cgd.policy.files import is_secret
 from cgd.policy.secrets import REMOVED, without_keys, without_secrets
 from cgd.tools.arguments import Arguments
 from cgd.tools.control import STEPS, ControlTools, not_entered
-from cgd.tools.desktop import DesktopTools, OpenApp, OpenFile, OpenUrl
+from cgd.tools.desktop import DesktopTools, OpenApp, OpenFile, OpenUrl, is_store
 from cgd.tools.files import (
     CopyFile,
     CreateFolder,
@@ -95,7 +95,8 @@ class ToolRegistry:
         return self._schemas
 
     def prepare(self, call: ToolCall, grant: Grant | None = None) -> Action:
-        return replace(self._prepare(call, grant), grant=grant)
+        action = self._prepare(call, grant)
+        return replace(action, grant=grant, is_store=is_store(action))
 
     def _prepare(self, call: ToolCall, grant: Grant | None) -> Action:
         arguments = self._arguments(call)

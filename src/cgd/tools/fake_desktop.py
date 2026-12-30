@@ -1,12 +1,12 @@
 """A desktop for the tests, without mouse, keyboard or screen."""
 
 import io
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any, Literal
 
 from PIL import Image, ImageDraw, ImageFont
 
-from cgd.domain.errors import Interrupted
+from cgd.domain.errors import Interrupted, ToolError
 from cgd.tools.gnome import STOPPED
 
 
@@ -31,6 +31,10 @@ class FakeDesktop:
         self.on_play: Callable[[list[list[Any]]], None] = lambda events: None
         self.searched: str | None = None  # what is typed in the overview, None: it is closed
         self.results: list[str] | None = None  # in the first row there; None: what was typed
+        self.names: dict[str, str] = {}  # in the language of the desktop; empty: not in the search
+        self.is_first = True
+        self.looked_up: list[str] = []
+        self.disobeys = False  # does not bring windows to the front
         self.on_choose: Callable[[str, bool], None] = lambda name, is_new: None
 
     def status(self) -> dict[str, Any]:
@@ -85,6 +89,8 @@ class FakeDesktop:
             raise Interrupted(STOPPED["user"], "OVERRIDE_DETECTED", "source=test")
         self.handled.append((task, windows))
         for wanted in windows:
+            if task == "activate" and self.disobeys:
+                raise ToolError("GNOME hat das Fenster nicht geholt.", "FOCUS_FAILED")
             if task == "activate":
                 self.front(wanted["id"])
             elif task == "close" and not self.keeps_open:
@@ -150,6 +156,11 @@ class FakeDesktop:
 
     def _found(self) -> list[str]:
         return [self.searched or ""] if self.results is None else self.results
+
+    def look_up(self, app_id: str, terms: Sequence[str]) -> dict[str, Any]:
+        self.looked_up.append(app_id)
+        name = self.names.get(app_id, terms[0])
+        return {"term": name, "name": name, "is_first": bool(name) and self.is_first}
 
     def is_untouched(self) -> bool:
         return not self.is_touched

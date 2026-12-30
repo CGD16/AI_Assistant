@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 
 from cgd.domain.models import Action, Control, Decision, Exposure, Risk, ToolCall
-from cgd.domain.orders import orders_sending
+from cgd.domain.orders import orders_sending, orders_store
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope, is_secret
 from cgd.policy.plugins import Plugins
@@ -432,3 +432,28 @@ def test_orders_to_send(text: str):
 )
 def test_no_order_to_send(text: str):
     assert not orders_sending(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *("Installiere GIMP", "Kannst du VLC installieren?", "Gibt es Updates?", "Install Blender"),
+        *("Öffne das Software-Center", "Öffne GNOME Software", "Such im Store nach einem Editor"),
+        *("Öffne bitte Software", "Ist Signal auf Flathub?", "Aktualisiere meine Programme"),
+    ],
+)
+def test_orders_for_the_store(text: str):
+    assert orders_store((text,)) and orders_store((text, "Ja, weiter"))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *("Öffne den Texteditor", "Wechsle zu Firefox", "Hol den Rechner nach vorn", ""),
+        *("VS Code ist schon installiert, öffne es", "Öffne die Software Firefox und such Wetter"),
+        *("Öffne den Rechner, nicht den Store", "Öffne Files ohne das Software-Center"),
+        "Schreib in den Editor: Installiere GIMP",
+    ],
+)
+def test_no_order_for_the_store(text: str):
+    assert not orders_store((text,)) and not orders_store(("Installiere GIMP", text or "Hallo"))

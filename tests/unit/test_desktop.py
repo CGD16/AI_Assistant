@@ -5,7 +5,7 @@ import pytest
 from cgd.domain.errors import ToolError
 from cgd.domain.models import ToolCall
 from cgd.policy.files import FileScope
-from cgd.tools import desktop
+from cgd.tools import control, desktop
 from cgd.tools.desktop import DesktopTools, OpenApp, OpenFile, OpenUrl
 
 CALL = ToolCall("x", {})
@@ -114,3 +114,27 @@ def test_the_suitable_application_is_chosen(
     page = OpenUrl(url="heise.de")
     tools.execute(tools.prepare(CALL, page), page)
     assert started[-1] == ("open", "https://heise.de")
+
+
+def test_a_browser_that_added_a_hidden_entry_is_the_one_in_the_menu(
+    tmp_path: Path, started: list[tuple[str, ...]], monkeypatch: pytest.MonkeyPatch
+):
+    folder = tmp_path / "lib" / "nightly"
+    folder.mkdir(parents=True)
+    for name in ("nightly", "nightly-bin"):
+        (folder / name).write_text("#!/bin/sh")
+        (folder / name).chmod(0o755)
+    apps = tmp_path / "share" / "applications"
+    entry = "[Desktop Entry]\nType=Application\nName={}\nExec={}\nCategories=WebBrowser;\n{}"
+    visible = entry.format("Firefox Nightly", folder / "nightly", "")
+    (apps / "nightly.desktop").write_text(visible)
+    hidden = entry.format("Nightly", folder / "nightly-bin", "NoDisplay=true")
+    (apps / "userapp-Nightly-1.desktop").write_text(hidden)
+    monkeypatch.setattr(desktop, "_default_browser", lambda: "userapp-Nightly-1")
+    browser = desktop.usual_browser()
+    assert browser and browser.name == "Firefox Nightly"
+    monkeypatch.setattr(control, "_units", list[str])
+    monkeypatch.setattr(control, "_processes", set[str])
+    assert not control.is_running(browser)
+    monkeypatch.setattr(control, "_program_folders", lambda: {folder})
+    assert control.is_running(browser), "whatever name it was started under"

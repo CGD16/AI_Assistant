@@ -143,6 +143,7 @@ class Action:
     is_active: bool = False  # the file to open contains scripts that will run
     control: Control | None = None
     plugin: str = ""  # which plugin the affected application belongs to
+    is_store: bool = False  # shows the program with which others are installed
     # Added by the orchestrator:
     turn_id: int | None = None  # the turn it belongs to
     approved: bool = False  # the user has just permitted it

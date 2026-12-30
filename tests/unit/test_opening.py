@@ -1,5 +1,6 @@
 """Opening programs: what is open is used again, everything else starts through the search."""
 
+import sys
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -180,6 +181,131 @@ def test_a_program_that_stays_behind_is_reported(desk: Desk):
     with pytest.raises(ToolError, match="im Vordergrund ist noch Texteditor") as failed:
         desk.run("open_app", name="Firefox Nightly")
     assert failed.value.code == "FOCUS_FAILED"
+
+
+# The software center
+
+STORE = app("org.gnome.Software", "Software", "PackageManager")
+
+
+@pytest.fixture
+def store(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys.modules[__name__], "APPS", [*APPS, STORE])
+
+
+def test_the_name_of_the_desktop_is_searched_and_not_the_german_one(desk: Desk):
+    desk.running.append("Rechner")
+    desk.desktop.names["org.gnome.Calculator"] = "Calculator"
+
+    def choose(name: str, is_new: bool) -> None:
+        desk.chosen.append((name, is_new))
+        desk.desktop.app = "org.gnome.Calculator"
+
+    desk.desktop.on_choose = choose
+    assert "war schon offen und ist jetzt im Vordergrund" in desk.run("open_app", name="Rechner")
+    assert desk.chosen == [("Calculator", False)] and not desk.launched
+
+
+def test_what_the_search_does_not_know_never_opens_the_overview(desk: Desk):
+    desk.desktop.names["org.gnome.Calculator"] = desk.desktop.names["firefox"] = ""
+    text = desk.run("open_app", name="Rechner")
+    assert "wurde gestartet" in text and [c[0] for c in desk.launched] == ["launch"]
+    desk.running.append("Firefox Nightly")
+    with pytest.raises(ToolError, match="Neu gestartet wurde nichts") as failed:
+        desk.run("open_app", name="Firefox Nightly")
+    assert failed.value.code == "WAYLAND_RESTRICTED"
+    assert len(desk.launched) == 1 and not desk.desktop.played
+
+
+@pytest.mark.parametrize("is_first", [True, False])
+def test_a_suggestion_of_the_store_is_never_chosen(desk: Desk, store: None, is_first: bool):
+    desk.running.append("Firefox Nightly")
+    desk.desktop.is_first = is_first
+    desk.desktop.results = ["Software", "Firefox Nightly"]
+    with pytest.raises(ToolError) as failed:
+        desk.run("open_app", name="Firefox Nightly")
+    assert failed.value.code == "SEARCH_NO_MATCH"
+    assert not desk.chosen and not desk.launched and desk.desktop.searched is None
+
+
+def test_an_unreadable_overview_is_only_trusted_if_nothing_else_can_be_first(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+):
+    blank = Image.new("RGB", (900, 500), "white")
+    monkeypatch.setattr(control, "decode", lambda _: blank)  # pyright: ignore
+    find = desk.control._find_result  # pyright: ignore[reportPrivateUsage]
+    assert find(APPS[0], "Firefox", "Firefox", True) is None
+    with pytest.raises(ToolError, match="zeigt Firefox Nightly nicht an"):
+        find(APPS[0], "Firefox", "Firefox", False)
+
+
+def test_the_store_opens_only_on_request(desk: Desk, store: None):
+    calls: list[tuple[str, dict[str, Any]]] = [
+        ("open_app", {"name": "Software"}),
+        ("open_app", {"name": "Software-Center"}),
+        ("switch_to_app", {"name": "Software"}),
+        ("look_at_screen", {"app": "Software"}),
+        ("type_text", {"app": "Software", "text": "Firefox"}),
+    ]
+    for is_on in (True, False):
+        desk.plugins.turn(CONTROL, is_on)
+        for tool, arguments in calls if is_on else calls[:2]:
+            action = desk.tools.prepare(ToolCall(tool, arguments))
+            assert action.is_store, tool
+            asked = desk.policy.decide(action, Exposure(questions=("Öffne den Texteditor",)))
+            assert asked.outcome == "deny" and "STORE_BLOCKED" in asked.reason
+            asked = desk.policy.decide(action, Exposure(questions=("Installiere GIMP",)))
+            assert "STORE_BLOCKED" not in asked.reason
+    assert not desk.tools.prepare(ToolCall("open_app", {"name": "Rechner"})).is_store
+
+
+# With the extension, if GNOME does not obey
+
+
+def disobedient(desk: Desk, **more: Any) -> int:
+    number = desk.desktop.add("firefox", "Wetter", workspace=2)
+    desk.desktop.add("org.gnome.TextEditor", "notiz.txt")
+    next(w for w in desk.desktop.windows_open or [] if w["id"] == number).update(more)
+    desk.desktop.disobeys = True
+    return number
+
+
+def test_the_search_is_the_second_way(desk: Desk):
+    number = disobedient(desk)
+    desk.desktop.on_choose = lambda name, is_new: desk.desktop.front(number)
+    text = desk.run("open_app", name="Firefox Nightly", new="current")
+    assert "war schon offen und ist jetzt im Vordergrund" in text and not desk.launched
+
+
+@pytest.mark.parametrize(
+    ("more", "code"),
+    [({}, "FOCUS_FAILED"), ({"is_minimized": True, "is_shown": False}, "WINDOW_MINIMIZED")],
+)
+def test_a_window_that_stays_behind_has_a_code(desk: Desk, more: dict[str, Any], code: str):
+    disobedient(desk, **more)
+    desk.desktop.on_choose = lambda name, is_new: None
+    for tool in ("open_app", "switch_to_app"):
+        with pytest.raises(ToolError, match="neu gestartet wurde") as failed:
+            desk.run(tool, name="Firefox Nightly", **({"new": "current"} if "open" in tool else {}))
+        assert failed.value.code == code
+    assert not desk.launched and desk.log.latest(1)[0]["outcome"] == "fehlgeschlagen"
+
+
+def test_with_several_windows_the_search_does_not_guess(desk: Desk):
+    disobedient(desk)
+    desk.desktop.add("firefox", "Mail")
+    desk.desktop.add("org.gnome.TextEditor", "liste.txt")
+    with pytest.raises(ToolError) as failed:
+        desk.run("open_app", name="Firefox Nightly", new="current")
+    assert failed.value.code == "FOCUS_FAILED" and not desk.desktop.played
+
+
+def test_a_silent_program_without_any_change_is_reported(desk: Desk):
+    desk.is_silent = True
+    desk.desktop.app = ""
+    desk.running.append("Firefox Nightly")
+    text = desk.run("open_app", name="Firefox Nightly", new="current")
+    assert "fast nichts geändert" in text
 
 
 # What the search shows
@@ -364,5 +490,5 @@ def test_results_are_read_from_a_dark_overview(
     label(0.5, 0.45, f"{name}.txt")
     monkeypatch.setattr(control, "decode", lambda _: image)  # pyright: ignore
     wanted = next(a for a in APPS if a.name == name)
-    place = desk.control._find_result(wanted)  # pyright: ignore[reportPrivateUsage]
+    place = desk.control._find_result(wanted, name, name, False)  # pyright: ignore[reportPrivateUsage]
     assert place and abs(place[0] - 0.56) < 0.01 and abs(place[1] - 0.22) < 0.01

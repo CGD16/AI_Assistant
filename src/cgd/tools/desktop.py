@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -46,6 +47,8 @@ KINDS = {
     "dateimanager": "FileManager", "datei-explorer": "FileManager", "explorer": "FileManager",
     "dateiexplorer": "FileManager", "file manager": "FileManager", "terminal": "TerminalEmulator",
     "konsole": "TerminalEmulator",
+    "software-center": "PackageManager", "softwarecenter": "PackageManager",
+    "app store": "PackageManager", "app-store": "PackageManager", "store": "PackageManager",
 }  # fmt: skip
 
 # Which plugin an application belongs to, by its category. The first one that fits counts.
@@ -53,6 +56,12 @@ PLUGINS = (
     ("TerminalEmulator", "terminal"), ("WebBrowser", "browser"), ("Email", "mail"),
     ("Calendar", "calendar"), ("FileManager", "files"), ("TextEditor", "editor"), ("IDE", "editor"),
 )  # fmt: skip
+
+
+# These start other programs, so they say nothing about which one it is.
+GENERIC = frozenset({"", "env", "sh", "bash", "python", "python3", "flatpak", "gjs", "java"})
+SHARED = tuple(map(Path, ("/bin", "/usr/bin", "/usr/local/bin", "/usr/sbin", "/usr/libexec")))
+STORES = re.compile(r"\b(?:gnome-software|plasma-discover)\b|\bappstream:|org\.gnome\.Software")
 
 
 class OpenApp(Arguments):
@@ -102,6 +111,8 @@ class App:
     kinds: frozenset[str]
     command: str  # name of the program file
     titles: frozenset[str] = frozenset()  # without what it only says about its kind
+    program: str = ""  # as the entry starts it, maybe with the whole path
+    is_hidden: bool = False  # not in the menu
 
     @property
     def id(self) -> str:
@@ -110,6 +121,13 @@ class App:
     @property
     def plugin(self) -> str:
         return next((plugin for kind, plugin in PLUGINS if kind in self.kinds), "apps")
+
+    @property
+    def folder(self) -> Path | None:
+        """Where its files are, unless many programs share that folder."""
+        found = shutil.which(self.program) if self.program else None
+        folder = Path(found).resolve().parent if found else None
+        return None if folder in SHARED or self.command in GENERIC else folder
 
 
 class DesktopTools:
@@ -181,7 +199,7 @@ def _usual(kind: str) -> App:
         default = _default_browser()
         # The user's own choice counts, even if it does not appear in the menu.
         if app := next((a for a in installed(default) if a.file.stem == default), None):
-            return app
+            return _in_menu(app)
     apps = [a for a in installed() if kind in a.kinds]
     if not apps:
         raise ToolError("Dafür ist kein passendes Programm installiert.")
@@ -194,6 +212,27 @@ def usual_browser() -> App | None:
         return _usual("WebBrowser")
     except ToolError:
         return None
+
+
+def _in_menu(app: App) -> App:
+    """Browsers add a hidden entry for themselves. It is the same program under another name."""
+    if not app.is_hidden or not (folder := app.folder):
+        return app
+    return next((a for a in installed() if a.folder == folder), app)
+
+
+def is_store(action: Action) -> bool:
+    """Whether an action would show a software center. Closing one is always possible."""
+    if wanted := action.control:
+        aims = any(action.call.arguments.get(key) for key in ("app", "name", "window"))
+        if wanted.kind in ("close", "list", "arrange") or (wanted.kind == "look" and not aims):
+            return False
+        return any(wanted.app == a.name for a in installed() if "PackageManager" in a.kinds)
+    if action.app is None and not action.command:
+        return False
+    if STORES.search(f"{action.command} {action.url}"):
+        return True
+    return any(action.app == a.file for a in installed() if "PackageManager" in a.kinds)
 
 
 def _default_browser() -> str:
@@ -262,24 +301,29 @@ def installed(hidden: str = "") -> Iterator[App]:
             entry = _entry(file)
             if entry.get("Type") != "Application" or not entry.get("Exec"):
                 continue
-            is_hidden = entry.get("NoDisplay") == "true" and file.stem != hidden
-            if is_hidden or "true" in (entry.get("Hidden"), entry.get("Terminal")):
+            is_hidden = entry.get("NoDisplay") == "true"
+            if "true" in (entry.get("Hidden"), entry.get("Terminal")):
+                continue
+            if is_hidden and file.stem != hidden:
                 continue
             keys = ("Name[de]", "Name", "GenericName[de]", "GenericName")
             names = [entry[k] for k in keys if entry.get(k)]
             if names:
                 own = {n.casefold() for n in names} | {file.stem.rpartition(".")[2].casefold()}
                 kinds = frozenset(entry.get("Categories", "").split(";"))
-                command = Path(entry["Exec"].split()[0].strip('"')).name
+                program = entry["Exec"].split()[0].strip('"')
                 titles = frozenset(entry[k].casefold() for k in keys[:2] if entry.get(k))
-                yield App(file, names[0], frozenset(own), kinds, command, titles)
+                yield App(
+                    file, names[0], frozenset(own), kinds, Path(program).name, titles, program,
+                    is_hidden,
+                )  # fmt: skip
 
 
 def identify(name: str, process: int) -> App | None:
     """The application that a window belongs to."""
     wanted = _started_as(process)
     if app := next((a for a in installed(wanted) if wanted and a.id == wanted), None):
-        return app
+        return _in_menu(app)
     text = name.casefold()
     if not text:
         return None

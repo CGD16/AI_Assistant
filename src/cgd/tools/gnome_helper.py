@@ -923,6 +923,41 @@ def _focused(window: Any, atspi: Any, deadline: float) -> Any:
     return None
 
 
+def _look_up(app_id: str, terms: list[str]) -> dict[str, Any]:
+    """Asks the library that also answers the search of GNOME, in the same language."""
+    unknown = {"term": "", "name": "", "is_first": False}
+    gi: Any = import_module("gi")
+    try:
+        gi.require_version("GioUnix", "2.0")
+        entries: Any = import_module("gi.repository.GioUnix").DesktopAppInfo
+    except (ImportError, ValueError, AttributeError):  # before GLib 2.80
+        entries = import_module("gi.repository.Gio").DesktopAppInfo
+
+    def shown(name: str) -> Any:
+        try:
+            info = entries.new(name)
+        except TypeError:
+            return None
+        return info if info and info.should_show() else None
+
+    wanted = f"{app_id}.desktop"
+    if (info := shown(wanted)) is None:
+        return unknown
+    best: tuple[tuple[int, int], dict[str, Any]] | None = None
+    for term in dict.fromkeys([info.get_name(), *terms]):
+        groups = [[name for name in group if shown(name)] for group in entries.search(term)]
+        groups = [group for group in groups if group]
+        place = next((i for i, group in enumerate(groups) if wanted in group), None)
+        if place is None:
+            continue
+        # GNOME sorts a group by how often its programs are used.
+        is_first = groups[0] == [wanted]
+        rank = (0, 0) if is_first else (1 + place, sum(map(len, groups)))
+        if best is None or rank < best[0]:
+            best = rank, {"term": term, "name": info.get_name(), "is_first": is_first}
+    return best[1] if best else unknown
+
+
 def _has_gstreamer() -> bool:
     try:
         gi: Any = import_module("gi")
@@ -953,6 +988,8 @@ def _answer(desktop: Desktop, request: dict[str, Any]) -> dict[str, Any]:
                 request["task"], request["windows"], request["quiet"], request["patience"],
                 request["goes_on"],
             )  # fmt: skip
+        case "look_up":
+            return _look_up(request["app_id"], request["terms"])
         case "untouched":
             return desktop.is_untouched()
         case "frame":

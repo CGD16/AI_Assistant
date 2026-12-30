@@ -5,6 +5,7 @@ dictated text orders nothing.
 """
 
 import re
+from collections.abc import Sequence
 
 from cgd.domain.grants import ATTACHED, QUOTED, SENTENCE
 
@@ -36,6 +37,33 @@ def orders_sending(message: str) -> bool:
     if len(message) > MAX_CHARS or _NOT_YET.search(_without_content(text)):
         return False
     return any(_ORDER.search(sentence.strip()) for sentence in SENTENCE.split(text))
+
+
+_STORE = r"""(?:
+    (?:de)?install(?:ier(?:e|en)?|ation|ieren|ing)?\b | uninstall\b | \w*updates?\b | upgrades?\b
+    | aktualisier(?:e|en)\b | \w*store\b | flathub\b | flatpaks?\b | paketverwaltung\b
+    | gnome[\s-]software\b | software[\s-]?(?:cent(?:er|re)|zentrum|verwaltung|katalog)\b
+    )"""
+_WANTS_STORE = re.compile(
+    rf"""\b{_STORE}
+    | \b(?:öffne|starte|zeig|wechsle|wechsel|geh|hol|open|start|show|launch)\b
+      [^.!?]* \bsoftware\W*$""",
+    re.VERBOSE | re.IGNORECASE,
+)
+_NO_STORE = re.compile(
+    rf"""\b(?:nicht|kein\w*|ohne|statt|anstatt|not|no|without|don.t) \s+
+      (?:[\w-]+\s+){{0,3}}? {_STORE}
+    | \b{_STORE} \s+ (?:bitte\s+)? nicht\b""",
+    re.VERBOSE | re.IGNORECASE,
+)
+
+
+def orders_store(questions: Sequence[str]) -> bool:
+    """Whether the user wants to install, update or look for programs, or asks for the store."""
+    # "Ja, weiter" belongs to the question before it.
+    wanted = [q for q in questions if not resumes(q)][-1:]
+    text = QUOTED.sub(" ", ATTACHED.sub("", wanted[0] if wanted else "")).partition(":")[0]
+    return bool(_WANTS_STORE.search(_NO_STORE.sub(" ", text).strip()))
 
 
 _GO_ON = re.compile(

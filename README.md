@@ -687,7 +687,8 @@ Before the assistant starts a program, it checks whether it is already open:
 | Already open, new task | Its window is used again, with a new tab or an empty document. |
 | Already open, same task | The assistant goes on in the present tab. It also does so if the title says that the tab is empty. |
 | Something else is open there | Before the assistant types into a program that you named, or enters an address in its browser, it has to look at what is open or open a new tab. |
-| Not open | The assistant presses the Super key, types the name into the search of GNOME, chooses the result and waits for the window. If the search does not show the program, it is started directly. |
+| Not open | The assistant presses the Super key, types the name into the search of GNOME, chooses the result and waits for the window. If the search does not know the program, it is started directly. |
+| It stays in the background | The assistant says so and does not start the program a second time. The reason is one of `FOCUS_FAILED`, `WINDOW_MINIMIZED` or `WAYLAND_RESTRICTED` (GNOME offers no way without *Mehrere Fenster erkennen*). |
 | A new window | If you ask for one, want to see two things side by side, or want to keep things apart, such as work and private. Also if the open window is a private one of the browser, waits with a dialog, or lies on another workspace. |
 
 For example:
@@ -707,6 +708,7 @@ New tabs open with Ctrl+T in browsers, file managers and the text editor of GNOM
 - Some programs do not tell whether they are in front. The answer then says so instead of claiming success.
 - Password managers are only started, never searched for or operated.
 - Opening takes a few seconds longer this way, because the search is read first.
+- **The software center stays closed** unless your message asks to install, update or look for programs, or names the store. GNOME mixes its suggestions into the search, so CGD first asks the system under which name the program is found there, also if you use a name in another language than that of the desktop, such as "Texteditor" for *Text Editor*. Suggestions of the store are never chosen.
 - The search of GNOME finds programs, not single windows or tabs. To reach a certain window, turn on *Mehrere Fenster erkennen*. Then open windows are found without the search.
 - Many programs keep running in the background without a window. Without *Mehrere Fenster erkennen*, CGD takes them for open. The search then still opens their window, but the answer says that they were already open.
 

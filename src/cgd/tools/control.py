@@ -27,6 +27,7 @@ from cgd.tools import window_extension
 from cgd.tools.action_log import ActionLog
 from cgd.tools.arguments import Arguments
 from cgd.tools.desktop import (
+    GENERIC,
     App,
     OpenApp,
     application_of,
@@ -85,8 +86,11 @@ RESULTS_BEGIN, RESULTS_END = 0.14, 0.6
 ALIKE = 0.85  # a name may be read a little differently
 # Then a program that is not open can still be started directly.
 SEARCH_FAILED = frozenset(
-    {"OVERVIEW_FAILED", "SEARCH_NO_MATCH", "SEARCH_AMBIGUOUS", "SEARCH_LIMIT"}
-)
+    {
+        "OVERVIEW_FAILED", "SEARCH_NO_MATCH", "SEARCH_AMBIGUOUS", "SEARCH_LIMIT",
+        "WAYLAND_RESTRICTED",
+    }
+)  # fmt: skip
 TYPED_AT_MOST = 80  # characters; longer texts are pasted if possible
 EURO = 0x20AC
 LOCAL_KINDS = frozenset({"Calculator", "Spreadsheet", "WordProcessor", "Presentation"})
@@ -425,6 +429,7 @@ class ControlTools:
         self._snapshot = 0  # number of the newest view; clicks have to name it
         self._goals: list[str] = []  # what the clicks of this turn were for, one entry each
         self._saved_goals: list[str] = []  # those before something was saved
+        self._is_unmoved = False  # the picture, when a silent program was brought up
         self._last_app: App | None = None  # the program that was seen or operated last
         self._tabs: dict[str, str] = {}  # programs whose open tab the model knows, with its title
         self._opened = set[str]()  # programs that were opened for the request of this turn
@@ -1542,10 +1547,49 @@ class ControlTools:
         if not self._own_focus and self._focus().window_id == window_id:
             return
         with _step(f"{name} in den Vordergrund holen"):
-            self._handle("activate", [{"id": window_id}])
+            try:
+                self._handle("activate", [{"id": window_id}])
+            except Interrupted:
+                raise
+            except ToolError as e:
+                if e.code != "FOCUS_FAILED" or self._stops():
+                    raise
+                self._raise_by_search(window_id, name)
             deadline = time.monotonic() + SWITCH_SECONDS
             while self._own_focus and time.monotonic() < deadline:
                 time.sleep(0.05)  # the window of CGD tells it a moment later
+
+    def _raise_by_search(self, window_id: int, name: str) -> None:
+        """The second way, if GNOME has not obeyed. Never starts anything."""
+        found, app = self._inventory(), identify(name, 0)
+        # The search only knows programs, so it could bring up another window of the same one.
+        if app and len([w for w in found.of(name) if not w.parent]) == 1:
+            try:
+                self._search(app, new_window=False)
+                self._comes_up(app, SWITCH_SECONDS)
+            except Interrupted:
+                raise
+            except ToolError:
+                if self._stops():
+                    raise
+        windows = self._inventory()
+        if any(w.is_active and window_id in (w.id, w.parent) for w in windows.windows):
+            return
+        window = windows.get(window_id)
+        if window and window.is_minimized:
+            raise ToolError(
+                f"{name} ist offen, aber minimiert, und GNOME stellt das Fenster nicht wieder her. "
+                f"Eingegeben und neu gestartet wurde nichts. Der Nutzer kann {name} im Dock "
+                "anklicken.",
+                "WINDOW_MINIMIZED",
+            )
+        front = next((w.app for w in windows.windows if w.is_active), "")
+        raise ToolError(
+            f"{name} ist offen, aber GNOME holt das Fenster nicht in den Vordergrund"
+            f"{f', dort ist noch {front}' if front else ''}. Eingegeben und neu gestartet wurde "
+            f"nichts. Der Nutzer kann kurz in das Fenster von {name} klicken.",
+            "FOCUS_FAILED",
+        )
 
     def _go_back(self, window_id: int, output: ToolOutput) -> ToolOutput:
         if self._focus().window_id == window_id:
@@ -1711,6 +1755,8 @@ class ControlTools:
             else "und wurde nach vorn geholt. Es verrät aber nicht, ob es wirklich vorn ist: Prüfe "
             "das mit look_at_screen"
         )
+        if not is_sure and self._is_unmoved:
+            front += ". Auf dem Bildschirm hat sich dabei fast nichts geändert"
         code = ""
         if not was_open:
             state = f"{app.name} war nicht offen, wurde gestartet {front}."
@@ -1860,6 +1906,7 @@ class ControlTools:
         windows, its search does the same: it brings an open program to the front, and starts any
         other.
         """
+        self._is_unmoved = False
         found = self._inventory()
         if not (new_window or found.is_complete or self._own_focus):
             name = self._focus().app
@@ -1872,6 +1919,9 @@ class ControlTools:
             self._raise((window or found.of(app.name)[0]).id, app.name)
             return True
         with _step(f"{app.name} {'in den Vordergrund holen' if was_open else 'starten'}"):
+            # Only if nobody tells what is in front, the picture has to show that something changed.
+            is_silent = was_open and not found.is_complete and not self._focus().app
+            before = decode(self._steering.frame()) if is_silent else None
             try:
                 self._search(app, new_window=new_window and was_open)
             except ToolError as e:
@@ -1883,6 +1933,9 @@ class ControlTools:
                 self._wait_for_window(app, {w.id for w in found.of(app.name)})
             if not is_up:
                 self._check_front(app, was_open=was_open)
+            if before and not self._focus().app:
+                after = decode(self._steering.frame())
+                self._is_unmoved = not is_other_screen(before, after)
         self._searches[app.id] = 0
         self._last_app = app
         return was_open
@@ -1923,10 +1976,21 @@ class ControlTools:
                 "woran es lag.",
                 "SEARCH_LIMIT",
             )
+        # GNOME only searches in the language of the desktop. For a name in another one, it would
+        # show nothing but suggestions of the software center.
+        known = self._steering.look_up(app.id, [app.name, *sorted(app.titles), app.command])
+        if not known["term"]:
+            raise ToolError(
+                f"{app.name} läuft, aber GNOME zeigt es in seiner Suche nicht an und lässt CGD "
+                "unter Wayland keine Fenster direkt wechseln. Neu gestartet wurde nichts. Der "
+                f"Nutzer kann {app.name} selbst anklicken oder unter „Einstellungen → Plugins“ bei "
+                "„Mehrere Fenster erkennen“ auf „Einschalten“ klicken.",
+                "WAYLAND_RESTRICTED",
+            )
         self._searches[app.id] += 1
         try:
-            self._play([["overview", True], ["wait", 300], *_typed(app.name), ["wait", 900]])
-            place = self._find_result(app)
+            self._play([["overview", True], ["wait", 300], *_typed(known["term"]), ["wait", 900]])
+            place = self._find_result(app, known["name"], known["term"], known["is_first"])
             if place:
                 button = [["button", LEFT, 1], ["wait", 40], ["button", LEFT, 0]]
                 choose = [["move", *place], ["wait", 80], *button]
@@ -1942,8 +2006,13 @@ class ControlTools:
             self._leave_overview()
             raise
 
-    def _find_result(self, app: App) -> tuple[float, float] | None:
+    def _find_result(
+        self, app: App, name: str, term: str, is_first: bool
+    ) -> tuple[float, float] | None:
         """Where to click in the search, or None if Enter chooses the program.
+
+        Programs come first there. Below them, others add their results, also the software center,
+        which offers programs with the same names. Those are never chosen.
 
         The picture may show names of files. It is only compared here, never kept or passed on.
         """
@@ -1952,16 +2021,14 @@ class ControlTools:
             top = image.crop((0, 0, image.width, int(image.height * RESULTS_END)))
             items = read(top).items
             border = image.height * RESULTS_BEGIN
-            is_readable = any(
-                i.centre[1] < border and _names(i.text, app.name) != "" for i in items
-            )
-            below = [i for i in items if i.centre[1] >= border]
-            hits = [i for i in below if _names(i.text, app.name) == "exact"] or [
-                i for i in below if _names(i.text, app.name)
+            is_readable = any(i.centre[1] < border and _names(i.text, term) != "" for i in items)
+            below = _without_store([i for i in items if i.centre[1] >= border], app)
+            hits = [i for i in below if _names(i.text, name) == "exact"] or [
+                i for i in below if _names(i.text, name)
             ]
             if hits:
                 break
-            if not is_readable:
+            if not is_readable and is_first:
                 return None  # on another screen, for example; what comes up is checked later
             if is_last:
                 raise ToolError(
@@ -2125,6 +2192,16 @@ class ControlTools:
 def not_entered(app: str) -> str:
     """What the model has to know after a program was opened."""
     return f"Eingegeben wurde noch nichts. Das geht mit type_text oder press_keys, app={app}."
+
+
+def _without_store(items: Sequence[Item], app: App) -> list[Item]:
+    """What the search shows above the section of the software center."""
+    if "PackageManager" in app.kinds:
+        return list(items)
+    names = [title for a in installed() if "PackageManager" in a.kinds for title in a.titles]
+    # Its name stands at the left edge of its section, beside the first suggestion.
+    begins = [i.top - (i.bottom - i.top) for i in items if any(_names(i.text, n) for n in names)]
+    return [i for i in items if i.top < min(begins, default=float("inf"))]
 
 
 def _names(text: str, app: str) -> Literal["", "part", "exact"]:
@@ -2292,13 +2369,13 @@ def has_ocr() -> bool:
 
 # Closing
 
-GENERIC = frozenset({"", "env", "sh", "bash", "python", "python3", "flatpak", "gjs", "java"})
-
 
 def is_running(app: App) -> bool:
     if any(application_of(unit) == app.id for unit in _units()):
         return True
-    return app.command not in GENERIC and app.command in _processes()
+    if app.command not in GENERIC and app.command in _processes():
+        return True
+    return (folder := app.folder) is not None and folder in _program_folders()
 
 
 def _units() -> list[str]:
@@ -2316,6 +2393,15 @@ def _processes() -> set[str]:
         except (OSError, UnicodeDecodeError):
             continue  # has just ended
     return names
+
+
+def _program_folders() -> set[Path]:
+    """A browser may have been started under another name than that of its entry in the menu."""
+    folders: set[Path] = set()
+    for link in Path("/proc").glob("[0-9]*/exe"):
+        with suppress(OSError):  # belongs to somebody else, or has just ended
+            folders.add(link.readlink().parent)
+    return folders
 
 
 def _bus(app: App, *call: str) -> str:

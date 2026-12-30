@@ -242,6 +242,37 @@ def test_the_user_is_noticed_even_while_gnome_is_slow(desk: Desk):
     assert len(desk.calls()) < len(KEYS) / 2
 
 
+def test_a_program_is_looked_up_in_the_language_of_the_desktop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    apps = tmp_path / "share" / "applications"
+    apps.mkdir(parents=True)
+
+    def add(file: str, text: str) -> None:
+        (apps / f"{file}.desktop").write_text(
+            f"[Desktop Entry]\nType=Application\nExec=true\n{text}\n"
+        )
+
+    add("a.Editor", "Name=Text Editor\nName[de]=Texteditor")
+    add("b.Other", "Name=Text Editor Plus")
+    add("c.Hidden", "Name=Versteckt\nNoDisplay=true")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "share"))
+    monkeypatch.setenv("XDG_DATA_DIRS", str(tmp_path / "none"))
+    monkeypatch.setenv("LANG", "en_US.UTF-8")
+    monkeypatch.delenv("LANGUAGE", raising=False)
+    monkeypatch.delenv("LC_ALL", raising=False)
+    gnome = Gnome(tmp_path / "token")
+    try:
+        found = gnome.look_up("a.Editor", ["Texteditor"])
+        # Both fit equally well, so GNOME may show the other one first.
+        assert found == {"term": "Text Editor", "name": "Text Editor", "is_first": False}
+        assert gnome.look_up("b.Other", ["x"])["is_first"]
+        for unknown in ("c.Hidden", "d.Missing"):
+            assert not gnome.look_up(unknown, ["Versteckt"])["term"]
+    finally:
+        gnome.close()
+
+
 SEARCH = [["overview", True], ["key", ord("x"), 1], ["key", ord("x"), 0]]
 ENTER = [["key", 0xFF0D, 1], ["key", 0xFF0D, 0], ["overview", False]]
 

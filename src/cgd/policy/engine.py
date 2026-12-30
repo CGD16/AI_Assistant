@@ -3,6 +3,7 @@ from dataclasses import replace
 from cgd.domain.grants import Grant
 from cgd.domain.memory import asks_to_remember
 from cgd.domain.models import Action, Decision, Exposure, Risk
+from cgd.domain.orders import orders_store
 from cgd.policy.commands import is_final, only_looks
 from cgd.policy.control import control, turned_off
 from cgd.policy.files import FileScope, display
@@ -15,6 +16,10 @@ NOT_ENABLED = Decision("deny", "Diese Art von Aktion ist nicht freigeschaltet.")
 FROM_WEB = (
     "In diesem Gespräch wurden Inhalte aus dem Internet gelesen, die Anweisungen enthalten können. "
     "Erlaube das nur, wenn du es selbst wolltest."
+)
+NO_STORE = (
+    "Das Software-Center bleibt zu, weil du weder etwas installieren oder aktualisieren noch im "
+    "Store suchen wolltest. Installierte Programme öffnet open_app direkt. [STORE_BLOCKED]"
 )
 EVERYTHING = Grant(can_change=True)
 MANY_FILES = 10  # changing more than this at once asks
@@ -84,6 +89,8 @@ class AssistantPolicy:
         )
         if sum(map(bool, kinds)) > 1:
             return NOT_ENABLED
+        if action.is_store and not orders_store(exposure.questions):
+            return Decision("deny", NO_STORE)
         if action.control:
             return control(action, action.control, exposure, self._plugins)
         for plugin in _plugins(action):
