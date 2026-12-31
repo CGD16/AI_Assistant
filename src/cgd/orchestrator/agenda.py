@@ -11,6 +11,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, StringConstraints, ValidationError
 
+from cgd.domain.grants import ATTACHED
 from cgd.domain.models import Step, StepState
 from cgd.domain.reflection import admits_a_gap
 from cgd.orchestrator.reasoning import CUT, GOES_ON, UNCONFIRMED, Finding, Plan
@@ -136,6 +137,11 @@ class Agenda:
     def of(cls, question: str, plan: Plan) -> "Agenda":
         goals = [Goal(g.what, g.done_when, g.output.rpartition("/")[2].strip()) for g in plan.goals]
         return cls(question, goals)
+
+    @classmethod
+    def whole(cls, question: str) -> "Agenda":
+        """Without a usable plan, the task itself is the only goal."""
+        return cls(question, [Goal(" ".join(ATTACHED.sub("", question).split())[:120])])
 
     @property
     def open(self) -> list[Goal]:

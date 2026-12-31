@@ -276,6 +276,7 @@ class _Running:
     checker: Checker | None = None  # for what was read so far
     trace: Trace | None = None
     agenda: Agenda | None = None  # of a larger task
+    is_agent: bool = False  # planned in any case
     condensed: set[int] = field(default_factory=set[int])  # steps whose results were shortened
     start: float = field(default_factory=time.monotonic)
     first_text_s: float | None = None
@@ -329,6 +330,7 @@ class Orchestrator:
         self._clients: dict[Send, int | None] = {}
         self._running: dict[int, _Running] = {}
         self._summarising: dict[int, asyncio.Task[None]] = {}
+        self._agent_turns: set[int] = set()  # ids, for "weiter" before there was a plan
         self._agendas: dict[int, Agenda] = {}  # unfinished, for "weiter"; never saved
         self._traces: deque[Trace] = deque(maxlen=KEPT_TRACES)  # never saved
         self._closing = False
@@ -412,7 +414,8 @@ class Orchestrator:
             return agenda, agenda.question
         last = turns[-1]
         was_stopped = last.state is TaskState.CANCELLED or _was_stopped(last.steps)
-        return None, last.question if was_stopped and needs_plan(last.question) else ""
+        is_large = last.id in self._agent_turns or needs_plan(last.question)
+        return None, last.question if was_stopped and is_large else ""
 
     # Sensitive data
 
@@ -456,8 +459,11 @@ class Orchestrator:
         files = found[0] if (found := ATTACHED.search(text)) else ""
         return self._policy.without_secrets(text.removesuffix(files)) + files
 
-    def submit(self, client: Send, text: str, profile: Profile) -> None:
-        """Start an answer in the session the client is attached to, or in a new one."""
+    def submit(self, client: Send, text: str, profile: Profile, *, agent: bool = False) -> None:
+        """Start an answer in the session the client is attached to, or in a new one.
+
+        With `agent`, it is planned and judged goal by goal, whatever the text looks like. That
+        changes the way of working only, not what needs an approval."""
         if self._closing:
             raise RequestError("Der Dienst wird gerade beendet.")
         if client not in self._clients:
@@ -516,6 +522,10 @@ class Orchestrator:
         running.is_about_grant = ends
         running.resumes = goes_on
         running.agenda = agenda
+        # Also for "weiter", which goes on in the same way.
+        running.is_agent = agent or bool(large)
+        if running.is_agent:
+            self._agent_turns.add(ref.turn_id)
         if wanted == "unclear":
             can_change = bool(CHANGES.search(text)) or (grant is not None and grant.can_change)
             running.offer = Grant(can_change=can_change)
@@ -670,7 +680,7 @@ class Orchestrator:
         trace = Trace(running.ref.session_id, datetime.now(UTC), running.view.question)
         running.trace = trace
         known = context  # the plan is no evidence
-        reason = needs_plan(question)
+        reason = needs_plan(question) or ("vom Nutzer gewünscht" if running.is_agent else "")
         if running.agenda:
             trace.add("Fortsetzung", running.agenda.status())
         elif reason:
@@ -830,6 +840,8 @@ class Orchestrator:
         assert running.trace
         if plan is None:
             running.trace.add("Plan", f"Kein brauchbarer Plan ({reason}).")
+            if running.is_agent:
+                running.agenda = Agenda.whole(question)
             return ()
         lines = [f"Anlass: {reason} ({seconds:.1f} s)", *plan.lines()]
         running.trace.add("Plan", "\n".join(lines))

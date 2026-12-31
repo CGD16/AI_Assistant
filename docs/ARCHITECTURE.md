@@ -593,6 +593,7 @@ flowchart TD
 - `_read_back` reads a written file through the same preparation and policy as any other call, but only if that needs no approval. Until then, its goal cannot count as done, and the answer gets "Nicht bestätigt: …".
 - If less than 3,500 tokens are free, the model notes what it still needs, and older results are shortened in the context. The stored steps and the evidence keep the full text.
 - After `[OVERRIDE_DETECTED]`, the rest of the round is skipped, and the model answers without tools. "Weiter" takes the agenda of the session up again, with renewed budgets. In a test with the real model, no file was read twice **[M]**. The agenda is dropped by another question, by deletion of the conversation, and if the answer knows something sensitive.
+- `agent` in `input.text` (the switch *Agent*) forces a plan for one request, and so do phrases such as "Arbeite agentisch" in `needs_plan`. If the plan is unusable then, the request itself becomes the only goal.
 - The agenda grants nothing: every call still passes the policy.
 
 ### 8.3 Task lifecycle

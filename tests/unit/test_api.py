@@ -179,7 +179,7 @@ def test_chat_over_websocket(client: TestClient):
             assert socket.receive_json()["type"] == "error"
         socket.send_json({"type": "session.attach", "session_id": None})
         assert socket.receive_json()["turns"] == []
-        socket.send_json({"type": "input.text", "text": "Hi"})
+        socket.send_json({"type": "input.text", "text": "Hi", "agent": False})
         kinds = [socket.receive_json()["type"] for _ in range(4)]
     assert kinds == ["session.snapshot", "sessions.changed", "text.delta", "task.finished"]
     assert client.get("/api/sessions", headers=BEARER).json()[0]["title"] == "Hi"

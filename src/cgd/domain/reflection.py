@@ -52,12 +52,26 @@ WORK = tuple(
     for words in (
         r"such(?:e|en)?|finde|find|search",
         r"lies|lese|lesen|read|durchgeh\w*|geh\b[^.!?\n]*\bdurch",
-        r"erstell\w*|schreib\w*|mach|mache|verfass\w*|speicher\w*|leg\w*\b[^.!?\n]*\ban|create|write",
+        r"erstell\w*|schreib\w*|mach|mache|verfass\w*|speicher\w*|leg\w*\b[^.!?\n]*\ban"
+        r"|bau|baue|programmier\w*|implementier\w*|entwickle|entwickeln|create|write|build",
         r"fass\w*\b[^.!?\n]*\bzusammen|zusammenfass\w*|summari[sz]e",
         r"rechne\w*|berechne\w*|zähl\w*|calculate|count",
+        r"teste|testen|probier\w*\b[^.!?\n]*\baus|test\ it",
+        r"beheb\w*|reparier\w*|korrigier\w*|debugg?\w*|verbesser\w*|optimier\w*|refa[ck]tor\w*"
+        r"|überarbeit\w*|fix|improve",
         r"sortier\w*|ordne|verschieb\w*|kopier\w*|benenn\w*|sort|move|copy",
         r"trag\w*\b[^.!?\n]*\bein|ergänz\w*|aktualisier\w*|update",
     )
+)
+# The user asks for this way of working. A plan for a holiday is a result, not a way of working.
+AGENT = re.compile(
+    r"\b(?:arbeite|geh|mach|nutze?|benutze?|verwende|work|use)\b(?![^.!?\n]*\b(?:nicht|kein\w*|ohne"
+    r"|not|no)\b)[^.!?\n]{0,40}\b(?:agentisch\w*|agentic\w*|agent(?:en)?[- ]?modus|agent\ mode)\b"
+    r"|\b(?:arbeite|geh)\b[^.!?\n]{0,40}\bschritt\ für\ schritt\b"
+    r"|\bmach\w*\ (?:(?:dir|zuerst|erst|zunächst|bitte|mal)\ )*einen\ plan\b"
+    r"(?!\ (?:für|zu[rm]?|von)\b)"
+    r"|\bmake\ a\ plan\ first\b",
+    re.IGNORECASE,
 )
 LISTED = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s+\S", re.MULTILINE)
 WANTS_ALL = re.compile(
@@ -82,6 +96,8 @@ def needs_plan(question: str) -> str:
     files = found[0].count("[Anhang:") if (found := ATTACHED.search(question)) else 0
     text = QUOTED.sub(" ", ATTACHED.sub("", question)).strip()
     has_sources = files > 0 or SOURCE.search(text) is not None
+    if AGENT.search(text):
+        return "vom Nutzer gewünscht"
     if len(LISTED.findall(text)) >= 3:
         return "mehrere Aufträge"
     if COMPARES.search(text) and (files > 1 or has_sources):

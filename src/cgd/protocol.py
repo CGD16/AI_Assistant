@@ -28,6 +28,7 @@ class InputText(Wire):
     type: Literal["input.text"] = "input.text"
     text: Annotated[str, Field(min_length=1, max_length=200_000)]
     profile: Literal[Profile.CHAT, Profile.REASON] = Profile.CHAT
+    agent: bool = False  # plan this request in any case
 
 
 class CancelTask(Wire):

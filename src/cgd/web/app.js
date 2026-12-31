@@ -308,13 +308,27 @@ function signal() {
   tone.stop(context.currentTime + 0.23);
 }
 
+function sendText(text) {
+  const profile = $("reason").checked ? "reason" : "chat";
+  send({ type: "input.text", text, profile, agent: isAgent() });
+}
+
+// Planning takes time, so the switch is only meant for one request.
+const isAgent = () => $("agent").getAttribute("aria-pressed") === "true";
+const setAgent = (on) => $("agent").setAttribute("aria-pressed", String(on));
+
+$("agent").addEventListener("click", () => {
+  setAgent(!isAgent());
+  $("input").focus();
+});
+
 /** Sends a spoken question at once. What is in the input field stays there. */
 function ask(text) {
   if ($("send").disabled) return false;
   $("error").textContent = "";
   unsent = { text, typed: null, files: [], spoken: true };
   wasHeard = false;
-  send({ type: "input.text", text, profile: $("reason").checked ? "reason" : "chat" });
+  sendText(text);
   updateControls();
   return true;
 }
@@ -498,6 +512,7 @@ function startTask(task) {
     if (($("aloud").checked || unsent.spoken) && !recording && !speechBusy) speaker.start();
     if ($("input").value.trim() === unsent.typed) setInput("");
     attached = attached.filter((entry) => !unsent.files.includes(entry));
+    setAgent(false);
     unsent = null;
     showAttached();
   }
@@ -1136,7 +1151,7 @@ async function submit() {
   const marks = files.map((entry) => `[Anhang: ${entry.path}]`).join("\n");
   const text = [typed || "Sieh dir das an.", marks].filter(Boolean).join("\n\n");
   unsent = { text, typed, files };
-  send({ type: "input.text", text, profile: $("reason").checked ? "reason" : "chat" });
+  sendText(text);
   updateControls();
 }
 

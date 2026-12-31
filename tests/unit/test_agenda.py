@@ -1,12 +1,13 @@
+import asyncio
 from pathlib import Path
 from typing import Any
 
 import pytest
-from test_orchestrator import Client, request, run, store, turned_on, workspace
+from test_orchestrator import Client, request, run, store, turned_on, waiting_step, workspace
 from test_reasoning import GOOD, as_json, ask, judged, read, says, step
 
 from cgd import protocol as p
-from cgd.domain.models import Profile, StepState, TaskState
+from cgd.domain.models import ChatRequest, Profile, StepState, TaskState
 from cgd.domain.reflection import needs_plan
 from cgd.llm.fake import FakeModel
 from cgd.orchestrator import service
@@ -235,6 +236,92 @@ def test_after_a_restart_going_on_plans_the_rest_anew(
     run(store, model, scenario)
     assert model.requests[0].json_schema and TASK in str(model.requests[0].messages)
     assert (project / REPORT).exists()
+
+
+# The switch
+
+
+def switched_on(store: SqliteStore, model: FakeModel, *questions: str) -> Client:
+    """Only the first question has the switch on."""
+    client = Client()
+
+    async def scenario(o: Orchestrator) -> None:
+        o.attach(client, None)
+        for number, question in enumerate(questions):
+            client.done.clear()
+            o.submit(client, question, Profile.CHAT, agent=number == 0)
+            await client.finished()
+
+    run(store, model, scenario)
+    return client
+
+
+def test_the_switch_plans_one_request(store: SqliteStore, project: Path):
+    question = f"Schreib {REPORT}"
+    assert not needs_plan(question)
+    model = FakeModel(
+        as_json(PLAN), read("README.md"), judged(1, next=2), WRITES, judged(2), says("Fertig."),
+        GOOD, says("Gern."),
+    )  # fmt: skip
+    client = switched_on(store, model, question, "Danke dir")
+    assert any(isinstance(e, p.Thinking) and e.thinking == "planning" for e in client.events)
+    assert [t.answer for t in store.turns(1)] == ["Fertig.", "Gern."]
+    assert len(model.requests) == 8, "the second request is not planned"
+
+
+def test_the_switch_works_without_a_usable_plan(store: SqliteStore, project: Path):
+    model = FakeModel(says("kein JSON"), WRITES, judged(1), says("Fertig."), GOOD)
+    client = switched_on(store, model, "Schreib den Bericht")
+    shown = [e.detail for e in client.events if isinstance(e, p.Thinking) and e.detail]
+    assert shown[0] == "Teilziel 1 von 1: Schreib den Bericht"
+
+
+def test_the_switch_does_not_replace_an_approval(store: SqliteStore, project: Path):
+    delete = request("delete_paths", paths=["README.md"])
+    model = FakeModel(as_json(PLAN), delete, judged(), says("Nicht gelöscht."), judged(), GOOD)
+    client = Client()
+
+    async def scenario(o: Orchestrator) -> None:
+        o.attach(client, None)
+        o.submit(client, "Räum auf", Profile.CHAT, agent=True)
+        step_id = await waiting_step(client)
+        assert (project / "README.md").exists()
+        o.decide(client, step_id, "deny")
+        await client.finished()
+
+    run(store, model, scenario)
+    assert (project / "README.md").exists()
+
+
+def test_going_on_keeps_the_switch_if_there_was_no_plan_yet(store: SqliteStore, project: Path):
+    class Stopped(FakeModel):
+        """The user stops the first request while it is planned."""
+
+        orchestrator: Orchestrator | None = None
+
+        async def stream(self, request: ChatRequest):
+            if not self.requests:
+                assert self.orchestrator
+                self.orchestrator.cancel(1)
+            async for event in super().stream(request):
+                await asyncio.sleep(0)
+                yield event
+
+    model = Stopped(as_json(PLAN), as_json(PLAN), WRITES, judged(1, 2), says("Fertig."), GOOD)
+    client = Client()
+
+    async def scenario(o: Orchestrator) -> None:
+        model.orchestrator = o
+        o.attach(client, None)
+        o.submit(client, "Schreib den Bericht", Profile.CHAT, agent=True)
+        await client.finished()
+        client.done.clear()
+        o.submit(client, "weiter", Profile.CHAT)
+        await client.finished()
+
+    run(store, model, scenario)
+    assert store.turns(1)[0].state is TaskState.CANCELLED
+    assert model.requests[1].json_schema and store.turns(1)[1].answer == "Fertig."
 
 
 # Bookkeeping

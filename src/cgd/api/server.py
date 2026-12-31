@@ -455,7 +455,7 @@ def _handle(
         case p.Attach():
             orchestrator.attach(send, event.session_id)
         case p.InputText():
-            orchestrator.submit(send, event.text, event.profile)
+            orchestrator.submit(send, event.text, event.profile, agent=event.agent)
         case p.CancelTask():
             orchestrator.cancel(event.task_id)
         case p.DecideApproval():

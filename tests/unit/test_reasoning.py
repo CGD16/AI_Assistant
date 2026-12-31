@@ -87,6 +87,12 @@ def ask(
         "Öffne zuerst den Kalender, lies die Termine und schreib sie dann in eine Datei",
         "Vergleiche sie\n[Anhang: a.pdf]\n[Anhang: b.pdf]",
         "1. Lies a\n2. Lies b\n3. Schreib c",
+        "Erstelle ein Skript, teste es und verbessere es, bis alles läuft",
+        "Lies den Code im Ordner Wetterstation, finde den Fehler, behebe ihn und teste es",
+        "Arbeite agentisch: schreib ein Skript",
+        "Nutze den Agenten-Modus und schreib ein Skript",
+        "Arbeite das Schritt für Schritt ab",
+        "Mach dir zuerst einen Plan und schreib dann ein Skript",
     ],
 )
 def test_larger_tasks_are_planned(question: str):
@@ -101,6 +107,8 @@ def test_larger_tasks_are_planned(question: str):
         "Was ist der Unterschied zwischen TCP und UDP?", "Welche Termine habe ich heute?",
         "Öffne Firefox und dann YouTube", "ja, mach weiter", "Fass die Mail zusammen",
         "Lösche alle Dateien im Ordner Test", "Schreib eine Geschichte über drei Drachen",
+        "Was ist agentic coding?", "Arbeite nicht agentisch", "Mach einen Plan für meinen Urlaub",
+        "Erklär mir Schritt für Schritt, wie Brot entsteht", "Schreib ein Skript und teste es",
     ],
 )  # fmt: skip
 def test_everyday_requests_lose_no_time(question: str):
