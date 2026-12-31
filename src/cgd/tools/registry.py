@@ -9,13 +9,23 @@ from pydantic import ValidationError
 
 from cgd.domain.errors import ToolError
 from cgd.domain.grants import Grant
-from cgd.domain.models import Action, ToolCall, ToolOutput, ToolSchema
+from cgd.domain.models import Action, Control, ToolCall, ToolOutput, ToolSchema
+from cgd.domain.web_apps import WebApp, named
 from cgd.policy import vault
+from cgd.policy.control import refusal
 from cgd.policy.files import is_secret
 from cgd.policy.secrets import REMOVED, without_keys, without_secrets
 from cgd.tools.arguments import Arguments
 from cgd.tools.control import STEPS, ControlTools, not_entered
-from cgd.tools.desktop import DesktopTools, OpenApp, OpenFile, OpenUrl, is_store
+from cgd.tools.desktop import (
+    NOT_INSTALLED,
+    DesktopTools,
+    OpenApp,
+    OpenFile,
+    OpenUrl,
+    is_store,
+    missing_web_app,
+)
 from cgd.tools.files import (
     CopyFile,
     CreateFolder,
@@ -61,6 +71,14 @@ TOOLS: Mapping[str, type[Arguments]] = {
         *STEPS,
     )
 }
+
+
+ON_THE_WEB = (
+    "Wahrscheinlich ist ein Ordner oder eine Webanwendung gemeint. Suche erst mit search_files "
+    "nach dem Namen, falls es ein Ordner sein kann. Sonst finde mit web_search die offizielle "
+    "Seite, nimm den naheliegendsten Treffer und öffne ihn mit open_url, mit dem Namen als "
+    "service. Sag dem Nutzer kurz, was du geöffnet hast. Das Software-Center bleibt zu."
+)
 
 
 class ToolRegistry:
@@ -138,12 +156,28 @@ class ToolRegistry:
                     return self._sandbox.prepare(call, arguments)
                 case RunCommand() | SystemStatus():
                     return self._system.opened(grant).prepare(call, arguments)
-                case OpenApp() if self._control.can_open(arguments):
-                    return self._control.prepare(call, arguments)
-                case OpenApp() | OpenFile() | OpenUrl():
+                case OpenApp():
+                    return self._prepare_opening(call, arguments, grant)
+                case OpenFile() | OpenUrl():
                     return self._desktop.opened(grant).prepare(call, arguments)
                 case _:
                     return self._files.opened(grant).prepare(call, arguments)
+
+    def _prepare_opening(self, call: ToolCall, arguments: OpenApp, grant: Grant | None) -> Action:
+        """What is installed comes first, then the web, and never the software center."""
+        desktop = self._desktop.opened(grant)
+        if service := missing_web_app(arguments.name):
+            return desktop.prepare_web_app(call, service)
+        try:
+            if self._control.can_open(arguments):
+                return self._control.prepare(call, arguments)
+            return desktop.prepare(call, arguments)
+        except ToolError as e:
+            name = arguments.name
+            # Vaults and banks are not looked for on the internet.
+            if e.code != NOT_INSTALLED or refusal(Control("switch", name, name)):
+                raise
+            raise ToolError(f"{e}. {ON_THE_WEB}", e.code) from e
 
     def execute(
         self, action: Action, save_undo: Callable[[str], None], cancelled: Callable[[], bool]
@@ -183,6 +217,10 @@ class ToolRegistry:
                     return self._sandbox.execute(action, arguments, save_undo, cancelled)
                 case RunCommand() | SystemStatus():
                     return self._system.opened(action.grant).execute(action, cancelled)
+                case OpenApp() | OpenUrl() if action.url and (service := _web_app(arguments)):
+                    return self._control.show_web_app(
+                        action, service, self._desktop.open_page, cancelled
+                    )
                 case OpenUrl():
                     return ToolOutput(
                         self._control.show_page(
@@ -221,6 +259,10 @@ class ToolRegistry:
                 f"{'.'.join(map(str, p['loc'])) or 'Eingabe'}: {p['msg']}" for p in e.errors()
             )
             raise ToolError(f"Ungültige Angaben: {problems}", "INVALID_ARGUMENTS") from e
+
+
+def _web_app(arguments: OpenApp | OpenUrl) -> WebApp | None:
+    return arguments.web_app() if isinstance(arguments, OpenUrl) else named(arguments.name)
 
 
 def _shows_secrets(action: Action) -> bool:

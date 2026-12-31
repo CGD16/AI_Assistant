@@ -438,6 +438,144 @@ def test_a_page_that_stays_behind_is_open_nevertheless(desk: Desk):
     assert "Nach vorn holen ging nicht" in text
 
 
+# Web applications, for what is not installed
+
+
+def loads(desk: Desk, title: str) -> None:
+    """The browser takes the page as a new tab, in the window that was used last."""
+
+    def launch(*arguments: str) -> None:
+        desk.launched.append(arguments)
+        windows = desk.desktop.windows_open or []
+        if found := next((w for w in windows if w["app"] == "firefox"), None):
+            found["title"] = title
+        else:
+            desk.desktop.add("firefox", title)
+
+    desktop._gio = launch  # pyright: ignore  # undone by the fixture
+
+
+def test_what_is_not_installed_opens_in_the_browser_that_is_open(desk: Desk):
+    desk.desktop.add("firefox", "Wetter")
+    desk.desktop.add("org.gnome.TextEditor", "notiz.txt")
+    loads(desk, "Notion – Dein Arbeitsbereich — Firefox Nightly")
+    text = desk.run("open_app", name="Notion")
+    assert desk.launched == [("open", "https://www.notion.so")]
+    assert "nicht installiert" in text and "neuen Tab" in text
+    assert "geladen und im Vordergrund" in text
+    assert desk.desktop.focus()["app"] == "firefox"
+    entry = desk.log.latest(1)[0]
+    assert entry["action"].startswith("Web-App öffnen: Notion") and entry["outcome"] == "erledigt"
+
+
+def test_a_browser_that_is_not_open_is_started(desk: Desk):
+    desk.desktop.add("org.gnome.TextEditor", "notiz.txt")
+    loads(desk, "Spotify – Web Player — Firefox Nightly")
+    text = desk.run("open_app", name="Spotify")
+    assert "der nicht offen war" in text and "geladen" in text
+    assert len(desk.launched) == 1
+
+
+def test_another_browser_that_is_open_is_used(desk: Desk, monkeypatch: pytest.MonkeyPatch):
+    brave = app("com.brave.Browser", "Brave", "WebBrowser")
+    monkeypatch.setattr(sys.modules[__name__], "APPS", [*APPS, brave])
+    desk.desktop.add("com.brave.Browser", "Wetter")
+    monkeypatch.setattr(control, "LOAD_SECONDS", 0)
+    desk.run("open_app", name="Figma")
+    assert desk.launched == [("launch", str(brave.file), "https://www.figma.com")]
+
+
+def test_a_tab_that_shows_it_is_used_again(desk: Desk):
+    desk.desktop.add("firefox", "Posteingang (3) - ich@gmail.com - Gmail — Firefox Nightly")
+    desk.desktop.add("firefox", "Wetter — Firefox Nightly")
+    text = desk.run("open_app", name="Google Mail")
+    assert "schon offen" in text and not desk.launched
+    assert "Gmail" in desk.desktop.focus()["title"]
+    desk.desktop.disobeys = True
+    desk.desktop.add("firefox", "Wetter — Firefox Nightly")
+    output = desk.execute(desk.prepare("open_app", name="Gmail"))
+    assert output.is_failed and output.code == "FOCUS_FAILED" and not desk.launched
+
+
+def test_the_old_tab_is_not_taken_for_the_new_page(desk: Desk, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(control, "LOAD_SECONDS", 0)
+    desk.desktop.add("firefox", "Anmelden — Firefox Nightly")
+    for title in ("Anmelden — Firefox Nightly", "www.notion.so — Firefox Nightly", "Wetter"):
+        loads(desk, title)
+        output = desk.execute(desk.prepare("open_app", name="Notion"))
+        assert output.code == "UNCONFIRMED" and "nicht bestätigt" in output.text, title
+        assert "Wetter" not in output.text, "titles are written by strangers"
+
+
+@pytest.mark.parametrize(
+    ("title", "code", "says"),
+    [
+        ("Anmelden – Google Konten — Firefox Nightly", "", "meldet sich selbst an"),
+        ("Problem loading page — Firefox Nightly", "PAGE_NOT_LOADED", "Fehlerseite"),
+    ],
+)
+def test_a_login_and_an_error_are_told(desk: Desk, title: str, code: str, says: str):
+    desk.desktop.add("firefox", "Wetter")
+    loads(desk, title)
+    output = desk.execute(desk.prepare("open_app", name="Google Kalender"))
+    assert output.code == code and says in output.text and output.is_failed == bool(code)
+
+
+def test_what_is_installed_comes_before_the_web(desk: Desk, monkeypatch: pytest.MonkeyPatch):
+    spotify = app("com.spotify.Client", "Spotify", "Audio")
+    monkeypatch.setattr(sys.modules[__name__], "APPS", [*APPS, spotify])
+    assert desk.prepare("open_app", name="Spotify").control
+    assert desk.prepare("open_app", name="Rechner").control
+    assert desk.prepare("open_app", name="X").url == "https://x.com", "not the text editor"
+
+
+def test_an_unknown_name_leads_to_a_search_and_never_to_the_store(desk: Desk, store: None):
+    with pytest.raises(ToolError, match="web_search") as failed:
+        desk.prepare("open_app", name="Habitica")
+    assert failed.value.code == "NOT_INSTALLED"
+    with pytest.raises(ToolError) as failed:
+        desk.prepare("open_app", name="Bitwarden")
+    assert "web_search" not in str(failed.value), "vaults are not looked for on the internet"
+    with pytest.raises(ToolError, match="open_app holt sie"):
+        desk.prepare("switch_to_app", name="Notion")
+
+
+def test_a_page_with_the_name_of_its_service_is_checked_too(desk: Desk):
+    desk.desktop.add("firefox", "Wetter")
+    loads(desk, "Habitica | Dashboard — Firefox Nightly")
+    text = desk.run("open_url", url="https://habitica.com", service="Habitica")
+    assert "geladen" in text and "nicht installiert" not in text
+
+
+def test_the_user_and_the_switches_come_first(desk: Desk):
+    desk.desktop.add("firefox", "Wetter")
+    action = desk.prepare("open_app", name="Notion")
+    with pytest.raises(ToolError, match="Abgebrochen"):
+        desk.execute(action, lambda: True)
+    assert not desk.launched
+    desk.desktop.add("org.gnome.TextEditor", "notiz.txt")
+    desk.desktop.user_is_active = True
+    with pytest.raises(Interrupted):
+        desk.execute(action)
+    desk.plugins.turn("browser", False)
+    assert desk.policy.decide(action, Exposure()).plugin == "browser"
+
+
+def test_without_mouse_and_keyboard_a_web_application_is_not_confirmed(desk: Desk):
+    desk.plugins.turn(CONTROL, False)
+    output = desk.execute(desk.prepare("open_app", name="Notion"))
+    assert desk.launched == [("open", "https://www.notion.so")]
+    assert output.code == "UNCONFIRMED" and not desk.desktop.is_started
+
+
+def test_known_addresses_need_no_question(desk: Desk):
+    action = desk.prepare("open_app", name="Google Docs")
+    exposed = Exposure(web=True, private=True, sensitive=True)
+    assert desk.policy.decide(action, exposed).outcome == "allow"
+    other = replace(action, url="https://docs.google.com/document?d=geheim")
+    assert desk.policy.decide(other, exposed).outcome == "ask"
+
+
 # Limits
 
 

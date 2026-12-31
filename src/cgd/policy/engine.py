@@ -4,6 +4,7 @@ from cgd.domain.grants import Grant
 from cgd.domain.memory import asks_to_remember
 from cgd.domain.models import Action, Decision, Exposure, Risk
 from cgd.domain.orders import orders_store
+from cgd.domain.web_apps import ADDRESSES
 from cgd.policy.commands import USUAL_HOSTS, is_final, needs_a_look, only_looks
 from cgd.policy.control import control, turned_off
 from cgd.policy.files import FileScope, display, outermost
@@ -129,6 +130,8 @@ class AssistantPolicy:
         if action.remembers or action.forgets:
             return NOT_ENABLED if action.app else _memory(action, exposure)
         if action.url and action.app and action.risk is Risk.REVERSIBLE:
+            if action.url in ADDRESSES:
+                return Decision("allow")  # written in the program, so it cannot carry anything
             return _fetch(action.url, exposure)
         if action.query or action.url:
             if action.app or action.risk is not Risk.READ:

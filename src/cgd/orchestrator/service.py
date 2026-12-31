@@ -1264,7 +1264,8 @@ class Orchestrator:
 
         job = asyncio.ensure_future(asyncio.to_thread(work))
         changes = action.writes or action.command or action.remembers or action.forgets
-        if not (changes or action.control):
+        shows_page = action.url and action.app  # goes on at the desktop, so it has to stop there
+        if not (changes or action.control or shows_page):
             return await self._wait_for_reading(running, step, action, job)
         cancelled = False
         while not job.done():

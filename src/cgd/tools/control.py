@@ -20,6 +20,7 @@ from pydantic import Field
 from cgd.domain.errors import Interrupted, ToolError
 from cgd.domain.grants import Grant
 from cgd.domain.models import Action, Control, Origin, Risk, ToolCall, ToolOutput
+from cgd.domain.web_apps import WebApp
 from cgd.policy.control import is_own, refusal
 from cgd.policy.plugins import CONTROL, Plugins
 from cgd.policy.secrets import is_secret_text, without_secrets
@@ -70,6 +71,7 @@ CLOSE_SECONDS = 5
 OWN = "CGD"
 START_SECONDS = 8  # until the window of a program that was started is active
 SWITCH_SECONDS = 2.5
+LOAD_SECONDS = 10  # until the title of a web page is there
 CLICKS_PER_GOAL = 3  # within one answer, except for entries of a list
 SCROLLS = 10  # at most, to read or find one thing within one answer
 LOADING_SECONDS = 1.0  # before the end of a page is taken for its end
@@ -1766,6 +1768,8 @@ class ControlTools:
         """An open window is used again, but not a tab that contains something else."""
         app = find(arguments.name)
         plan, window, why = self._plan(app, arguments.new)
+        if plan == "current":
+            window = self._inventory().get(wanted.window_id)
         was_open = self._bring_up(app, new_window=plan == "window", window=window)
         self._view = self._print = None  # the numbers belong to what was in front before
         if was_open and plan == "tab" and is_secluded(app, self._focus().title):
@@ -1914,6 +1918,152 @@ class ControlTools:
         except ToolError as e:
             return f"{done} Nach vorn holen ging nicht: {e}"
         return done
+
+    def show_web_app(
+        self,
+        action: Action,
+        service: WebApp,
+        open_page: Callable[[str, App | None], str],
+        cancelled: Callable[[], bool],
+    ) -> ToolOutput:
+        """Use the tab that is open if it can be seen, or open one, and check what it shows."""
+        name = f"{service.name} (Webanwendung)"
+        if not self._plugins.is_on(CONTROL):
+            open_page(action.url, None)
+            state = "Ob die Seite geladen ist, kann CGD ohne Maus- & Tastatursteuerung nicht sehen."
+            self._log.add(action.title, "Browser", "ausgeführt, nicht bestätigt")
+            return ToolOutput(f"{name} wurde im Browser geöffnet. {state}", code="UNCONFIRMED")
+        outcome, code = "fehlgeschlagen", ""
+        browser, is_open = self._browser()
+        try:
+            window = self._tab_of(service) if action.call.arguments.get("new") != "tab" else None
+            if window and (app := self._named_browser(window.app)):
+                browser = app
+                wanted = self._meant(Control("switch", app.name), window)
+                done = f"{name} war in {app.name} schon offen."
+                if problem := self._switch(action, app, wanted, cancelled):
+                    outcome, code = "nicht bestätigt", "FOCUS_FAILED"
+                    text = f"{done} Nach vorn holen ging nicht: {problem} [{code}]"
+                    return ToolOutput(text, code=code, is_failed=True)
+                outcome = "erledigt"
+                return ToolOutput(f"{done} Das Fenster ist jetzt im Vordergrund.")
+            if cancelled():
+                raise ToolError("Abgebrochen, geöffnet wurde nichts.")
+            usual = usual_browser()
+            before = {w.title for w in self._inventory().windows}
+            open_page(action.url, browser if browser != usual else None)
+            where = f"in {browser.name}" if browser else "im Browser"
+            how = f"{where}, in einem neuen Tab" if is_open else f"{where}, der nicht offen war"
+            done = f"{name} ist nicht installiert und wurde {how} geöffnet."
+            if action.call.name != "open_app":
+                done = f"{name} wurde {how} geöffnet."
+            problem = ""
+            if browser and is_open:
+                problem = self._switch(action, browser, Control("switch", browser.name), cancelled)
+            output = self._check_page(service, browser, done, problem, before, cancelled)
+            code = output.code
+            outcome = "fehlgeschlagen" if output.is_failed else "erledigt"
+            outcome = "ausgeführt, nicht bestätigt" if code == "UNCONFIRMED" else outcome
+            return output
+        except Interrupted as e:
+            outcome, code = "durch Nutzer unterbrochen", e.code
+            raise
+        finally:
+            self._log.add(
+                without_secrets(action.title),
+                browser.name if browser else "Browser",
+                outcome,
+                cause=code,
+            )
+
+    def _browser(self) -> tuple[App | None, bool]:
+        """The one for a web application, and whether it is open. An open one comes first."""
+        usual = usual_browser()
+        others = [a for a in installed() if "WebBrowser" in a.kinds and a != usual]
+        for app in ([usual] if usual else []) + others:
+            if self._has_window(app):
+                return app, True
+        return usual, False
+
+    def _named_browser(self, name: str) -> App | None:
+        browsers = (a for a in installed() if "WebBrowser" in a.kinds)
+        return next((a for a in browsers if a.name == name), None)
+
+    def _tab_of(self, service: WebApp) -> Window | None:
+        """A window whose visible tab shows it. Nobody tells what is in the other tabs."""
+        for window in self._inventory().windows:
+            app = self._named_browser(window.app)
+            if app is None or self._hides(window) or is_secluded(app, window.title):
+                continue
+            title = _without_browser(window.title, app)
+            if service.is_in(title) and service.page(title) != "broken":
+                return window
+        return None
+
+    def _switch(
+        self, action: Action, app: App, wanted: Control, cancelled: Callable[[], bool]
+    ) -> str:
+        """Bring a browser to the front. Returns why it did not work, or an empty text."""
+        if action.turn_id is not None and action.turn_id == self._interrupted_turn:
+            return "Der Nutzer hat selbst eingegriffen."
+        title = f"Wechseln zu: {app.name}"
+        switch = replace(action, title=title, url="", app=None, control=wanted, plugin=app.plugin)
+        try:
+            self.execute(switch, OpenApp(name=app.name, new="current"), cancelled)
+        except Interrupted:
+            raise
+        except ToolError as e:
+            return str(e)
+        return ""
+
+    def _check_page(
+        self,
+        service: WebApp,
+        browser: App | None,
+        done: str,
+        problem: str,
+        before: set[str],
+        cancelled: Callable[[], bool],
+    ) -> ToolOutput:
+        """Wait for the title of the page. Its text was written by others, so it is not told."""
+        end = time.monotonic() + LOAD_SECONDS
+        page, is_front, title = "other", False, ""
+        while not problem and browser:
+            front = self._focus()
+            is_front, title = front.app == browser.name, ""
+            if is_front:
+                title = _without_browser(front.title, browser)
+                # At first, the browser still tells the title of the tab that was open before.
+                page = "other" if front.title in before else service.page(title)
+            if page != "other" or cancelled() or time.monotonic() > end:
+                break
+            time.sleep(0.1)
+        match page:
+            case "shown":
+                return ToolOutput(f"{done} Die Seite ist geladen und im Vordergrund.")
+            case "login":
+                return ToolOutput(
+                    f"{done} Im Vordergrund ist die Anmeldung. Der Nutzer meldet sich selbst an; "
+                    "CGD gibt keine Zugangsdaten ein. Sag ihm das und warte, bis er fertig ist."
+                )
+            case "broken":
+                text = f"{done} Der Browser zeigt aber eine Fehlerseite. [PAGE_NOT_LOADED]"
+                return ToolOutput(text, code="PAGE_NOT_LOADED", is_failed=True)
+            case _:
+                pass
+        if problem:
+            why = f"Nach vorn holen ging nicht: {problem}"
+        elif not is_front:
+            why = "Der Browser ist nicht erkennbar im Vordergrund."
+        elif not title:
+            why = "Der Browser verrät den Titel der Seite nicht."
+        else:
+            why = f"Der Titel der Seite nennt {service.name} nicht."
+        return ToolOutput(
+            f"{done} {why} Ob die Seite geladen ist, ist nicht bestätigt: Prüfe es mit "
+            "look_at_screen und öffne sie nicht noch einmal. [UNCONFIRMED]",
+            code="UNCONFIRMED",
+        )
 
     def _has_window(self, app: App) -> bool:
         """Without the extension, a program that runs is taken for one with a window."""
@@ -2210,6 +2360,16 @@ class ControlTools:
             "anmelden. Auch andere Programme von dir können dann Fenstertitel lesen."
         )
         return Check(SEVERAL, False, hint, "extension")
+
+
+def _without_browser(title: str, app: App) -> str:
+    """Browsers add their own name at the end."""
+    text = re.sub(r"\s+[-–—]\s+[^-–—]*$", "", title)
+    last = title[len(text) :].strip(" -–—").casefold()
+    own = {*app.names, app.command.casefold(), "mozilla firefox", "google chrome", "chromium"}
+    if any(last == name or (name and last.startswith(name)) for name in own):
+        return text
+    return "" if title.strip().casefold() in own else title
 
 
 def not_entered(app: str) -> str:

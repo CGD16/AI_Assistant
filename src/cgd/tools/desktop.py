@@ -14,11 +14,13 @@ from pydantic import Field
 from cgd.domain.errors import ToolError
 from cgd.domain.grants import Grant
 from cgd.domain.models import Action, Risk, ToolCall
+from cgd.domain.web_apps import WebApp, named, web_app
 from cgd.policy.files import FileScope, display, resolve
 from cgd.tools.arguments import Arguments
 
 GIO = "/usr/bin/gio"
 START_SECONDS = 10
+NOT_INSTALLED = "NOT_INSTALLED"
 # Opened in an editor, because the default application might run them.
 SOURCE = frozenset(
     {
@@ -71,6 +73,8 @@ class OpenApp(Arguments):
     the program has those and the present one is in use.
     This includes system applications such as settings, calculator, calendar or terminal. Also
     accepts "Browser", "Editor" and "Dateimanager" for the usual application of that kind.
+    What is not installed opens as a web application in the browser if it is a known one, such as
+    Notion, Gmail or Spotify.
     """
 
     name: Annotated[str, Field(min_length=1, max_length=100)]
@@ -101,6 +105,17 @@ class OpenUrl(Arguments):
     """Show a web page to the user in their browser. To read a page yourself, use fetch_url."""
 
     url: Annotated[str, Field(min_length=1, max_length=2000)]
+    service: Annotated[
+        str,
+        Field(
+            max_length=100,
+            description="Name of the web application, if the page is one. Then it is also checked "
+            "whether it is open already, and whether it has loaded",
+        ),
+    ] = ""
+
+    def web_app(self) -> WebApp | None:
+        return web_app(self.service.strip(), self.url) if self.service.strip() else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,10 +177,22 @@ class DesktopTools:
             plugin=app.plugin if app else "files" if path.is_dir() else "apps",
         )  # fmt: skip
 
+    def prepare_web_app(self, call: ToolCall, service: WebApp) -> Action:
+        """Instead of an application that is not installed."""
+        title = f"Web-App öffnen: {service.name} ({service.url.partition('://')[2]})"
+        return Action(call, Risk.REVERSIBLE, title, url=service.url, app=Path("open"))
+
+    def open_page(self, url: str, browser: App | None = None) -> str:
+        """In the given browser, or in the usual one. An open one takes it as a new tab."""
+        if browser:
+            _gio("launch", str(browser.file), url)
+        else:
+            _gio("open", url)
+        return f"{url} wurde im Browser geöffnet."
+
     def execute(self, action: Action, arguments: OpenApp | OpenFile | OpenUrl) -> str:
         if isinstance(arguments, OpenUrl):
-            _gio("open", action.url)
-            return f"{action.url} wurde im Browser geöffnet."
+            return self.open_page(action.url)
         if isinstance(arguments, OpenApp):
             _gio("launch", str(action.app))
             return f"{action.title.partition(': ')[2]} wurde gestartet."
@@ -268,22 +295,47 @@ def start(app: App) -> None:
     _gio("launch", str(app.file))
 
 
+def missing_web_app(wanted: str) -> WebApp | None:
+    """The web application that is meant, if no installed one has this name."""
+    if (service := named(wanted)) is None:
+        return None
+    try:
+        find(wanted)
+    except ToolError as e:
+        return service if e.code == NOT_INSTALLED else None
+    return None
+
+
 def find(wanted: str) -> App:
     apps = list(installed())
+    service = named(wanted)
     text = wanted.strip().casefold()
     if text in KINDS and any(KINDS[text] in a.kinds for a in apps):
         return _usual(KINDS[text])
     hits = (
         [a for a in apps if text in a.titles]
         or [a for a in apps if text in a.names]
-        or [a for a in apps if any(text in name for name in a.names)]
+        or [a for a in apps if service and not service.names.isdisjoint(a.titles)]
+        or [a for a in apps if any(_has_word(name, text) for name in a.names)]
+        # "Teams" in the middle of a word means nothing if there is a web application.
+        or [a for a in apps if not service and any(text in name for name in a.names)]
     )
     if len({a.name for a in hits}) == 1:
         return hits[0]
     names = ", ".join(sorted({a.name for a in hits or apps}, key=str.casefold)[:80])
     if hits:
         raise ToolError(f"„{wanted}“ ist nicht eindeutig: {names}")
-    raise ToolError(f"„{wanted}“ ist nicht installiert. Installiert sind: {names}")
+    if service:
+        raise ToolError(
+            f"{service.name} ist nicht als Programm installiert, sondern eine Webanwendung. "
+            "open_app holt sie im Browser nach vorn oder öffnet sie dort.",
+            NOT_INSTALLED,
+        )
+    raise ToolError(f"„{wanted}“ ist nicht installiert. Installiert sind: {names}", NOT_INSTALLED)
+
+
+def _has_word(name: str, text: str) -> bool:
+    return re.search(rf"(?<!\w){re.escape(text)}(?!\w)", name) is not None
 
 
 def installed(hidden: str = "") -> Iterator[App]:

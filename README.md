@@ -703,6 +703,7 @@ Older Office formats such as `.doc` and `.xls`, and page images of Office files,
 |---|---|
 | Run a program | At once: the assistant writes Python or Bash code, which runs in a sandbox. |
 | Open an application | At once. With [mouse and keyboard control](#operating-programs-with-mouse-and-keyboard) on, a window that is already open is used again, with a new tab for a new task. Without it, the application is started as if you had clicked its icon. "Browser" and "Editor" mean the usual ones. |
+| Open an application that is not installed | At once, as a [web application](#web-applications-instead-of-missing-programs) in the browser. |
 | Open a file | At once: source code in the code editor, web pages in the browser, everything else in its default application. Programs are refused. A web page asks first if web pages were read in the conversation, because its scripts could send something away. |
 | Open a web page | At once, usually as a new tab if the browser is already open. After web pages were read, an unknown address that could carry data asks. |
 | Run a shell command | At once if it only looks, such as `ls` or `grep`. Everything else asks and shows the command, except in a [project that you open for the session](#letting-cgd-work-in-a-project-without-questions). |
@@ -766,6 +767,30 @@ New tabs open with Ctrl+T in browsers, file managers and the text editor of GNOM
 - **The software center stays closed** unless your message asks to install, update or look for programs, or names the store. GNOME mixes its suggestions into the search, so CGD first asks the system under which name the program is found there, also if you use a name in another language than that of the desktop, such as "Texteditor" for *Text Editor*. Suggestions of the store are never chosen.
 - The search of GNOME finds programs, not single windows or tabs. To reach a certain window, turn on *Mehrere Fenster erkennen*. Then open windows are found without the search.
 - Many programs keep running in the background without a window. Without *Mehrere Fenster erkennen*, CGD takes them for open. The search then still opens their window, but the answer says that they were already open.
+
+#### Web applications instead of missing programs
+
+If you ask for an application, the assistant goes through this order:
+
+1. **Open already:** its window comes to the front. For a web application, this also counts if a browser window shows it.
+2. **Installed:** the program is started.
+3. **Neither:** the web application opens in the browser, never the software center. An open browser takes it as a new tab, otherwise your default browser starts.
+
+CGD knows the addresses of about 60 services, such as Gmail, Google Calendar, Notion, Figma, Spotify, WhatsApp or GitHub, also if a name is slightly misheard. For any other name, the assistant searches your folders or the internet, opens the most obvious result, and says which one it was.
+
+Afterwards, CGD compares the title of the page with the service:
+
+| The answer says | Meaning |
+|---|---|
+| loaded | The browser is in front, and the title names the service. |
+| login | You log in yourself. CGD enters no credentials. |
+| `PAGE_NOT_LOADED` | The browser shows an error page. |
+| `UNCONFIRMED` | The title does not tell, for example because the browser hides it. The assistant looks at the screen instead of opening the page again. |
+
+- Only the visible tab of each window can be recognised, because GNOME does not tell the others. If the service is open in a tab behind, or its title does not name the service, a second tab opens.
+- Without *Mehrere Fenster erkennen*, tabs in windows behind are not found, and Firefox Nightly often does not tell its title. Without mouse and keyboard control, the page only opens.
+- The plugin *Browser* has to be on. It also covers web applications for mail and calendar.
+- Password managers and banks are not looked for on the internet.
 
 #### Working in any application
 
@@ -973,6 +998,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | System status, shell commands | Works; commands that change something need approval |
 | Internet search and reading web pages, with sources | Works |
 | Running programs in a sandbox, starting applications | Works |
+| Web applications for programs that are not installed | Built; automated tests use a stand-in for GNOME, not yet confirmed in daily use |
 | App as a download | Open, for now started with `python cgd.py` |
 | Adding files to a message by dragging, pasting or choosing | Works |
 | Deleting conversations | Works |
