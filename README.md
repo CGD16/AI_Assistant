@@ -537,11 +537,11 @@ Every change can be undone, as long as the file has not been changed since. Dele
 
 ### When CGD asks
 
-What belongs to a plugin that is on runs without questions: reading, searching, navigating, clicking, typing, all ordinary shortcuts, drafts, and creating or changing files. Naming a program or website is enough, for example "Such in Gmail nach der Rechnung und schreib einen Entwurf". This covers everything that opens from there: mails, links, redirects, other domains, and other programs that the task needs. In a list of mails or files, words such as "Bestellung" are only a subject, so opening the entry does not ask. CGD asks only here:
+What belongs to a plugin that is on runs without questions: reading, searching, navigating, clicking, dragging, typing, all ordinary shortcuts, closing windows, drafts, and creating or changing files. Naming a program or website is enough, for example "Such in Gmail nach der Rechnung und schreib einen Entwurf". This covers everything that opens from there: mails, links, redirects, other domains, and other programs that the task needs. In a list of mails or files, words such as "Bestellung" are only a subject, so opening the entry does not ask. CGD asks only here:
 
 | | How long your approval lasts |
 |---|---|
-| Deleting, changing many files or entries at once, buying, publishing, installing, granting permissions | this step |
+| Deleting, dragging something to the trash, changing many files or entries at once, buying, publishing, installing, granting permissions | this step |
 | Sending a message to others, unless your request already says so, such as "Schreib Anna … und schick es ab". That covers one message. | this step |
 | Discarding unsaved changes, unless your request says so, such as "Schließ den Editor, ohne zu speichern" | this step |
 | Closing confidential windows, such as a password manager or online banking, or CGD itself. Everything else [closes at once](#closing-windows-and-programs). | this step |
@@ -736,7 +736,7 @@ What is off is not touched. If a task needs it, the assistant shows a card with 
 
 ### Operating programs with mouse and keyboard
 
-With this plugin on, the assistant looks at the screen, clicks, scrolls, types, uses shortcuts and switches windows, for example "Mach in Firefox einen neuen Tab auf" or "Schließ den Texteditor". It does so if you name a program or want to see it happen there, or if no file, command or search can solve the task.
+With this plugin on, the assistant looks at the screen, clicks, drags, scrolls, types, uses shortcuts, and switches, arranges and closes windows, for example "Mach in Firefox einen neuen Tab auf" or "Schließ den Texteditor". It does so if you name a program or want to see it happen there, or if no file, command or search can solve the task.
 
 Opening a program is only the first step. The assistant brings its window to the front, waits until it is active, enters the text, and compares the screen before and after. This works for calculations ("Öffne den Taschenrechner und rechne 3 + 5"), dictated text with umlauts and line breaks, tables, address bars and shortcuts. If a step fails, the answer names it and says what you can do. After three inputs in a row without any visible effect, it changes from the keyboard to the mouse or the other way round, and stops when both have failed.
 
@@ -867,7 +867,7 @@ Mouse and keyboard work in every application, not only in browsers: mail program
 - **Three clicks for one step**, for example setting the end time; then only the keyboard or an honest answer is left. After two misses in a row, it has to check for a wrong dialog and close it, or stop.
 - **Saved means done.** As soon as the program says "Termin gespeichert" or the save button is gone, the steps of this entry are closed. Only the result may be checked.
 - **Never in its own window.** If CGD is in front, a click first brings back the program it was working in and looks again.
-- **No endless repeating.** After a failed click, one other way is tried. Then this target is blocked as long as the screen looks the same, also if you say "weiter"; a new request lifts this. After six failed steps, the answer ends and names what did not work.
+- **No endless repeating.** After a failed click, one other way is tried, and after a shortcut without effect [the mouse](#if-a-shortcut-has-no-effect). Then this target is blocked as long as the screen looks the same, also if you say "weiter"; a new request lifts this. After six failed steps, the answer ends and names what did not work.
 - **After an interruption**, "weiter" makes it look at the screen first and continue with the next open step.
 - **What is not in the list** is searched for once more, also in small print. If it is still missing, the model is told to scroll to it or to click by position, and not to click something similar. The same search on the same screen is blocked the second time.
 - **Summaries need the opened text.** If a click on an entry opens something in which most of its words are missing, for example because the text was misread, the click counts as not confirmed, and CGD has to compare sender, subject and date first. If the last step failed, the answer carries a notice that it may only be based on the overview. Texts that were hard to recognise are marked for the model, so that it can say that it is not sure.
@@ -881,7 +881,7 @@ CGD goes on with the mouse, in every application and without asking again.
 |---|---|
 | Ctrl+S, Ctrl+N, Ctrl+O, Ctrl+P, Ctrl+T, F2 | clicks the button that says the same, such as "Drucken", if there is exactly one |
 | Alt+F4, Alt+F10 and other shortcuts for windows | uses the [button in the title bar](#reaching-and-enlarging-windows), if *Mehrere Fenster erkennen* is on |
-| Any other key | shows the new view to the assistant, which clicks the matching menu, field or symbol, with a double click, a right click or by dragging if needed |
+| Any other key after which something should be seen | shows the new view to the assistant, which clicks the matching menu, field or symbol, with a double click, a right click or by dragging if needed |
 
 - **Always on a fresh view:** each of these clicks goes through the same checks as any other. Whatever [asks otherwise](#when-cgd-asks) still asks, such as sending or deleting.
 - **Dragging** moves sliders, dividers and entries, but only within one window. Dropping something in the trash asks. In a file manager, it also asks if *Mehrere Fenster erkennen* is off, because CGD cannot see where the file would end up.
@@ -957,7 +957,7 @@ GNOME sometimes reports activity although nobody has touched anything. After a s
 
 | | |
 |---|---|
-| At once | looking, scrolling, listing, switching, arranging and maximizing windows, clicks, shortcuts, typing, closing, putting away [popups and cookie banners](#popups-and-cookie-banners) |
+| At once | looking, scrolling, listing, switching, arranging, minimizing, maximizing and closing windows, clicks, dragging, shortcuts, typing, putting away [popups and cookie banners](#popups-and-cookie-banners) |
 | Asks | only what is listed under [When CGD asks](#when-cgd-asks) |
 | Never | its own window, password managers, keyrings, banking and ID windows, dialogs of the system, shortcuts that start commands or end the session |
 
