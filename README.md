@@ -6,7 +6,7 @@ CGD is a personal AI assistant designed to go beyond traditional chatbot capabil
 
 The long-term vision is to develop an AI system that acts as an intelligent interface between the user and their digital environment.
 
-**Status:** Phases 2 and 3 are complete, Phase 1 almost, and Phases 4, 5 and 7 have begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. If you ask for a program that is not installed, it opens the web application in your browser. It plans larger tasks and works through them goal by goal until they are done, by itself or when you click *Agent*, and checks amounts, dates and sources of an answer against what it has really read. It carries out everyday requests by itself and asks only before something that cannot be taken back, such as deleting or sending. If you turn it on, it also operates any other program with mouse and keyboard, across several windows, uses windows that are already open and starts new tasks there in a new tab, brings windows to the front and maximizes them in several ways until one works, reads on by itself when something does not fit on the screen, checks before each click that it hits what is meant and afterwards whether it had an effect, and lets go as soon as you touch them yourself. Passwords and other sensitive data stay closed unless you open them for one conversation. You can also open a project for a session: CGD then works, runs and tests there without questions, and uses keys without seeing their values. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
+**Status:** Phases 2 and 3 are complete, Phase 1 almost, and Phases 4, 5 and 7 have begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. If you ask for a program that is not installed, it opens the web application in your browser. It plans larger tasks and works through them goal by goal until they are done, by itself or when you click *Agent*, and checks amounts, dates and sources of an answer against what it has really read. It carries out everyday requests by itself and asks only before something that cannot be taken back, such as deleting or sending. If you turn it on, it also operates any other program with mouse and keyboard, across several windows, uses windows that are already open and starts new tasks there in a new tab, brings windows to the front and maximizes them in several ways until one works, uses the buttons in their title bars, closes them without losing unsaved changes, puts away popups and cookie banners with only the necessary cookies, reads on by itself when something does not fit on the screen, checks before each click that it hits what is meant and afterwards whether it had an effect, and lets go as soon as you touch them yourself. Passwords and other sensitive data stay closed unless you open them for one conversation. You can also open a project for a session: CGD then works, runs and tests there without questions, and uses keys without seeing their values. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
 
 ---
 
@@ -555,7 +555,7 @@ What belongs to a plugin that is on runs without questions: reading, searching, 
 
 *Für diese Sitzung erlauben* lasts until you leave the conversation, quit CGD, or say "Sperr das wieder". It is not saved, and the terminal client does not offer it. A request that nobody answers expires after 30 minutes, and the step is not carried out. If you refuse, CGD looks for another way, and after two refusals of the same kind it does not ask again in this answer.
 
-**What this means:** a web page, an e-mail or a file can contain hidden instructions, and the model might follow them. Clicks, text and changes to files are then no longer stopped by a question, only the steps in the table. Search queries can contain words from your files or from the memory. What sends, deletes or buys is recognised by the labels of buttons and by key combinations, which has gaps: an unlabelled symbol, Enter on a selected button, or a web messenger whose title is not visible. Turn off plugins that you do not need, and use Escape or the mouse to stop CGD.
+**What this means:** a web page, an e-mail or a file can contain hidden instructions, and the model might follow them. Clicks, text, changes to files and closing windows are then no longer stopped by a question, only the steps in the table. Search queries can contain words from your files or from the memory. What sends, deletes or buys is recognised by the labels of buttons and by key combinations, which has gaps: an unlabelled symbol, Enter on a selected button, or a web messenger whose title is not visible. Turn off plugins that you do not need, and use Escape or the mouse to stop CGD.
 
 ### Giving it tasks
 
@@ -781,9 +781,10 @@ The same steps apply to every application, also without *Mehrere Fenster erkenne
 | | Bringing a window to the front | "Maximiere …" |
 |---|---|---|
 | 1 | the list of windows, if it is turned on | the list of windows, if it is turned on |
-| 2 | the search of GNOME | the shortcuts for maximizing |
-| 3 | the window switcher, up to four windows, and back if none is the right one | the window menu |
-| 4 | asking the running program to show its window, if that cannot open a second one | full screen with F11, in browsers, media programs, viewers and editors |
+| 2 | a click on an empty place of the window, if the list is on and a part of it can be seen | the shortcuts for maximizing |
+| 3 | the search of GNOME | the button in the title bar, if the list is on |
+| 4 | the window switcher, up to four windows, and back if none is the right one | the window menu |
+| 5 | asking the running program to show its window, if that cannot open a second one | full screen with F11, in browsers, media programs, viewers and editors |
 
 For example:
 
@@ -792,9 +793,10 @@ For example:
 | "Hol das Terminal nach vorn" | The open window comes to the front, also from another workspace. |
 | "Maximiere Firefox" | The window comes to the front and fills the screen, below the top bar. |
 | "Zeig den Film im Vollbild" | Full screen without any bars. F11 ends it. |
+| "Minimiere den Browser" | The window is put away and stays open. |
 
-- **By mouse:** if GNOME does not bring a window to the front, CGD clicks an empty place on it before it tries the search and the window switcher. This needs *Mehrere Fenster erkennen* and a part of the window that can be seen. It takes the title bar if possible, never a button or text, and checks afterwards that the window is in front.
-- **The buttons in the title bar** work as well: "Klick auf Minimieren", "Maximiere über den Knopf", "Klick auf das X". CGD looks for the symbol on a fresh picture, moves the pointer there, and looks again before it clicks. If the symbol is missing or unclear, it reaches the same in another way.
+- **By mouse:** the click goes to the title bar if possible, never to a button or text. Afterwards, CGD checks that the window is in front.
+- **The buttons in the title bar** work as well: "Klick auf Minimieren", "Maximiere über den Knopf", "Klick auf das X". CGD looks for the symbol on a fresh picture, moves the pointer there, and looks again before it clicks. If the symbol is missing or unclear, or *Mehrere Fenster erkennen* is off, it reaches the same in another way.
 - While CGD uses the window switcher, other windows come to the front for a moment. Nothing is read or typed there.
 - If a program has several windows, CGD can only choose between them with *Mehrere Fenster erkennen*.
 - CGD uses the shortcuts that are set in GNOME, also if you have changed them. After a change, restart CGD.
@@ -923,6 +925,7 @@ So that browsers and other programs tell which window is in front, click *Einsch
 | Knows | every window with title, workspace, position and whether it is covered or minimized | the windows that programs tell, and which programs run |
 | Switches to | one certain window, directly | a program, through the search of GNOME or the window switcher |
 | Maximizes | any window, checked by its size | the window of a program, checked by the window menu |
+| Clicks a window to the front, uses the buttons in its title bar | yes | no; the keyboard and the search of GNOME do the same |
 | Arranges windows, closes one in the background | yes | no; two windows side by side only with Super+Left and Super+Right, not yet tested |
 | Confidential windows beside the active one | blacked out | visible, apart from recognised credentials |
 
@@ -940,7 +943,7 @@ GNOME sometimes reports activity although nobody has touched anything. After a s
 | Asks | only what is listed under [When CGD asks](#when-cgd-asks) |
 | Never | its own window, password managers, keyrings, banking and ID windows, dialogs of the system, shortcuts that start commands or end the session |
 
-- **Closing** works like the close button, see [below](#closing-windows-and-programs).
+- **Closing** works like the close button, see [above](#closing-windows-and-programs).
 - **Passwords, keys, bank and card details** are neither typed nor read out by the assistant, unless you [open them for the session](#opening-sensitive-data-for-one-session). On the screen, it blacks out what it recognises as such before the model sees the picture. If a login needs a password, you type it into the approval card. It goes straight into the password field, for this one time, and neither the model nor any file gets to see it.
 - **What it did** is listed in the settings, with the window but without typed text. *ohne Wirkung* means that a click or key was sent but changed nothing, *ausgeführt, nicht bestätigt* that something opened that does not look like what was meant, *nicht ausgeführt* that CGD did not send it. Interruptions and ignored activity show the measured cause, for example `phase`, `reports` and `since_own_event_ms`. GNOME tells neither the device nor how far the mouse moved. The list is kept in `~/.local/share/cgd/actions.jsonl`. Pictures and texts of the screen are not saved, apart from the titles of the windows that were operated.
 - The recognition of credentials, risky buttons and confidential windows works by their texts and has gaps. Do not leave anything on the shared screen that must not be seen.
