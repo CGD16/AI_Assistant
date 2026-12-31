@@ -88,6 +88,15 @@ def has_reacted(before: Image.Image, after: Image.Image, x: int, y: int) -> bool
     return near > NEARBY or changed.histogram()[255] > ELSEWHERE * after.width * after.height
 
 
+def has_changed_at(before: Image.Image, now: Image.Image, x: int, y: int) -> bool:
+    """Whether the few pixels at a place look different, before a click on them."""
+    if before.size != now.size:
+        return True
+    box = max(0, x - 6), max(0, y - 6), min(now.width, x + 7), min(now.height, y + 7)
+    difference = ImageChops.difference(before.crop(box), now.crop(box)).convert("L")
+    return difference.getextrema()[1] > VISIBLE  # type: ignore[operator]
+
+
 @dataclass(frozen=True, slots=True)
 class _Attempt:
     kind: str

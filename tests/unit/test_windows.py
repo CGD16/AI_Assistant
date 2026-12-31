@@ -311,7 +311,7 @@ def test_closing_one_window_in_the_background(desk: Desk):
     desk.desktop.add(EDITOR, "notiz.txt")
     alpha = number_of(desk, "Alpha")
     decision = desk.decide("close_app", window=alpha)
-    assert (decision.outcome, decision.grantable) == ("ask", False)
+    assert decision.outcome == "allow"
     action = desk.prepare("close_app", window=alpha)
     assert action.title == "Fenster schließen: Firefox – „Alpha“ (Arbeitsfläche 1)"
     assert "wurde geschlossen" in desk.execute(replace(action, approved=True))
@@ -323,7 +323,12 @@ def test_closing_one_window_in_the_background(desk: Desk):
     desk.desktop.add("firefox", "Gamma")
     assert desk.prepare("close_app", name="Firefox").title.endswith("(alle 2 Fenster)")
     desk.desktop.keeps_open = True
+    text = desk.run("close_app", name="Firefox")
+    assert "noch offen" in text and "STILL_OPEN" in text and "Neuer Beitrag" in text
     assert "noch offen" in desk.run("close_app", name="Firefox")
+    with pytest.raises(ToolError, match="schon zweimal") as failed:
+        desk.run("close_app", name="Firefox")
+    assert failed.value.code == "RETRY_LIMIT"
 
 
 def test_the_user_stops_everything(desk: Desk):

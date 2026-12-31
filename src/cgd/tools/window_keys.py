@@ -11,13 +11,13 @@ from cgd.tools.screen import Item, letters
 SCHEMA = "org.gnome.desktop.wm.keybindings"
 Shortcut = Literal[
     "maximize", "toggle-maximized", "toggle-fullscreen", "activate-window-menu",
-    "switch-applications", "switch-windows",
+    "switch-applications", "switch-windows", "minimize",
 ]  # fmt: skip
 # Only used if the settings cannot be read.
 USUAL: dict[Shortcut, str] = {
     "maximize": "super+up", "toggle-maximized": "alt+f10", "toggle-fullscreen": "",
     "activate-window-menu": "alt+space", "switch-applications": "super+tab",
-    "switch-windows": "alt+tab",
+    "switch-windows": "alt+tab", "minimize": "super+h",
 }  # fmt: skip
 MODIFIERS = {
     "super": "super", "ctrl": "ctrl", "control": "ctrl", "primary": "ctrl", "alt": "alt",

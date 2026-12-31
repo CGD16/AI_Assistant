@@ -81,6 +81,30 @@ class Inventory:
         across, down = (x + w / 2 - left) / width, (y + h / 2 - top) / height
         return (across, down) if 0 < across < 1 and 0 < down < 1 else None
 
+    def scale(self, width: int) -> float:
+        """Pixels of a picture of this width for each unit in which windows are measured."""
+        return width / self.region[2] if self.region else 1.0
+
+    def shows_corner(self, window: Window) -> bool:
+        """Whether the upper right corner is on the shared screen."""
+        if self.region is None:
+            return False
+        (left, top, width, _), (x, y, w, _) = self.region, window.box
+        return y >= top and left < x + w <= left + width
+
+    def pixels_of(self, window: Window, size: tuple[int, int]) -> Box | None:
+        """Left, top, right and bottom of what is on a picture of the shared screen."""
+        if self.region is None:
+            return None
+        (left, top, width, height), (x, y, w, h) = self.region, window.box
+        across, down = size[0] / width, size[1] / height
+        found = (
+            max(0, round((x - left) * across)), max(0, round((y - top) * down)),
+            min(size[0], round((x + w - left) * across)),
+            min(size[1], round((y + h - top) * down)),
+        )  # fmt: skip
+        return found if found[0] < found[2] and found[1] < found[3] else None
+
     @property
     def work_area(self) -> Box:
         """Of the shared screen, or else of the one with the active window."""

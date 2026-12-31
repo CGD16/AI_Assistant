@@ -1315,7 +1315,7 @@ def test_an_interruption_drops_old_refusals_and_is_not_repeated_endlessly(
 ):
     turned_on(tmp_path)
     desktop = FakeDesktop(["Seite"], "Rechner")
-    delete, reload = request("press_keys", keys="ctrl+q"), request("press_keys", keys="f5")
+    delete, reload = request("press_keys", keys="shift+delete"), request("press_keys", keys="f5")
     model = FakeModel(delete, reload, delete, reload, reload, [TextDelta("Es ging nicht."), END])
 
     async def scenario(o: Orchestrator) -> None:

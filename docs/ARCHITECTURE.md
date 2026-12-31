@@ -1154,7 +1154,7 @@ flowchart LR
 | Files | Python `pathlib` inside configured roots; move to trash instead of deleting | `list_dir`, `read_file`, `search_files`, `write_file`, `move_files` | Read / reversible |
 | Shell | No general shell at first. Named commands with argument lists, never `shell=True`. Later `run_sandboxed` | `git_status`, `run_tests` | Reversible |
 | Applications | search of GNOME, `gio launch`, D-Bus, `systemctl --user` | `open_app`, `system_info` | Reversible |
-| Desktop control | Portal RemoteDesktop with AT-SPI, see [15](#15-security-and-permissions) | `look_at_screen`, `click`, `press_keys`, `type_text`, `close_app` | Reversible; closing destructive |
+| Desktop control | Portal RemoteDesktop with AT-SPI, see [15](#15-security-and-permissions) | `look_at_screen`, `click`, `press_keys`, `type_text`, `window_button`, `close_app` | Reversible; closing destructive, but the program asks whether to save |
 | Web research | Search → fetch → extract → cite | `web_search`, `fetch_url` | Read, output untrusted |
 | Browser | Playwright with a **separate** profile, without your logins | Phase 5 | External |
 | Calendar, tasks | CalDAV | `list_events`, `create_event` | Read / reversible |
@@ -1262,7 +1262,11 @@ Files added to a message are uploaded to `POST /api/files`, which needs the same
   - Ending it drops these turns, cancels an answer that knows something, removes backups from `$XDG_RUNTIME_DIR` and sends all windows the saved version.
   - Not covered: Ollama keeps the last prompt in its own memory until the next one replaces it.
 - The origin `screen` counts as private and as web content. The model only sees the newest view; saved is only the first line of the result.
-- **Closing** prefers the action `quit` that programs of GNOME offer on D-Bus, then the extension, which asks a window to close like its close button. Otherwise the window is brought to the front, checked, and closed with Alt+F4. If it cannot be checked, nothing is closed.
+- **Closing** needs no approval while the control plugin is on, except for confidential windows and CGD itself (`_closing` in `policy/control.py`). It must therefore go through the windows, which ask whether to save: with the extension like the close button, otherwise with Alt+F4 after checking what is in front. The action `quit` on D-Bus may not ask, so it is only used for programs without a window, or with an approval while the plugin is off.
+  - `question_in` (`domain/unsaved.py`) recognises on every view that a program asks about unsaved changes or running commands. `Control.asks_to_save` and `Control.loses` carry this to the policy: buttons that lose something ask unless `orders_discarding` finds an order in the message, and keys that could press such a button are denied (`UNSAVED_CHANGES`).
+  - `_count_closing` limits closing to two tries for each window and ten times within one answer (`CLOSE_LIMIT`).
+- **Buttons in the title bar** (`cgd/tools/title_bar.py`). They have no text, and each toolkit places them differently, so their shapes are looked for in the upper right corner of the window: a single cross near the edge, a square and a bar to the left of it. `_press_button` finds the symbol, moves the pointer, and finds it again. It only clicks if window and place are the same. Buttons on the left side are not found; then the extension or a shortcut does the same.
+- **Clicking a window to the front** (`_raise_by_click`). If the extension activates a window and GNOME does not obey, an empty place of its visible part is clicked, before the search of the overview. `free_spot` prefers the title bar, and takes only places without any contrast.
 
 Not verified on a real GNOME session by automatic tests: they use a stand-in for the portal on a private bus and a web page instead of the desktop. Remaining gaps: recognition by text misses what is misread or phrased differently, and without the extension, other windows on the shared screen are visible to the model too. The code of the extension runs in the tests with invented windows, not inside GNOME Shell. If the extension is on but a program tells nothing through AT-SPI, CGD knows its window, but not whether the cursor is in a password field.
 

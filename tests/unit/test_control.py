@@ -164,7 +164,7 @@ def test_turning_control_off_stops_it_and_forgets_the_permission(bench: Bench):
 DECISIONS: list[tuple[str, tuple[str, dict[str, str]], str]] = [
     ("firefox", ("press_keys", {"keys": "Strg + T"}), "allow"),
     ("firefox", ("press_keys", {"keys": "ctrl+w"}), "allow"),
-    ("firefox", ("press_keys", {"keys": "alt+f4"}), "ask"),
+    ("firefox", ("press_keys", {"keys": "alt+f4"}), "allow"),
     ("firefox", ("press_keys", {"keys": "alt+f2"}), "deny"),
     ("firefox", ("press_keys", {"keys": "super+l"}), "deny"),
     ("firefox", ("press_keys", {"keys": "alt+ctrl+delete"}), "deny"),
@@ -179,7 +179,7 @@ DECISIONS: list[tuple[str, tuple[str, dict[str, str]], str]] = [
     ("gnome-shell", ("press_keys", {"keys": "enter"}), "deny"),
     ("firefox", ("type_text", {"text": "DE89 3704 0044 0532 0130 00"}), "deny"),
     ("firefox", ("type_text", {"text": "sk-ant-abcdefghijklmnopqrst"}), "deny"),
-    ("firefox", ("close_app", {"name": "Firefox"}), "ask"),
+    ("firefox", ("close_app", {"name": "Firefox"}), "allow"),
 ]
 
 
@@ -693,4 +693,4 @@ def test_a_program_that_was_brought_up_works_without_questions(bench: Bench, run
     bench.exposure = Exposure(private=True, web=True)
     text = {"text": "wetter", "app": "Firefox", "then_press": "enter"}
     assert bench.decide("type_text", **text).outcome == "allow"
-    assert bench.decide("press_keys", keys="alt+f4", app="Firefox").outcome == "ask"
+    assert bench.decide("press_keys", keys="alt+f4", app="Firefox").outcome == "allow"

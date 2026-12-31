@@ -8,6 +8,7 @@ from cgd.domain.grants import Grant
 from cgd.domain.models import Action, Control, Decision, Exposure
 from cgd.domain.orders import orders_sending
 from cgd.domain.overlays import ESSENTIAL, is_button, orders_consent
+from cgd.domain.unsaved import orders_discarding
 from cgd.policy.commands import is_final, looks_final
 from cgd.policy.plugins import CONTROL, PLUGINS, Plugins
 from cgd.policy.secrets import is_secret_text
@@ -77,6 +78,10 @@ BULK = re.compile(
 )
 # These close a whole program. A single tab can be opened again.
 CLOSES = frozenset({"alt+f4", "ctrl+q", "ctrl+shift+w", "ctrl+shift+q"})
+# With these, a question about unsaved changes is left or only looked at.
+SAFE_IN_QUESTION = frozenset(
+    {"escape", "tab", "shift+tab", "left", "right", "up", "down", "ctrl+s"}
+)  # fmt: skip
 SENDING_KEYS = frozenset({"ctrl+enter", "ctrl+shift+enter"})
 # In a message program, Enter is enough. Browsers name the page in the title.
 MESSENGERS = re.compile(
@@ -118,6 +123,13 @@ NO_CONSENT = (
 )
 
 
+UNSAVED = (
+    "Das Programm fragt gerade, ob etwas gespeichert werden soll. Welchen Knopf eine Taste dort "
+    "auslöst, ist nicht sicher. Klicke „Speichern“ oder „Abbrechen“ an, oder drücke escape. "
+    "Verworfen wird nur, wenn der Nutzer das sagt. [UNSAVED_CHANGES]"
+)
+
+
 def control(action: Action, wanted: Control, exposure: Exposure, plugins: Plugins) -> Decision:
     if wanted.kind == "text" and is_secret_text(wanted.text):
         if exposure.grant is None or not exposure.grant.can_change:
@@ -134,17 +146,25 @@ def control(action: Action, wanted: Control, exposure: Exposure, plugins: Plugin
         return Decision("deny", reason, needs_grant=could)
     if wanted.kind == "text" and (is_secret or (exposure.sensitive and not wanted.stays_local)):
         return replace(_ask_once(SENSITIVE_TEXT), is_sensitive=True)
-    decision = _decide(action, wanted, exposure)
+    decision = _decide(action, wanted, exposure, is_on=plugins.is_on(CONTROL))
     if exposure.was_interrupted and wanted.kind != "list":  # which touches nothing
         reason = f"{INTERRUPTED} {decision.reason}".strip()
         return replace(decision, outcome="ask", reason=reason, grantable=False)
     return decision
 
 
-def _decide(action: Action, wanted: Control, exposure: Exposure) -> Decision:
+def _closing(wanted: Control, *, is_on: bool) -> Decision:
+    """Belongs to operating programs: they ask themselves whether to save."""
+    is_confidential = is_own(wanted.app, wanted.window) or _is_forbidden(wanted, None)
+    if is_on and not is_confidential:
+        return Decision("allow")
+    reason = "Das Programm wird normal beendet. Ungespeichertes kann verloren gehen."
+    return Decision("ask", reason, grantable=False)
+
+
+def _decide(action: Action, wanted: Control, exposure: Exposure, *, is_on: bool) -> Decision:
     if wanted.kind == "close":
-        reason = "Das Programm wird normal beendet. Ungespeichertes kann verloren gehen."
-        return Decision("ask", reason, grantable=False)
+        return _closing(wanted, is_on=is_on)
     if wanted.kind == "secret":
         return _ask_once(
             f"Nur für dieses eine Mal in „{wanted.window or wanted.app}“. Gib es hier selbst ein: "
@@ -169,6 +189,12 @@ def _final(action: Action, wanted: Control, exposure: Exposure) -> Decision | No
     enters = wanted.enters or (wanted.kind == "keys" and wanted.text == "enter")
     is_sending = action.plugin in SENDING and not wanted.stays_local
     is_unknown = not (wanted.app or wanted.assumed)
+    request = action.request or "\n".join(exposure.questions[-1:])
+    if wanted.asks_to_save and not orders_discarding(request):
+        if wanted.loses:
+            return _ask_once("Damit geht verloren, was noch nicht gespeichert ist oder noch läuft.")
+        if enters or (wanted.kind == "keys" and wanted.text not in SAFE_IN_QUESTION):
+            return Decision("deny", UNSAVED)
     if action.plugin == "terminal" and wanted.kind != "click":
         return _in_terminal(wanted, exposure)
     if wanted.kind == "text":
@@ -183,15 +209,11 @@ def _final(action: Action, wanted: Control, exposure: Exposure) -> Decision | No
                 "enthalten. Der Betreiber der Seite sieht sie."
             )
     if wanted.kind == "keys":
-        if wanted.text in CLOSES:
-            reason = "Das schließt das Programm. Ungespeichertes kann verloren gehen."
-            return Decision("ask", reason, grantable=False)
         is_mail = action.plugin in ("mail", "calendar")
         if wanted.text == "shift+delete" and not wanted.stays_local:
             return _ask_once("Diese Tasten könnten etwas endgültig löschen.")
         if wanted.text in ("delete", "ctrl+d") and is_mail:
             return _ask_once("Diese Tasten könnten etwas löschen.")
-    request = action.request or "\n".join(exposure.questions[-1:])
     if wanted.consents and not orders_consent(request):
         return Decision("deny", NO_CONSENT)
     if wanted.kind == "click" and BULK.search(wanted.text):
@@ -199,7 +221,11 @@ def _final(action: Action, wanted: Control, exposure: Exposure) -> Decision | No
     opens = wanted.is_entry and not COMMAND.search(wanted.text)
     # "Nur notwendige Cookies zulassen" is what CGD always chooses.
     is_modest = all(is_button(ESSENTIAL, line) for line in wanted.text.splitlines() if line)
-    if wanted.kind == "click" and COMMITS.search(wanted.text) and not (opens or is_modest):
+    if (
+        wanted.kind == "click"
+        and COMMITS.search(wanted.text)
+        and not (opens or is_modest or wanted.loses)
+    ):
         return _ask_once("Dieser Klick könnte etwas auslösen, das sich nicht zurücknehmen lässt.")
     question = exposure.questions[-1] if exposure.questions else ""
     # Without a title, only the user has said which page it is.
@@ -221,6 +247,8 @@ def _in_terminal(wanted: Control, exposure: Exposure) -> Decision | None:
     """There, an input can run as a command, with all rights of the user."""
     if wanted.kind == "keys" and wanted.text in HARMLESS_IN_TERMINAL:
         return None
+    if wanted.kind == "keys" and wanted.text in CLOSES - {"ctrl+q"}:
+        return None  # for the window, not for what runs in it
     if wanted.kind == "text" and MENTIONED.search(wanted.text):
         return Decision("deny", "Auf .env-Dateien und SSH-Schlüssel greift CGD nie zu.")
     reason = "Was hier eingegeben wird, kann im Terminal als Befehl laufen."

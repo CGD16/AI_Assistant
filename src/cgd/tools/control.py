@@ -21,8 +21,9 @@ from cgd.domain.errors import Interrupted, ToolError
 from cgd.domain.grants import Grant
 from cgd.domain.models import Action, Control, Origin, Risk, ToolCall, ToolOutput
 from cgd.domain.overlays import Kind
+from cgd.domain.unsaved import Question, loses, question_in
 from cgd.domain.web_apps import WebApp
-from cgd.policy.control import is_own, refusal
+from cgd.policy.control import CLOSES, is_own, refusal
 from cgd.policy.plugins import CONTROL, Plugins
 from cgd.policy.secrets import is_secret_text, without_secrets
 from cgd.tools import window_extension
@@ -44,6 +45,7 @@ from cgd.tools.effects import (
     Attempts,
     Fingerprint,
     fingerprint,
+    has_changed_at,
     has_reacted,
     is_changed_view,
     is_other_screen,
@@ -71,8 +73,9 @@ from cgd.tools.targets import (
     same_goal,
     says_saved,
 )
+from cgd.tools.title_bar import Button, find_button, free_spot
 from cgd.tools.window_keys import Shortcut, menu_says, shortcut_for
-from cgd.tools.windows import Inventory, Layout, Size, Window, arranged, inventory
+from cgd.tools.windows import Box, Inventory, Layout, Size, Window, arranged, inventory
 
 LEFT, RIGHT = 0x110, 0x111
 VERTICAL = 0
@@ -127,6 +130,8 @@ TOGGLES = frozenset({"toggle-maximized", "toggle-fullscreen", "f11"})
 OVERLAYS = 4  # banners and popups that are put away for one view, at most
 OVERLAY_TRIES = 2  # for the same one within one answer
 WAY_TRIES = 2  # for each way to reach or enlarge the same window within one answer
+CLOSINGS = 10  # windows or programs that are closed within one answer, at most
+SAME_SPOT = 4  # pixels that a button may move while the pointer goes there
 ROTATIONS = 4  # windows that are visited with the switcher of GNOME, at most
 ROTATE_SECONDS = 0.6
 MENU_WAIT = 500  # milliseconds until the window menu is there
@@ -142,6 +147,21 @@ IN_SETTINGS = (
     "Prüfe im Bild, ob nur „Essenziell“ oder „Notwendig“ eingeschaltet ist. Nur dann klicke "
     "einmal auf „Auswahl speichern“. Ist das unklar, ändere nichts und sag es dem Nutzer."
 )
+ASKS_TO_SAVE: dict[Question, str] = {
+    "unsaved": (
+        "Achtung: Ein Programm fragt, ob etwas gespeichert werden soll. [UNSAVED_CHANGES] Verwirf "
+        "nichts von dir aus. Hat der Nutzer gesagt, was damit geschehen soll, klicke genau das an. "
+        "Gehört die Änderung zu deiner Aufgabe, speichere sie. Sonst klicke auf „Abbrechen“, lass "
+        "das Fenster offen und frag den Nutzer: speichern oder verwerfen?"
+    ),
+    "running": (
+        "Achtung: Ein Programm meldet, dass in diesem Fenster noch etwas läuft. [UNSAVED_CHANGES] "
+        "Schließ es nicht von dir aus. Klicke auf „Abbrechen“ und frag den Nutzer."
+    ),
+}
+BUTTONS: dict[Button, str] = {
+    "minimize": "Minimieren", "maximize": "Maximieren", "close": "Schließen",
+}  # fmt: skip
 TELL_WAYS = (
     "Nenne dem Nutzer genau, was versucht wurde, statt GNOME oder Wayland pauschal die Schuld zu "
     "geben."
@@ -332,12 +352,27 @@ class SwitchToApp(Arguments):
 
 
 class CloseApp(Arguments):
-    """Close an application normally, as with its close button. The user is asked first.
+    """Close an application normally, as with its close button. Runs at once, without a question.
 
-    With window instead of name, only this one window is closed.
+    With window instead of name, only this one window is closed. Only for what the user wants
+    closed, or what you have opened yourself and no longer need. The program can still ask whether
+    to save.
     """
 
     name: Annotated[str, Field(max_length=100)] = ""
+    window: Annotated[int | None, Field(ge=1, description="Number from list_windows")] = None
+
+
+class WindowButton(Arguments):
+    """Click a button in the title bar of a window: minimize (_), maximize (□) or close (×).
+
+    Finds the symbol on a fresh picture and clicks it, never at an old place. If it is not to be
+    seen, another way with the same effect is used. Without app and window, it is the window that
+    was used last. For close, the same rules apply as for close_app.
+    """
+
+    button: Button
+    app: Annotated[str, Field(max_length=100, description="Name of the open application")] = ""
     window: Annotated[int | None, Field(ge=1, description="Number from list_windows")] = None
 
 
@@ -355,11 +390,13 @@ Steps = (
     | FocusWindow
     | ArrangeWindows
     | MaximizeWindow
+    | WindowButton
     | OpenApp
 )
 STEPS = (
     LookAtScreen, Click, Scroll, ReadAll, PressKeys, TypeText, EnterPassword, SwitchToApp,
     CloseApp, ListWindows, FocusWindow, ArrangeWindows, MaximizeWindow,
+    WindowButton,
 )  # fmt: skip
 
 
@@ -489,6 +526,8 @@ class ControlTools:
         self._opened = set[str]()  # programs that were opened for the request of this turn
         self._searches = Counter[str]()  # without success, for each program in this turn
         self._tries = Counter[tuple[str, Hashable]]()  # of each way to a window in this turn
+        self._asks: Question = ""  # what a program asks on the newest view
+        self._asking = ""  # the program that was in front then
         self._request = ""  # what the user wants in this turn
         self._interrupted_turn: int | None = None
         self._must_look = False  # before going on with what was interrupted
@@ -562,7 +601,12 @@ class ControlTools:
             case ArrangeWindows():
                 return self._prepare_arranging(call, arguments)
             case MaximizeWindow():
-                return self._prepare_maximizing(call, arguments)
+                title = "Vollbild" if arguments.fullscreen else "Maximieren"
+                return self._prepare_window(call, arguments, title, "arrange")
+            case WindowButton():
+                title = f"Knopf „{BUTTONS[arguments.button]}“ in der Titelleiste"
+                kind = "close" if arguments.button == "close" else "arrange"
+                return self._prepare_window(call, arguments, title, kind)
             case Click() if app := self._instead_of_own():
                 wanted = Control("switch", app.name)
                 title = f"Wechseln zu: {app.name}, statt in CGD zu klicken"
@@ -596,10 +640,16 @@ class ControlTools:
                 raise
             return hits[0]
 
-    def _prepare_maximizing(self, call: ToolCall, arguments: MaximizeWindow) -> Action:
-        title = "Vollbild" if arguments.fullscreen else "Maximieren"
+    def _prepare_window(
+        self,
+        call: ToolCall,
+        arguments: MaximizeWindow | WindowButton,
+        title: str,
+        kind: Literal["arrange", "close"],
+    ) -> Action:
+        risk = Risk.DESTRUCTIVE if kind == "close" else Risk.REVERSIBLE
         if not self._plugins.is_on(CONTROL):
-            return Action(call, Risk.REVERSIBLE, title, control=Control("arrange"))
+            return Action(call, risk, title, control=Control(kind))
         app = find(arguments.app) if arguments.app else None
         if arguments.window is not None:
             window = self._numbered(arguments.window)
@@ -618,9 +668,10 @@ class ControlTools:
         name = window.app if window else app.name if app else ""
         plugin = window.plugin if window else app.plugin if app else ""
         text = window.title if window else ""
-        wanted = self._meant(Control("arrange", name, text, windows=((name, text),)), window)
+        others = ((name, text),) if kind == "arrange" else ()
+        wanted = self._meant(Control(kind, name, text, windows=others), window)
         title = f"{title}: {wanted.place or name}"
-        return Action(call, Risk.REVERSIBLE, title, control=wanted, plugin=plugin)
+        return Action(call, risk, title, control=wanted, plugin=plugin)
 
     def _prepare_closing(self, call: ToolCall, arguments: CloseApp) -> Action:
         if arguments.window is not None:
@@ -636,11 +687,18 @@ class ControlTools:
         app = find(arguments.name)
         if not is_running(app):
             raise ToolError(f"{app.name} läuft gerade nicht.")
-        needs_input = not _can_quit(app)
         title = f"Programm schließen: {app.name}"
-        if self._plugins.is_on(CONTROL) and len(windows := self._inventory().of(app.name)) > 1:
-            title += f" (alle {len(windows)} Fenster)"
-        wanted = Control("close", app.name, needs_input=needs_input)
+        needs_input, private = not _can_quit(app), ""
+        if self._plugins.is_on(CONTROL):
+            found = self._inventory()
+            windows = found.of(app.name) if found.is_complete else []
+            if len(windows) > 1:
+                title += f" (alle {len(windows)} Fenster)"
+            # Its windows can ask whether to save. The message to the program may not do that.
+            needs_input |= bool(windows) or not found.is_complete
+            looks = (Control("look", w.app, w.title) for w in windows)
+            private = next((look.window for look in looks if refusal(look)), "")
+        wanted = Control("close", app.name, private, needs_input=needs_input)
         return Action(call, Risk.DESTRUCTIVE, title, control=wanted, plugin=app.plugin)
 
     def _prepare_arranging(self, call: ToolCall, arguments: ArrangeWindows) -> Action:
@@ -667,10 +725,12 @@ class ControlTools:
         arguments: LookAtScreen | Click | Scroll | ReadAll | PressKeys | TypeText | EnterPassword,
     ) -> Action:
         kind, title, text, detail = self._describe(arguments)
-        is_entry = consents = False
+        is_entry = consents = could_lose = False
+        asks = self._asks if self._view else ""
         if isinstance(arguments, Click) and self._plugins.is_on(CONTROL):
             spot = self._spot(arguments)
             is_entry = arguments.button == "left" and spot.is_entry
+            could_lose = loses(asks, spot.label, arguments.target)
             if view := self._view:
                 texts = spot.label, arguments.target
                 consents = would_consent(view.items, view.size, (spot.x, spot.y), *texts)
@@ -714,6 +774,8 @@ class ControlTools:
             place=place,
             is_entry=is_entry,
             consents=consents,
+            asks_to_save=bool(asks) and app in ("", self._asking),
+            loses=could_lose,
         )
         is_on = self._plugins.is_on(CONTROL) and self._plugins.is_on(plugin or CONTROL)
         if target and is_on and _writes_over(arguments, target) and not is_secret_text(text):
@@ -742,6 +804,12 @@ class ControlTools:
                 return "scroll", f"Suchen: „{goal}“" if goal else "Alles lesen", "", ""
             case PressKeys():
                 keys = canonical(arguments.keys)
+                if keys in CLOSES and arguments.times > 1:
+                    raise ToolError(
+                        "Fenster werden einzeln geschlossen, damit nichts anderes getroffen wird. "
+                        "Nimm close_app.",
+                        "INVALID_ARGUMENTS",
+                    )
                 times = f" ({arguments.times}-mal)" if arguments.times > 1 else ""
                 return "keys", f"Tasten drücken: {shown(keys)}{times}", keys, ""
             case TypeText():
@@ -1064,7 +1132,7 @@ class ControlTools:
                 output = self._carry_out(action, action.control, arguments, stops)
             outcome = "erledigt"
             if output.is_failed:
-                has_acted = output.code == "NO_STATE_CHANGE"
+                has_acted = output.code in ("NO_STATE_CHANGE", "STILL_OPEN", "UNSAVED_CHANGES")
                 outcome = "ohne Wirkung" if has_acted else "nicht ausgeführt"
                 cause = output.code
             elif output.code == "UNCONFIRMED":
@@ -1148,6 +1216,8 @@ class ControlTools:
             return self._arrange(action, wanted, arguments)
         if isinstance(arguments, MaximizeWindow):
             return self._maximize(action, wanted, is_full=arguments.fullscreen)
+        if isinstance(arguments, WindowButton):
+            return self._use_button(action, wanted, arguments.button)
         if isinstance(arguments, OpenApp):
             return self._open(wanted, arguments)
         if isinstance(arguments, Click) and wanted.kind == "switch":
@@ -1181,15 +1251,7 @@ class ControlTools:
                 return self._look(f"{name} ist im Vordergrund. Eingegeben wurde noch nichts.")
             case CloseApp():
                 assert app
-                if self._focus().app != app.name:
-                    raise ToolError(
-                        f"CGD kann nicht sicher erkennen, ob {app.name} im Vordergrund ist, "
-                        f"und schließt deshalb nichts. {NOT_TELLING}",
-                        "FOCUS_UNKNOWN",
-                    )
-                with _step("Schließen"):
-                    self._play(_pressed("alt+f4"))
-                return ToolOutput(_closed(app))
+                return self._close_front(app)
             case EnterPassword():
                 if not _is_typeable(action.secret):
                     raise ToolError(
@@ -1238,6 +1300,8 @@ class ControlTools:
             )
         with _step("Prüfen, wohin die Eingabe geht"):
             self._check_place(action, wanted, arguments, app, is_named=is_named)
+        if wanted.kind == "keys" and wanted.text in CLOSES:
+            self._count_closing(wanted.window_id or (wanted.app, self._focus().title))
         before, _ = self._picture()
         events = self._events(arguments, app, wanted.window_id, can_paste)
         if isinstance(arguments, Click) and spot and self._view:
@@ -1534,6 +1598,8 @@ class ControlTools:
         self._print = fingerprint(title, view.items, image)
         self._thorough = None
         self._missing.clear()
+        self._asks = question_in(item.text for item in view.items)
+        self._asking = self._focus().app
         self._snapshot = next(self._next_snapshot)
 
     def _looks_like(self, before: Fingerprint) -> bool:
@@ -1674,18 +1740,220 @@ class ControlTools:
             windows, name = found.of(wanted.app), wanted.app
             if not windows:
                 raise ToolError(f"{wanted.app} hat kein offenes Fenster, das CGD schließen könnte.")
+        self._count_closing(wanted.window_id or wanted.app)
         with _step("Schließen"):
             self._handle("close", [{"id": w.id} for w in windows])
+        return self._wait_until_closed(windows, name)
+
+    def _wait_until_closed(self, windows: Sequence[Window], name: str) -> ToolOutput:
         deadline = time.monotonic() + CLOSE_SECONDS
-        while any(map(self._inventory().get, (w.id for w in windows))):
+        while left := [w for w in windows if self._inventory().get(w.id)]:
             if time.monotonic() > deadline or self._stops():
-                return ToolOutput(
-                    f"{name} wurde zum Schließen aufgefordert, ist aber noch offen. Vielleicht "
-                    "fragt das Programm, ob etwas gespeichert werden soll. Der Nutzer entscheidet "
-                    "dort selbst. Sag nicht, dass es geschlossen ist."
-                )
+                text = f"{name} wurde zum Schließen aufgefordert, ist aber noch offen."
+                return self._still_open(text, left[0])
             time.sleep(0.25)
         return ToolOutput(f"{name} wurde geschlossen.")
+
+    def _close_front(self, app: App) -> ToolOutput:
+        """With the keyboard, if GNOME does not tell the windows."""
+        front = self._focus()
+        if front.app != app.name:
+            raise ToolError(
+                f"CGD kann nicht sicher erkennen, ob {app.name} im Vordergrund ist, "
+                f"und schließt deshalb nichts. {NOT_TELLING}",
+                "FOCUS_UNKNOWN",
+            )
+        self._count_closing((app.name, front.title))
+        with _step("Schließen"):
+            self._play(_pressed("alt+f4"))
+        if _has_ended(app):
+            return ToolOutput(f"{app.name} wurde geschlossen.")
+        text = f"{app.name} wurde zum Schließen aufgefordert, läuft aber noch."
+        return self._still_open(text, None)
+
+    def _still_open(self, text: str, window: Window | None) -> ToolOutput:
+        """Show what the program asks. Nothing is answered here, so that nothing gets lost."""
+        text += " Sag nicht, dass es geschlossen ist."
+        if self._stops() or (window and is_own(window.app, window.title)):
+            return ToolOutput(text, code="STILL_OPEN", is_failed=True)
+        if window:
+            try:
+                self._raise(window.id, window.app)
+            except Interrupted:
+                raise
+            except ToolError as e:
+                return ToolOutput(f"{text} {e}", code="STILL_OPEN", is_failed=True)
+        output = self._look(text)
+        if self._view and self._asks:
+            return replace(output, code="UNSAVED_CHANGES", is_failed=True)
+        hint = (
+            "[STILL_OPEN] Prüfe im Bild, ob das Programm etwas fragt oder weitere Fenster hat. "
+            "Versuch es sonst höchstens noch einmal."
+        )
+        return replace(output, text=f"{output.text}\n{hint}", code="STILL_OPEN", is_failed=True)
+
+    def _count_closing(self, target: Hashable) -> None:
+        """Closing needs no permission, so it is limited: no chains, and nothing again and again."""
+        if self._tries["close", target] >= WAY_TRIES:
+            raise ToolError(
+                "Dieses Fenster zu schließen hat schon zweimal nicht geklappt. Sag dem Nutzer, was "
+                "im Weg steht.",
+                "RETRY_LIMIT",
+            )
+        if sum(n for (way, _), n in self._tries.items() if way == "close") >= CLOSINGS:
+            raise ToolError(
+                f"In dieser Antwort hat CGD schon {CLOSINGS}-mal etwas geschlossen. Sag dem "
+                "Nutzer, was zu ist und was noch offen ist, und frag, ob du weitermachen sollst.",
+                "CLOSE_LIMIT",
+            )
+        self._tries["close", target] += 1
+
+    # Buttons in the title bar
+
+    def _use_button(self, action: Action, wanted: Control, button: Button) -> ToolOutput:
+        """Click it if it can be seen. Otherwise do the same in another way."""
+        name, number, app = wanted.app, wanted.window_id, identify(wanted.app, 0)
+        if number:
+            window = self._inventory().get(number)
+            if window is None:
+                raise ToolError("Dieses Fenster gibt es nicht mehr.", "WINDOW_GONE")
+            if button == "close" and not _same_title(window.title, wanted.window):
+                raise ToolError(CHANGED, "WINDOW_CHANGED")
+            self._raise(number, name)
+        elif app:
+            self._bring_up(app)
+        self._check_target(name, number, wanted.kind)
+        if button == "maximize":
+            size = self._size(number)
+            if number and size not in ("maximized", "full") and self._press_button(button, wanted):
+                size = self._wait_for_size(number, ("maximized", "full"))
+                if size in ("maximized", "full"):
+                    return self._look(f"{action.title}: angeklickt. Das Fenster ist {SIZES[size]}.")
+            return self._maximize(action, wanted, is_full=False)
+        if button == "close":
+            window = self._inventory().get(number)
+            if window is None:
+                if number or app is None:
+                    raise ToolError("Dieses Fenster gibt es nicht mehr.", "WINDOW_GONE")
+                return self._close_front(app)
+            self._count_closing(number)
+            if not self._press_button(button, wanted):
+                with _step("Schließen"):
+                    self._handle("close", [{"id": number}])
+            return self._wait_until_closed([window], wanted.place or name)
+        return self._minimize(action, wanted)
+
+    def _minimize(self, action: Action, wanted: Control) -> ToolOutput:
+        name, number = wanted.app, wanted.window_id
+
+        def is_away() -> bool:
+            end = time.monotonic() + REACT_SECONDS
+            while True:
+                window = self._inventory().get(number)
+                if window.is_minimized if window else self._focus().app != name:
+                    return True
+                if time.monotonic() > end or self._stops():
+                    return False
+                time.sleep(0.05)
+
+        how = "angeklickt"
+        is_done = number > 0 and self._press_button("minimize", wanted) and is_away()
+        if not is_done and number and not self._stops():
+            how = "Der Knopf war nicht zu erkennen oder ohne Wirkung, deshalb über die Fensterliste"
+            box = list(self._area_of(number))
+            self._handle("place", [{"id": number, "state": "minimized", "box": box}])
+            is_done = is_away()
+        elif not is_done and (keys := self._shortcut("minimize")) and not self._stops():
+            how = f"mit {shown(keys)}"
+            self._play([*_pressed(keys), ["wait", 300]])
+            is_done = is_away()
+        if is_done:
+            return self._look(f"{action.title}: {how}. Das Fenster ist minimiert.")
+        text = f"{action.title}: Das Fenster ist noch zu sehen. {TELL_WAYS} [NO_STATE_CHANGE]"
+        return replace(self._look(text), code="NO_STATE_CHANGE", is_failed=True)
+
+    def _press_button(self, button: Button, wanted: Control) -> bool:
+        """Whether a button of the window in front was clicked. If in doubt, nothing is."""
+        name, number = wanted.app, wanted.window_id
+        if not self._may_try(f"button {button}", number):
+            return False
+        if (found := self._button_at(button, number)) is None:
+            return False
+        (x, y), box, before = found
+        place = ["move", x / before.width, y / before.height]
+        with _step("Mauszeiger bewegen"):
+            self._play([place, ["wait", 80]])
+        _sleep(HOVER_SECONDS, self._stops)
+        self._check_target(name, number, wanted.kind)
+        again = self._button_at(button, number)
+        if again:
+            (now_x, now_y), now_box, _ = again
+            is_same = now_box == box and max(abs(now_x - x), abs(now_y - y)) <= SAME_SPOT
+        else:  # the highlighting can hide the symbol, and shows that it is a button
+            image, windows = self._picture()
+            window = windows.get(number)
+            is_same = (
+                window is not None
+                and window.box == box
+                and self._is_at(windows, image, x, y, number)
+                and has_reacted(before, image, x, y)
+            )
+        if not is_same or self._stops():
+            return False
+        with _step(f"Knopf „{BUTTONS[button]}“ anklicken"):
+            self._play([["button", LEFT, 1], ["wait", 40], ["button", LEFT, 0]])
+        _sleep(SETTLE_SECONDS, self._stops)
+        return True
+
+    def _button_at(
+        self, button: Button, number: int
+    ) -> tuple[tuple[int, int], Box, Image.Image] | None:
+        """Where it is now, with the place of its window and the picture."""
+        image, found = self._picture()
+        window = found.get(number)
+        if window is None or not window.is_shown or found.mode != "normal":
+            return None
+        if not found.shows_corner(window):
+            return None  # what is at the edge of the picture then is something else
+        if (pixels := found.pixels_of(window, image.size)) is None:
+            return None
+        spot = find_button(image, pixels, found.scale(image.width), button)
+        if spot is None or not self._is_at(found, image, *spot, number):
+            return None
+        return spot, window.box, image
+
+    def _is_at(self, found: Inventory, image: Image.Image, x: int, y: int, number: int) -> bool:
+        hit = found.at((x + 0.5) / image.width, (y + 0.5) / image.height)
+        return hit is not None and hit.id == number
+
+    def _raise_by_click(self, window_id: int, name: str) -> bool:
+        """Click an empty place of a window that can be seen at least in part."""
+        if not self._may_try("click", window_id):
+            return False
+        image, found = self._picture()
+        window = found.get(window_id)
+        if window is None or not window.is_shown or found.mode != "normal" or self._hides(window):
+            return False
+        if (pixels := found.pixels_of(window, image.size)) is None:
+            return False
+
+        def is_visible(x: int, y: int) -> bool:
+            return self._is_at(found, image, x, y, window_id)
+
+        spot = free_spot(image, pixels, found.scale(image.width), is_visible)
+        if spot is None:
+            return False
+        self._play([["move", spot[0] / image.width, spot[1] / image.height], ["wait", 80]])
+        now, windows = self._picture()
+        if not self._is_at(windows, now, *spot, window_id) or has_changed_at(image, now, *spot):
+            return False  # something has come in between
+        self._play([["button", LEFT, 1], ["wait", 40], ["button", LEFT, 0]])
+        end = time.monotonic() + ROTATE_SECONDS
+        while not (is_up := self._is_front(name, window_id)):
+            if time.monotonic() > end or self._stops():
+                break
+            time.sleep(0.05)
+        return is_up
 
     def _raise(self, window_id: int, name: str) -> None:
         """Bring one certain window to the front, also from another workspace."""
@@ -1699,7 +1967,8 @@ class ControlTools:
             except ToolError as e:
                 if e.code != "FOCUS_FAILED" or self._stops():
                     raise
-                self._raise_by_search(window_id, name)
+                if not self._raise_by_click(window_id, name):
+                    self._raise_by_search(window_id, name)
             deadline = time.monotonic() + SWITCH_SECONDS
             while self._own_focus and time.monotonic() < deadline:
                 time.sleep(0.05)  # the window of CGD tells it a moment later
@@ -1709,7 +1978,7 @@ class ControlTools:
 
         Returns whether it is in front now, and what was tried.
         """
-        tried: list[str] = []
+        tried = ["Klick auf das Fenster"] if self._tries["click", window_id] else []
 
         def is_there() -> bool:
             end = time.monotonic() + ROTATE_SECONDS
@@ -1845,7 +2114,7 @@ class ControlTools:
     def _ways_to_enlarge(self, app: App | None, *, is_full: bool, is_listed: bool) -> list[str]:
         f11 = ["f11"] if app and app.kinds & FULLSCREENS else []
         if is_listed:  # then the size is known, so a shortcut that toggles does no harm
-            normal = ["list", "maximize", "toggle-maximized", "menu"]
+            normal = ["list", "maximize", "toggle-maximized", "button", "menu"]
         else:
             # The menu tells the state, and is asked once more after it was used.
             normal = ["maximize", "menu", "menu", "toggle-maximized"]
@@ -1860,6 +2129,11 @@ class ControlTools:
                 return "", "Fensterliste"
             case "menu":
                 return self._use_window_menu()
+            case "button":
+                window = self._inventory().get(number)
+                wanted = Control("arrange", window.app if window else "", window_id=number)
+                if window and self._press_button("maximize", wanted):
+                    return "", "Knopf in der Titelleiste"
             case "f11":
                 self._play([*_pressed("f11"), ["wait", 300]])
                 return "", "F11"
@@ -1892,10 +2166,13 @@ class ControlTools:
             self._play([*_pressed("escape"), ["wait", 200]])
         return says, "Fenstermenü"
 
-    def _check_target(self, name: str, number: int) -> None:
+    def _check_target(self, name: str, number: int, kind: str = "arrange") -> None:
         """Shortcuts go to whatever is in front, so it has to be the right window."""
         front = self._focus()
-        if reason := refusal(Control("arrange", front.app or name, front.title), self._grant):
+        if reason := refusal(
+            Control("close" if kind == "close" else "arrange", front.app or name, front.title),
+            self._grant,
+        ):
             raise ToolError(reason)
         if front.app != name and (front.app or number):
             raise ToolError(CHANGED, "WINDOW_CHANGED")
@@ -2616,8 +2893,9 @@ class ControlTools:
             front += f". {ELSEWHERE}"
         private = sum(map(self._hides, found.shown))
         covered = f"Geschwärzt: {_hidden_windows(private)}\n" if private else ""
+        asks = f"{ASKS_TO_SAVE[self._asks]}\n" if self._asks else ""
         text = (
-            f"{done}\nIm Vordergrund: {front}\n{covered}{self._overview(found)}"
+            f"{done}\nIm Vordergrund: {front}\n{asks}{covered}{self._overview(found)}"
             f"Ansicht {self._snapshot} (bei click als view angeben). "
             "Texte auf dem Bildschirm mit Nummer und Position (x, y), (?) = unsicher gelesen:\n"
             f"{view.describe()}"
@@ -3077,12 +3355,18 @@ def _quit(app: App) -> None:
     _bus(app, "Activate", "sava{sv}", "quit", "0", "0")
 
 
-def _closed(app: App) -> str:
+def _has_ended(app: App) -> bool:
     deadline = time.monotonic() + CLOSE_SECONDS
     while time.monotonic() < deadline:
         time.sleep(0.25)
         if not is_running(app):
-            return f"{app.name} wurde geschlossen."
+            return True
+    return False
+
+
+def _closed(app: App) -> str:
+    if _has_ended(app):
+        return f"{app.name} wurde geschlossen."
     return (
         f"{app.name} wurde zum Schließen aufgefordert, läuft aber noch. Vielleicht fragt es, ob "
         "etwas gespeichert werden soll, oder hat weitere Fenster. Der Nutzer entscheidet dort "

@@ -353,8 +353,7 @@ def on(policy: AssistantPolicy, wanted: Control, plugin: str = "", **seen: Any) 
         (Control("text", text="sudo make"), "", True),
         (Control("text", "Terminal", text="ls"), "terminal", True),
         (Control("keys", "Terminal", text="enter"), "terminal", True),
-        (Control("keys", "Firefox", text="alt+f4"), "browser", False),
-        (Control("close", "Firefox"), "browser", False),
+        (Control("click", "Editor", text="Schließen", asks_to_save=True, loses=True), "", True),
         (Control("secret", "Firefox", is_password=True), "browser", True),
     ],
 )
@@ -366,6 +365,35 @@ def test_what_cannot_be_taken_back_asks(
     assert (decision.outcome, decision.is_critical) == ("ask", is_critical)
     is_terminal = plugin == "terminal" and not was_interrupted
     assert decision.grantable == is_terminal
+
+
+def test_closing_is_part_of_operating_programs(screen: AssistantPolicy, tmp_path: Path):
+    for wanted, plugin in (
+        (Control("close", "Firefox", "Wetter"), "browser"),
+        (Control("keys", "Firefox", text="alt+f4"), "browser"),
+        (Control("keys", "Terminal", text="alt+f4"), "terminal"),
+    ):
+        assert on(screen, wanted, plugin).outcome == "allow"
+        assert on(screen, wanted, plugin, was_interrupted=True).outcome == "ask"
+    for name, title in (("KeePassXC", ""), ("Firefox", "Online-Banking"), ("CGD", "CGD")):
+        assert on(screen, Control("close", name, title)).outcome == "ask"
+    off = AssistantPolicy(FileScope([DOCS], WORK, DATA), Plugins(tmp_path / "other"))
+    assert on(off, Control("close", "Editor", needs_input=False)).outcome == "ask"
+
+
+def test_nothing_unsaved_is_lost_unless_the_user_says_so(screen: AssistantPolicy):
+    def decide(kind: Any, text: str, question: str = "Schließ den Editor", **more: Any) -> str:
+        wanted = Control(kind, "Editor", text=text, asks_to_save=True, **more)
+        return on(screen, wanted, questions=(question,)).outcome
+
+    assert decide("click", "Speichern") == decide("click", "Abbrechen") == "allow"
+    assert decide("keys", "escape") == "allow"
+    for keys in ("enter", "space", "alt+n", "alt+f4", "ctrl+w"):
+        assert decide("keys", keys) == "deny", keys
+    assert decide("text", "x", enters=True) == "deny"
+    order = "Schließ den Editor, ohne zu speichern"
+    assert decide("click", "Verwerfen", loses=True) == "ask"
+    assert decide("click", "Verwerfen", order, loses=True) == "allow"
 
 
 KEYS = (

@@ -281,6 +281,7 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 - [x] Know and operate several windows.
 - [x] Reach and maximize windows of every program, with several ways one after the other.
 - [x] Put away popups and cookie banners, with the necessary cookies only.
+- [x] Use the buttons in title bars, and close windows without a question but without losing changes.
 - [x] Open sensitive data for one session only.
 
 **Expected result:** CGD can execute practical tasks instead of only generating responses.
@@ -541,7 +542,8 @@ What belongs to a plugin that is on runs without questions: reading, searching, 
 |---|---|
 | Deleting, changing many files or entries at once, buying, publishing, installing, granting permissions | this step |
 | Sending a message to others, unless your request already says so, such as "Schreib Anna … und schick es ab". That covers one message. | this step |
-| Closing a program | this step |
+| Discarding unsaved changes, unless your request says so, such as "Schließ den Editor, ohne zu speichern" | this step |
+| Closing confidential windows, such as a password manager or online banking, or CGD itself. Everything else [closes at once](#closing-windows-and-programs). | this step |
 | Shell commands that change something, and input in a terminal | the task, if you choose so; commands that delete, send or need special rights, and all of them after web pages or the screen were read, are shown one by one. In a [project that you open for the session](#letting-cgd-work-in-a-project-without-questions), most run without asking |
 | The window in front is unknown, and no program was named | the task or the session; a spoken "Ja" covers the task |
 | Going on after you have used mouse or keyboard yourself | this step |
@@ -616,7 +618,7 @@ Fertig ist es, wenn der Test ohne Absturz läuft und die Summen stimmen.
 Programs with a window, such as games, can be written this way, but CGD cannot test them itself.
 
 - **After every round,** the program records what really happened (success, partial success, error, not allowed), and the model decides: go on, try another way, or finish. This takes about 2 to 4 seconds per round. A goal only counts as done if a step for it was successful.
-- **No questions in between** for reading, searching, scrolling, changing tabs, and saving in your folders. If the model wants to stop although something is open, it is sent on, at most three times. The approvals for deleting, sending, changing many files, closing programs and sensitive data are the same as always.
+- **No questions in between** for reading, searching, scrolling, changing tabs, and saving in your folders. If the model wants to stop although something is open, it is sent on, at most three times. The approvals for deleting, sending, changing many files, discarding unsaved changes and sensitive data are the same as always.
 - **No endless loops.** A goal is given up after three rounds without success, and closed after twelve rounds. A call that has failed twice is not carried out a third time, nor is reading the same thing again if nothing has changed. CGD then takes another way, for example the file itself instead of clicking in a window. A task has at most 40 rounds.
 - **Files** only count as finished after CGD has read them back and found what it wrote. Files that are missing or could not be read are named in the answer.
 - **If you step in** with mouse or keyboard, the task rests at once, and CGD says how far it got. "Weiter" continues with the next open goal, without repeating what is done. This also works after *Abbrechen*.
@@ -791,6 +793,8 @@ For example:
 | "Maximiere Firefox" | The window comes to the front and fills the screen, below the top bar. |
 | "Zeig den Film im Vollbild" | Full screen without any bars. F11 ends it. |
 
+- **By mouse:** if GNOME does not bring a window to the front, CGD clicks an empty place on it before it tries the search and the window switcher. This needs *Mehrere Fenster erkennen* and a part of the window that can be seen. It takes the title bar if possible, never a button or text, and checks afterwards that the window is in front.
+- **The buttons in the title bar** work as well: "Klick auf Minimieren", "Maximiere über den Knopf", "Klick auf das X". CGD looks for the symbol on a fresh picture, moves the pointer there, and looks again before it clicks. If the symbol is missing or unclear, it reaches the same in another way.
 - While CGD uses the window switcher, other windows come to the front for a moment. Nothing is read or typed there.
 - If a program has several windows, CGD can only choose between them with *Mehrere Fenster erkennen*.
 - CGD uses the shortcuts that are set in GNOME, also if you have changed them. After a change, restart CGD.
@@ -798,6 +802,24 @@ For example:
 - If nothing helps, the assistant may click the square button in the title bar once, if it can see it. Otherwise it names what was tried. If it blames GNOME or Wayland without having tried, it is sent back once.
 - Programs without full screen are maximized instead.
 - Maximizing never starts a program that is not open.
+
+#### Closing windows and programs
+
+With mouse and keyboard control on, CGD closes windows and programs without asking you. It is told to close only what you want closed, or what it has opened itself and no longer needs.
+
+| | What happens |
+|---|---|
+| Nothing unsaved | The window closes, and CGD checks that it is gone. |
+| The program asks whether to save | CGD stops with `UNSAVED_CHANGES` and shows the question to the assistant. It saves what belongs to your task, otherwise it asks you. |
+| You said "ohne zu speichern" | The assistant may click "Verwerfen". |
+| Something is still running in a terminal | The assistant leaves it open and asks you. |
+
+- Programs are never killed. They are asked to close, as with the close button.
+- While such a question is open, CGD refuses Enter and similar keys, because they could choose "Verwerfen".
+- A window is tried at most twice, and one answer closes at most ten times. Then CGD tells you what is still open.
+- After you have used mouse or keyboard yourself, CGD asks before it goes on.
+- **The limit:** CGD relies on the program to ask. One that closes without asking, or a web page that does not warn about a half-filled form, loses what was not saved. CGD recognises the question by its German or English text.
+- If mouse and keyboard control is off, CGD can still end many GNOME programs, but asks first.
 
 #### Web applications instead of missing programs
 
@@ -850,7 +872,7 @@ Mouse and keyboard work in every application, not only in browsers: mail program
 
 #### Popups and cookie banners
 
-Popups that have nothing to do with your task are put away before CGD reads, scrolls or fills in anything. It needs no question, because only the popup closes. Closing a program still needs your permission.
+Popups that have nothing to do with your task are put away before CGD reads, scrolls or fills in anything. It needs no question, because only the popup closes.
 
 | | What CGD presses |
 |---|---|
@@ -914,11 +936,11 @@ GNOME sometimes reports activity although nobody has touched anything. After a s
 
 | | |
 |---|---|
-| At once | looking, scrolling, listing, switching, arranging and maximizing windows, clicks, shortcuts, typing, putting away [popups and cookie banners](#popups-and-cookie-banners) |
+| At once | looking, scrolling, listing, switching, arranging and maximizing windows, clicks, shortcuts, typing, closing, putting away [popups and cookie banners](#popups-and-cookie-banners) |
 | Asks | only what is listed under [When CGD asks](#when-cgd-asks) |
 | Never | its own window, password managers, keyrings, banking and ID windows, dialogs of the system, shortcuts that start commands or end the session |
 
-- **Closing** works like the close button: the program is asked to end, and can still ask whether to save. It is never killed.
+- **Closing** works like the close button, see [below](#closing-windows-and-programs).
 - **Passwords, keys, bank and card details** are neither typed nor read out by the assistant, unless you [open them for the session](#opening-sensitive-data-for-one-session). On the screen, it blacks out what it recognises as such before the model sees the picture. If a login needs a password, you type it into the approval card. It goes straight into the password field, for this one time, and neither the model nor any file gets to see it.
 - **What it did** is listed in the settings, with the window but without typed text. *ohne Wirkung* means that a click or key was sent but changed nothing, *ausgeführt, nicht bestätigt* that something opened that does not look like what was meant, *nicht ausgeführt* that CGD did not send it. Interruptions and ignored activity show the measured cause, for example `phase`, `reports` and `since_own_event_ms`. GNOME tells neither the device nor how far the mouse moved. The list is kept in `~/.local/share/cgd/actions.jsonl`. Pictures and texts of the screen are not saved, apart from the titles of the windows that were operated.
 - The recognition of credentials, risky buttons and confidential windows works by their texts and has gaps. Do not leave anything on the shared screen that must not be seen.
@@ -951,7 +973,7 @@ Click *Projekt freigeben* at the top right, enter the folder, and choose how lon
 | | |
 |---|---|
 | Without asking | reading and changing files in the folder, also `.env` files and other credentials; running commands, scripts and tests there; loading packages from the usual sources such as PyPI, npm and GitHub, and reaching addresses that you have named |
-| Still asks | deleting, `git push`, uploading, running something that was just loaded, unknown addresses, commands outside the folder that do more than look, copying credentials into a normal file, closing programs, sending messages |
+| Still asks | deleting, `git push`, uploading, running something that was just loaded, unknown addresses, commands outside the folder that do more than look, copying credentials into a normal file, discarding unsaved changes, sending messages |
 | Stays closed | SSH keys, the folders of programs, changes to `.git`, the data of CGD, your whole home folder as a project |
 
 - **The model never sees the values.** It gets `API_KEY=‹geheim:API_KEY›` and can move or keep this reference; CGD puts the real value back when it writes the file. Programs in the project read the real values. If one turns up in their output, it is replaced there as well.
@@ -1078,6 +1100,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | New tabs and documents in open windows, for every kind of program | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
 | Reaching and maximizing windows of every program in several ways | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
 | Putting away popups and cookie banners | New, tested with a stand-in for GNOME, and with the real model on simulated banners |
+| Buttons in title bars, clicking windows to the front, closing without a question | New, tested with a stand-in for GNOME, the real symbols of GNOME, and the real model on simulated windows |
 | Using open windows again, starting programs through the search of GNOME | New, tested with a stand-in for GNOME |
 | Knowing and operating several windows | New, not yet tested in a real GNOME session |
 | Opening sensitive data for one session | New |
