@@ -10,6 +10,7 @@ import tempfile
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
+from contextlib import suppress
 from functools import partial
 from itertools import islice
 from pathlib import Path
@@ -22,7 +23,8 @@ from pydantic import Field
 from cgd.domain.errors import ToolError
 from cgd.domain.grants import Grant
 from cgd.domain.models import Action, Origin, Risk, ToolCall, ToolOutput
-from cgd.policy.files import FileScope, display, resolve
+from cgd.policy import vault
+from cgd.policy.files import FileScope, display, is_secret_name, resolve
 from cgd.tools.arguments import Arguments
 from cgd.tools.code import missing_modules, problem
 from cgd.tools.compose import COMPOSED, NOT_TEXT, compose
@@ -35,6 +37,7 @@ COUNT_SECONDS = 15
 MAX_COPY_BYTES = 500_000_000
 MAX_READ_CHARS = 8000
 MAX_ENTRIES = 200
+MAX_FOLDERS = 20_000  # of a project, searched for credentials
 MAX_HITS = 40
 SEARCH_SECONDS = 10
 SKIPPED_DIRS = frozenset(
@@ -45,7 +48,7 @@ SKIPPED_DIRS = frozenset(
 )  # fmt: skip
 
 WITHHELD = "geschützte Einträge ausgeblendet"  # a grant for the session may open them
-FORBIDDEN = "verbotene Einträge ausgeblendet: .env oder SSH, bleiben immer zu"
+FORBIDDEN = "verbotene Einträge ausgeblendet: .env (nur mit Projekt-Freigabe) oder SSH"
 
 SaveUndo = Callable[[str], None]
 PathText = Annotated[str, Field(min_length=1, max_length=4096)]
@@ -147,11 +150,32 @@ class FileTools:
         self._volatile = volatile_dir
         self._documents = DocumentReader()
 
+    @property
+    def scope(self) -> FileScope:
+        return self._scope
+
     def opened(self, grant: Grant | None) -> "FileTools":
         """The same tools, for the protected files that the user has opened as well."""
         tools = copy.copy(self)
         tools._scope = self._scope.opened(grant)
         return tools
+
+    def secrets(self) -> dict[str, str]:
+        """The values that must not be shown while a project is open, with their references."""
+        project = self._scope.project_folder
+        found: dict[str, str] = {}
+        if project is None:
+            return found
+        for number, (root, folders, files) in enumerate(project.walk()):
+            if number > MAX_FOLDERS:
+                break
+            folders[:] = [f for f in folders if f not in SKIPPED_DIRS]
+            for name in files:
+                path = root / name
+                if is_secret_name(name) and not path.is_symlink() and self._scope.is_masked(path):
+                    with suppress(ToolError, OSError):
+                        found |= vault.secrets_in(read_text(path))
+        return found
 
     # Preparing: validate and describe, change nothing
 
@@ -204,6 +228,7 @@ class FileTools:
         _require_new(target)
 
     def _prepare_write(self, call: ToolCall, path: Path, content: str) -> Action:
+        content = self._restored(path, content)
         # Without permission, not even the preview may look at the file.
         permitted = self._scope.refusal(path, write=True) is None
         is_new = not (permitted and path.exists())
@@ -245,7 +270,7 @@ class FileTools:
             # The policy says so, and that the user can open it.
             title = f"Datei ändern: {display(path)}"
             return Action(call, Risk.REVERSIBLE, title, writes=(path,), replaces=True)
-        return self._prepare_write(call, path, _edited(read_text(path), arguments))
+        return self._prepare_write(call, path, self._edited(path, arguments))
 
     def _prepare_delete(self, call: ToolCall, paths: list[Path]) -> Action:
         # Inside a folder that is deleted as well, nothing is left to do.
@@ -291,11 +316,12 @@ class FileTools:
             case SearchFiles(query=query, search_in=where):
                 return self._search(action.reads[0], query, contents=where == "contents")
             case WriteFile(content=content):
+                content = self._restored(action.writes[0], content)
                 suffix = action.writes[0].suffix.lower()
                 data = compose(content, suffix) if suffix in COMPOSED else content.encode()
                 return self._write(action, data, save_undo) + _hint(action.writes[0], content)
             case EditFile():
-                text = _edited(read_text(action.writes[0]), arguments)
+                text = self._edited(action.writes[0], arguments)
                 return self._write(action, text.encode(), save_undo)
             case CreateFolder():
                 return self._create_folder(action.writes[0], save_undo)
@@ -308,8 +334,28 @@ class FileTools:
             case _:
                 raise ToolError("Unbekanntes Werkzeug.")
 
+    def _restored(self, path: Path, text: str) -> str:
+        """With the real values in place of references, which only the same file can have."""
+        if not vault.REFERENCE.search(text):
+            return text
+        if not self._scope.is_masked(path):
+            raise ToolError(
+                "Verweise wie ‹geheim:NAME› gehören nur in die Datei, aus der sie stammen. "
+                "Programme lesen den Wert aus der Umgebung oder aus der .env."
+            )
+        return vault.restore(text, read_text(path) if path.exists() else "")
+
+    def _edited(self, path: Path, arguments: EditFile) -> str:
+        old, new = (self._restored(path, t) for t in (arguments.old_text, arguments.new_text))
+        arguments = arguments.model_copy(update={"old_text": old, "new_text": new})
+        return _edited(read_text(path), arguments)
+
     def _read(self, path: Path, arguments: ReadFile) -> ToolOutput:
         _require_file(path)
+        if self._scope.is_masked(path):
+            # Pictures and documents cannot be shown with references.
+            text = _part_of(vault.mask(read_text(path)), arguments.start_line)
+            return ToolOutput(text, Origin.PRIVATE)
         if arguments.page or is_document(path):
             document = self._documents.read(path, arguments.page)
             if document.images:
@@ -419,7 +465,9 @@ class FileTools:
 
     def _matching_lines(self, path: Path, needle: str) -> Iterator[str]:
         try:
-            if path.suffix.lower() in SEARCHABLE and is_document(path):
+            if self._scope.is_masked(path):
+                text = vault.mask(read_text(path))
+            elif path.suffix.lower() in SEARCHABLE and is_document(path):
                 text = self._documents.read(path).text
             else:
                 text = read_text(path)
@@ -469,10 +517,11 @@ class FileTools:
         with _temporary(path) as temporary:
             temporary.write_bytes(data)
             if not action.expected:
-                self._place(temporary, path, written, save_undo, action.is_sensitive)
+                is_sensitive = action.is_sensitive or action.is_masked
+                self._place(temporary, path, written, save_undo, is_sensitive)
                 return f"{display(path)} wurde angelegt ({_size(len(data))})."
             shutil.copymode(path, temporary)
-            if backup := self._new_backup(action.is_sensitive):
+            if backup := self._new_backup(action.is_sensitive or action.is_masked):
                 shutil.copy2(path, backup)
                 save_undo(_undo("replaced", path=path, backup=backup, content=written))
             temporary.replace(path)
@@ -487,7 +536,8 @@ class FileTools:
         _require_state(source, action.expected)
         with _temporary(target) as temporary:
             shutil.copy2(source, temporary)
-            self._place(temporary, target, _content(temporary), save_undo, action.is_sensitive)
+            is_sensitive = action.is_sensitive or action.is_masked
+            self._place(temporary, target, _content(temporary), save_undo, is_sensitive)
         return f"{display(source)} wurde nach {display(target)} kopiert."
 
     def _move(self, action: Action, save_undo: SaveUndo) -> str:

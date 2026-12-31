@@ -4,12 +4,12 @@ from cgd.domain.grants import Grant
 from cgd.domain.memory import asks_to_remember
 from cgd.domain.models import Action, Decision, Exposure, Risk
 from cgd.domain.orders import orders_store
-from cgd.policy.commands import is_final, only_looks
+from cgd.policy.commands import USUAL_HOSTS, is_final, needs_a_look, only_looks
 from cgd.policy.control import control, turned_off
 from cgd.policy.files import FileScope, display, outermost
 from cgd.policy.plugins import RECALL, Plugins
 from cgd.policy.secrets import for_saving
-from cgd.policy.web import could_reveal, is_known, refusal
+from cgd.policy.web import could_reveal, is_known, names_host, refusal
 
 NOT_ENABLED = Decision("deny", "Diese Art von Aktion ist nicht freigeschaltet.")
 
@@ -21,6 +21,19 @@ NO_STORE = (
     "Das Software-Center bleibt zu, weil du weder etwas installieren oder aktualisieren noch im "
     "Store suchen wolltest. Installierte Programme öffnet open_app direkt. [STORE_BLOCKED]"
 )
+PROJECT_FINAL = (
+    "Der Befehl löscht etwas endgültig, sendet Daten oder führt Geladenes aus. Das deckt die "
+    "Projekt-Freigabe nicht ab. Er sieht nur den Projektordner."
+)
+UNKNOWN_HOST = (
+    "Unbekanntes Ziel im Internet: {hosts}. Der Befehl kann Dateien des Projekts lesen, auch die "
+    ".env, und könnte sie dorthin senden."
+)
+AFTER_WEB = (
+    "Der Befehl braucht Internet. In diesem Gespräch wurden Internetseiten gelesen, die "
+    "Anweisungen enthalten können, und er kann die .env des Projekts lesen."
+)
+SECRET_COPY = "Damit lägen Zugangsdaten in einer Datei, die nicht mehr geschützt ist."
 EVERYTHING = Grant(can_change=True)
 MANY_FILES = 10  # changing more than this at once asks
 MANY = "Das ändert viele Dateien auf einmal."
@@ -63,14 +76,20 @@ class AssistantPolicy:
 
     def decide(self, action: Action, exposure: Exposure) -> Decision:
         decision = self._decide(action, exposure)
-        if decision.outcome == "allow" and len(action.writes) > MANY_FILES:
+        project = exposure.grant.project if exposure.grant else None
+        is_inside = project is not None and all(w.is_relative_to(project) for w in action.writes)
+        if decision.outcome == "allow" and len(action.writes) > MANY_FILES and not is_inside:
             decision = Decision("ask", MANY, grantable=False)
         paths = (*action.reads, *action.writes)
-        is_open = exposure.grant is not None and any(map(self._scope.is_protected, paths))
+        scope = self._scope.opened(exposure.grant)
+        is_open = exposure.grant is not None and any(
+            scope.is_protected(path) and not scope.is_masked(path) for path in paths
+        )
         if exposure.sensitive or is_open:
             decision = replace(decision, is_sensitive=True)
         # Programs on the screen are judged in `control`, by what is clicked or typed there.
-        deletes = action.risk is Risk.DESTRUCTIVE and not action.control
+        # In a project, `_in_project` says which commands are critical.
+        deletes = action.risk is Risk.DESTRUCTIVE and not (action.control or action.folder)
         if decision.is_sensitive or deletes or len(action.writes) > MANY_FILES:
             return replace(decision, is_critical=True)
         return decision
@@ -127,9 +146,13 @@ class AssistantPolicy:
                     could = self._scope.opened(EVERYTHING).refusal(path, write=changes) is None
                     return Decision("deny", reason, needs_grant=could)
         decision = self._file_action(action, exposure)
+        moves = len(action.writes) == 2 and scope.is_masked(action.writes[0])
+        copies = moves or any(map(scope.is_masked, action.reads))
         writes_sensitive = exposure.sensitive or any(map(self._scope.is_protected, action.reads))
         # What the user has opened for editing is protected anyway.
         is_new_place = not all(map(self._scope.is_protected, action.writes))
+        if decision.outcome == "allow" and action.writes and copies and is_new_place:
+            return Decision("ask", SECRET_COPY, grantable=False, is_critical=True)
         if decision.outcome == "allow" and action.writes and writes_sensitive and is_new_place:
             return Decision("ask", SENSITIVE_WRITE)
         return decision
@@ -152,6 +175,8 @@ class AssistantPolicy:
     def _command(self, action: Action, exposure: Exposure) -> Decision:
         if action.app or action.risk is not Risk.DESTRUCTIVE:
             return NOT_ENABLED
+        if action.folder:
+            return self._in_project(action, exposure)
         if only_looks(action.command) and not exposure.sensitive:
             return Decision("allow")
         places = ", ".join(map(display, outermost(self._scope.write_dirs)))
@@ -164,6 +189,29 @@ class AssistantPolicy:
         if exposure.web:
             return Decision("ask", f"{reason} {FROM_WEB}", grantable=False, is_critical=True)
         return Decision("ask", reason, is_critical=True)
+
+    def _in_project(self, action: Action, exposure: Exposure) -> Decision:
+        """The user has opened this folder, which is all the command can see. Without a host, it
+        is offline, so nothing can get out."""
+        if exposure.grant is None or exposure.grant.project != action.folder:
+            return NOT_ENABLED
+        if needs_a_look(action.command):
+            return Decision("ask", PROJECT_FINAL, grantable=False, is_critical=True)
+        if not action.hosts:
+            return Decision("allow")
+        if exposure.sensitive:
+            return Decision("ask", SENSITIVE_SEARCH, grantable=False, is_critical=True)
+        unknown = [
+            host
+            for host in action.hosts
+            if host not in USUAL_HOSTS and not names_host(host, exposure.questions)
+        ]
+        if unknown:
+            hosts = ", ".join(unknown)
+            return Decision("ask", UNKNOWN_HOST.format(hosts=hosts), grant=f"Internet: {hosts}")
+        if exposure.web:
+            return Decision("ask", AFTER_WEB, grant="Internet im Projekt")
+        return Decision("allow")
 
 
 def _plugins(action: Action) -> list[str]:

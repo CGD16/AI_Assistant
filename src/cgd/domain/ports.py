@@ -1,5 +1,6 @@
 from collections.abc import AsyncGenerator, Callable, Iterable, Mapping, Sequence
 from datetime import datetime
+from pathlib import Path
 from typing import Protocol
 
 from cgd.domain.grants import Grant
@@ -68,6 +69,10 @@ class Toolbox(Protocol):
 
     @property
     def schemas(self) -> tuple[ToolSchema, ...]: ...
+
+    def project(self, text: str) -> Path:
+        """The folder that the user wants to open for work without questions."""
+        ...
 
     def prepare(self, call: ToolCall, grant: Grant | None = None) -> Action:
         """Validate a call and describe its effect without changing anything.

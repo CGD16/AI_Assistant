@@ -6,7 +6,8 @@ from collections.abc import Callable, Iterable
 from functools import lru_cache
 from pathlib import Path
 
-from cgd.domain.forbidden import HARMLESS, is_forbidden
+from cgd.domain.errors import ToolError
+from cgd.domain.forbidden import HARMLESS, is_env, is_forbidden
 from cgd.domain.grants import Grant
 
 # Compared in lower case with every part of a path.
@@ -68,13 +69,48 @@ class FileScope:
         scope._grant = grant
         return scope
 
+    @property
+    def project_folder(self) -> Path | None:
+        return self._grant.project if self._grant else None
+
     def is_protected(self, path: Path) -> bool:
         """Whether credentials are to be expected there, with or without a grant."""
         return any(map(is_secret, self._inner(path)))
 
     def is_forbidden(self, path: Path) -> bool:
-        """Whether it is an `.env` file or belongs to SSH, which no grant opens."""
+        """Whether it belongs to SSH, which no grant opens, or is an `.env` file, which only a
+        grant for its project opens."""
+        if is_env(path.name) and self._is_in_project(path):
+            return False
         return any(is_forbidden(part) for inner in self._inner(path) for part in inner.parts)
+
+    def _is_in_project(self, path: Path) -> bool:
+        """Folders of programs and other forbidden places in a project stay closed."""
+        project = self._grant.project if self._grant else None
+        if project is None or not path.is_relative_to(project):
+            return False
+        *folders, name = path.relative_to(project).parts or ("",)
+        if any(p.lower() in SECRET_DIRS or is_forbidden(p) for p in folders):
+            return False
+        return name.lower() not in SECRET_DIRS and (is_env(name) or not is_forbidden(name))
+
+    def is_masked(self, path: Path) -> bool:
+        """Whether it is only open for the project, so that its values must not be shown."""
+        is_readable = self._grant is not None and self._grant.covers(path.name)
+        return self.is_protected(path) and self._is_in_project(path) and not is_readable
+
+    def project(self, text: str) -> Path:
+        """A folder in which the user lets the assistant work on its own."""
+        path = self.locate(text)
+        if not path.is_dir():
+            raise ToolError(f"{display(path)} ist kein Ordner, den es gibt.")
+        if path == resolve(Path.home()) or path == Path("/"):
+            raise ToolError("Der ganze persönliche Ordner ist zu viel. Wähle einen Projektordner.")
+        is_closed = self.is_protected(path) or self.is_hidden(path) or self.is_forbidden(path)
+        is_own = path.is_relative_to(self.private_dir) or self.private_dir.is_relative_to(path)
+        if is_closed or is_own or not any(map(path.is_relative_to, self.write_dirs)):
+            raise ToolError(f"In {display(path)} darf CGD nichts ändern.")
+        return path
 
     def _inner(self, path: Path) -> list[Path]:
         """Names above a permitted directory do not matter: the user chose that directory."""
@@ -90,6 +126,8 @@ class FileScope:
         )
 
     def _is_opened(self, path: Path, *, write: bool) -> bool:
+        if self._is_in_project(path):
+            return True
         if self._grant is None or not self._grant.covers(path.name):
             return False
         # Such folders also contain what programs execute, for example the hooks of Git.
@@ -113,7 +151,12 @@ class FileScope:
     def refusal(self, path: Path, *, write: bool = False) -> str | None:
         """Why access is refused, or None. The path must have been resolved before."""
         if self.is_forbidden(path):
-            return f"{display(path)} ist verboten: .env-Dateien und SSH-Schlüssel bleiben immer zu."
+            if is_env(path.name):
+                return (
+                    f"{display(path)} ist verboten. Eine .env-Datei kann nur der Nutzer öffnen, "
+                    "mit dem Knopf „Projekt freigeben“ für ihren Ordner."
+                )
+            return f"{display(path)} ist verboten: SSH-Schlüssel bleiben immer zu."
         is_closed = self.is_protected(path) and not self._is_opened(path, write=write)
         if is_closed or self.is_hidden(path) or path.is_relative_to(self.private_dir):
             return f"{display(path)} ist geschützt (Zugangsdaten oder private Daten)."

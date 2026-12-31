@@ -433,6 +433,6 @@ def test_nothing_is_offered_for_an_env_file(bench: Bench):
     model = bench.run([[finds], [SAYS_NO], [reads], [SAYS_NO]], scenario)
     assert not any(SECRET in m.content for r in model.requests for m in r.messages)
     first, second = (turn.steps[0] for turn in bench.store.turns(1))
-    assert "bleiben immer zu" in first.result
+    assert "verbotene" in first.result
     assert second.state is StepState.DENIED
     assert not any("Soll ich" in turn.answer for turn in bench.store.turns(1))

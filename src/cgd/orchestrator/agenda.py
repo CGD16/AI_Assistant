@@ -191,7 +191,9 @@ class Agenda:
             if not 1 <= change.goal <= len(self.goals):
                 continue
             goal = self.goals[change.goal - 1]
-            if goal.state != "offen" or change.state == "offen":
+            # What was given up may still work out later, but nothing is reopened.
+            is_late = goal.state != "offen" and change.state != "erledigt"
+            if goal.state == "erledigt" or is_late or change.state == "offen":
                 continue
             if change.state == "erledigt" and not (self.has_success and self._is_written(goal)):
                 told.append(f"{change.goal}. nicht bestätigt: {goal.what}")

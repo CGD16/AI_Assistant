@@ -151,6 +151,11 @@ class Action:
     grant: Grant | None = None  # what the user has opened for this session
     is_sensitive: bool = False  # touches what is protected, or comes after having seen it
     secret: str = field(default="", repr=False)  # entered by the user for this action only
+    # In a project that the user has opened:
+    folder: Path | None = None  # all that the command can see
+    hosts: tuple[str, ...] = ()  # which a command wants to reach; without any, it is offline
+    is_masked: bool = False  # touches credentials, of which only references are shown
+    shown: ToolCall | None = None  # the call without values, for everything that is kept
 
 
 class Origin(StrEnum):
@@ -172,6 +177,7 @@ class ToolOutput:
     is_withheld: bool = False  # something protected was left out
     code: str = ""  # technical reason of a failure, see `ToolError`
     is_failed: bool = False  # it did not work, but there is something to see
+    concealed: tuple[str, ...] = ()  # names of credentials whose values were left out
 
 
 @dataclass(frozen=True, slots=True)

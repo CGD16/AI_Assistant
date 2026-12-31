@@ -133,6 +133,12 @@ textarea { width: 100%; resize: none; max-height: 40vh; padding: .7rem .9rem; bo
 .step-actions button { padding: .3rem .75rem; }
 dialog { max-width: 28rem; border: 1px solid var(--line); border-radius: 12px; padding: 1.1rem 1.35rem; color: inherit; background: var(--bg); }
 :is(#actions-taken, #traces) .cause { display: block; color: var(--muted); font: .75rem/1.4 ui-monospace, monospace; overflow-wrap: anywhere; }
+#project label { display: block; margin: .6rem 0; }
+#project form { max-width: none; padding: 0; }
+#project-folder { width: 100%; margin-top: .25rem; padding: .45rem .7rem; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+#project select { font: inherit; color: inherit; padding: .3rem .5rem; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+#project-error { color: var(--bad); }
+#project-open { padding: .2rem .75rem; white-space: nowrap; font-size: .85rem; }
 dialog::backdrop { background: rgb(0 0 0 / .4); }
 dialog h2 { margin: 0; font-size: 1.05rem; }
 dialog p { margin: .6rem 0; overflow-wrap: anywhere; }
@@ -230,7 +236,7 @@ main { z-index: 1; }
 }
 /* The conversation is spoken. Its text is only shown in the chat, which stays up to date. What
    remains is what needs a click or explains why nothing happens. */
-.stage :is(#sidebar, #menu, #title, #quiet, #form > :not(.actions), .actions > :not(#error)) { display: none; }
+.stage :is(#sidebar, #menu, #title, #quiet, #project-open, #form > :not(.actions), .actions > :not(#error)) { display: none; }
 .stage #form { padding-bottom: 1.5rem; }
 .stage .actions { justify-content: center; }
 .stage #error { flex: none; max-width: 100%; padding: .4rem .9rem; border-radius: 10px; background: rgb(8 14 18 / .8); }

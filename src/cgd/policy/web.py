@@ -86,6 +86,12 @@ def could_reveal(url: str, exposure: Exposure) -> bool:
     return bool(parts.query) or is_long or any(len(piece) > 30 for piece in pieces)
 
 
+def names_host(host: str, questions: tuple[str, ...]) -> bool:
+    """Whether the user has mentioned the site."""
+    typed = [canonical(url).partition("/")[0] for text in questions for url in urls_in(text)]
+    return host.removeprefix("www.") in typed or _is_named(host, questions)
+
+
 def is_known(url: str, exposure: Exposure) -> bool:
     """Whether the user has typed the address, or a search has found it."""
     known = {canonical(link) for link in exposure.links}

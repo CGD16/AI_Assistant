@@ -361,6 +361,15 @@ def test_only_a_success_can_finish_a_goal():
     assert agenda.goals[0].state == "erledigt" and agenda.current is agenda.goals[1]
 
 
+def test_a_goal_can_still_succeed_later():
+    agenda = Agenda("x", [Goal("a", state="teilweise"), Goal("b")])
+    agenda.record([step("read_file", "Text")])
+    agenda.apply(done(1, 2))
+    assert agenda.goals[0].state == "erledigt"
+    agenda.apply(Assessment(changes=[Change(goal=1, state="gescheitert", why="")], next=2, way=""))
+    assert agenda.goals[0].state == "erledigt"
+
+
 def test_a_goal_has_a_budget_which_going_on_renews():
     agenda = Agenda("x", [Goal("a"), Goal("b")])
     for _ in range(FAILURES_PER_GOAL - 1):

@@ -74,6 +74,14 @@ class RevokeGrant(Wire):
     type: Literal["grant.revoke"] = "grant.revoke"
 
 
+class OpenProject(Wire):
+    """The user lets the assistant work in a folder without being asked, for this session."""
+
+    type: Literal["project.open"] = "project.open"
+    folder: Annotated[str, Field(min_length=1, max_length=1000)]
+    minutes: Annotated[float, Field(ge=0, le=480)] = 60  # 0: until the session ends
+
+
 class WindowFocus(Wire):
     """Whether the user's keyboard is in this window. The assistant must never operate it."""
 
@@ -89,7 +97,8 @@ ClientEvent = Annotated[
     | AnswerAloud
     | UndoStep
     | WindowFocus
-    | RevokeGrant,
+    | RevokeGrant
+    | OpenProject,
     Field(discriminator="type"),
 ]
 client_event: TypeAdapter[ClientEvent] = TypeAdapter(ClientEvent)
@@ -139,6 +148,7 @@ class GrantView(Wire):
 
     label: str
     until: datetime | None  # None: until the session ends
+    project: str = ""  # folder in which it works without being asked
 
 
 class Snapshot(Wire):
@@ -152,6 +162,13 @@ class Snapshot(Wire):
 class GrantChanged(Wire):
     type: Literal["grant.changed"] = "grant.changed"
     grant: GrantView | None
+
+
+class ProjectWanted(Wire):
+    """The user has asked for it in a message. Only a click in the dialog opens it."""
+
+    type: Literal["project.wanted"] = "project.wanted"
+    folder: str
 
 
 class TaskStarted(Wire):
@@ -212,6 +229,7 @@ ServerEvent = Annotated[
     | TaskFinished
     | SessionsChanged
     | GrantChanged
+    | ProjectWanted
     | ErrorEvent,
     Field(discriminator="type"),
 ]

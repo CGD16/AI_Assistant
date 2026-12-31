@@ -42,7 +42,8 @@
     <button id="menu" type="button" aria-label="Seitenleiste" title="Seitenleiste ein- oder ausblenden (Strg+B)" aria-controls="sidebar" aria-expanded="true">☰</button>
     <h1 id="title">Neues Gespräch</h1>
     <label id="listening" title="Das Mikrofon bleibt offen. Auch Hallo, Hi, Okay, Moin, Servus, Guten Morgen oder nur der Name gehen. Der Ton wird nur auf diesem Computer ausgewertet und nicht gespeichert."><input id="listen" type="checkbox"> <span id="listen-text">Auf „Hey CGD“ hören</span></label>
-    <div id="grant" role="status" hidden><span></span><button type="button" title="Sensible Daten sofort wieder sperren">Sperren</button></div>
+    <div id="grant" role="status" hidden><span></span><button type="button" title="Die Freigabe sofort beenden">Sperren</button></div>
+    <button id="project-open" type="button" title="CGD in einem Projektordner ohne Rückfragen arbeiten lassen, nur für diese Sitzung">Projekt freigeben</button>
     <button id="quiet" type="button" title="Vorlesen beenden (Escape)" hidden>Stimme aus</button>
     <button id="stage-toggle" type="button">Gesprächsmodus</button>
   </header>
@@ -75,6 +76,28 @@
     <button id="delete-yes" type="button" class="danger">Löschen</button>
     <button id="delete-no" type="button" autofocus>Behalten</button>
   </div>
+</dialog>
+<dialog id="project" aria-labelledby="project-heading">
+  <form id="project-form">
+    <h2 id="project-heading">Projekt für diese Sitzung freigeben</h2>
+    <p>CGD arbeitet dann in diesem Ordner selbstständig, ohne bei jedem Schritt zu fragen.</p>
+    <label>Projektordner <input id="project-folder" required maxlength="1000" placeholder="~/Projekte/Wetterstation" autocomplete="off" spellcheck="false"></label>
+    <label>Gilt <select id="project-minutes">
+      <option value="30">30 Minuten</option>
+      <option value="60" selected>1 Stunde</option>
+      <option value="120">2 Stunden</option>
+      <option value="240">4 Stunden</option>
+      <option value="0">bis die Sitzung endet</option>
+    </select></label>
+    <p><strong>Ohne Rückfrage:</strong> Dateien lesen und ändern, Befehle und Skripte im Projekt ausführen, Pakete aus den üblichen Quellen laden. Programme können dort auch <code>.env</code> und Zugangsdaten benutzen. CGD selbst sieht nur deren Namen, nie die Werte.</p>
+    <p><strong>Fragt weiterhin:</strong> Löschen, Hochladen und Senden, unbekannte Adressen, das Schließen von Programmen und alles außerhalb des Ordners. SSH-Schlüssel bleiben gesperrt.</p>
+    <p class="hint">Was ein Befehl im Projekt ändert, lässt sich nicht mit „Rückgängig“ zurücknehmen. Gib nur Projekte frei, deren Inhalt du vertraust.</p>
+    <p id="project-error" role="alert"></p>
+    <div class="step-actions">
+      <button type="submit" class="primary">Freigeben</button>
+      <button id="project-close" type="button">Abbrechen</button>
+    </div>
+  </form>
 </dialog>
 <dialog id="settings" aria-labelledby="settings-heading">
   <h2 id="settings-heading">Einstellungen</h2>

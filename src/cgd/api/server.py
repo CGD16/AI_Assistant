@@ -473,6 +473,10 @@ def _handle(
             control.user_answered()
         case p.WindowFocus():
             control.set_own_focus(send, event.has_focus)
+        case p.OpenProject():
+            if control.could_be_own_click:
+                raise RequestError(OWN_CLICK)
+            orchestrator.open_project(send, event.folder, event.minutes)
         case p.RevokeGrant():
             orchestrator.revoke(send)
         case p.UndoStep():

@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from cgd.domain.errors import ToolError
 from cgd.domain.grants import Grant
 from cgd.domain.models import Action, ToolCall, ToolOutput, ToolSchema
+from cgd.policy import vault
 from cgd.policy.files import is_secret
 from cgd.policy.secrets import REMOVED, without_keys, without_secrets
 from cgd.tools.arguments import Arguments
@@ -96,7 +97,25 @@ class ToolRegistry:
 
     def prepare(self, call: ToolCall, grant: Grant | None = None) -> Action:
         action = self._prepare(call, grant)
-        return replace(action, grant=grant, is_store=is_store(action))
+        action = replace(action, grant=grant, is_store=is_store(action))
+        if grant is None or grant.project is None:
+            return action
+        scope = self._files.scope.opened(grant)
+        if any(map(scope.is_masked, (*action.reads, *action.writes))):
+            texts = ("content", "old_text", "new_text")
+            safe = {k: vault.mask(v) if k in texts else v for k, v in call.arguments.items()}
+            action = replace(action, is_masked=True, shown=ToolCall(call.name, safe))
+            if action.detail:
+                action = replace(action, detail=vault.mask(action.detail))
+        # A normal file may contain such a value as well.
+        return replace(action, detail=vault.conceal(action.detail, self._secrets(grant)))
+
+    def project(self, text: str) -> Path:
+        with _os_errors():
+            return self._files.scope.project(text)
+
+    def _secrets(self, grant: Grant | None) -> dict[str, str]:
+        return self._files.opened(grant).secrets() if grant and grant.project else {}
 
     def _prepare(self, call: ToolCall, grant: Grant | None) -> Action:
         arguments = self._arguments(call)
@@ -118,7 +137,7 @@ class ToolRegistry:
                 case RunCode():
                     return self._sandbox.prepare(call, arguments)
                 case RunCommand() | SystemStatus():
-                    return self._system.prepare(call, arguments)
+                    return self._system.opened(grant).prepare(call, arguments)
                 case OpenApp() if self._control.can_open(arguments):
                     return self._control.prepare(call, arguments)
                 case OpenApp() | OpenFile() | OpenUrl():
@@ -129,7 +148,17 @@ class ToolRegistry:
     def execute(
         self, action: Action, save_undo: Callable[[str], None], cancelled: Callable[[], bool]
     ) -> ToolOutput:
-        output = self._execute(action, save_undo, cancelled)
+        # Also from before: a program may replace a key and print the old one.
+        before = self._secrets(action.grant)
+        try:
+            output = self._execute(action, save_undo, cancelled)
+        except ToolError as e:
+            if not before:
+                raise
+            raise type(e)(vault.conceal(str(e), before), e.code, e.cause) from e
+        if action.grant and action.grant.project:
+            text = vault.conceal(output.text, before | self._secrets(action.grant))
+            output = replace(output, text=text, concealed=vault.names(text))
         # Files and programs may contain keys, which the model must neither see nor pass on.
         if not _shows_secrets(action):
             return replace(output, text=without_keys(output.text))
@@ -153,7 +182,7 @@ class ToolRegistry:
                 case RunCode():
                     return self._sandbox.execute(action, arguments, save_undo, cancelled)
                 case RunCommand() | SystemStatus():
-                    return self._system.execute(action, cancelled)
+                    return self._system.opened(action.grant).execute(action, cancelled)
                 case OpenUrl():
                     return ToolOutput(
                         self._control.show_page(

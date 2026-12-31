@@ -574,15 +574,36 @@ function finishTask(event) {
 
 /** Visible as long as sensitive data are open, so that it is clear why they may be read aloud. */
 function showGrant(grant) {
+  $("project-open").hidden = Boolean(grant?.project);
   $("grant").hidden = !grant;
   if (!grant) return void ($("grant").firstElementChild.textContent = "");
   const time = grant.until && new Date(grant.until).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
-  $("grant").firstElementChild.textContent =
-    `Sitzungs-Freigabe für sensible Daten: aktiv${time ? ` bis ${time}` : ""}`;
+  const what = grant.project
+    ? `Projekt „${grant.project.split("/").pop()}“ offen`
+    : "Sitzungs-Freigabe für sensible Daten: aktiv";
+  $("grant").firstElementChild.textContent = `${what}${time ? ` bis ${time}` : ""}`;
   $("grant").title = `CGD darf in diesem Gespräch: ${grant.label}. Gespeichert wird davon nichts.`;
 }
 $("grant").querySelector("button").addEventListener("click", () => {
   if (isOpen()) send({ type: "grant.revoke" });
+});
+
+// Only a click opens a project. What was said or written at most fills in the folder.
+function askForProject(folder = "") {
+  $("project-error").textContent = "";
+  if (folder) $("project-folder").value = folder;
+  if (!$("project").open) $("project").showModal();
+  $("project-folder").focus();
+}
+
+$("project-open").addEventListener("click", () => askForProject());
+$("project-close").addEventListener("click", () => $("project").close());
+$("project-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!isOpen()) return void ($("project-error").textContent = "Keine Verbindung zum Dienst.");
+  $("project-error").textContent = "";
+  const folder = $("project-folder").value.trim();
+  if (folder) send({ type: "project.open", folder, minutes: Number($("project-minutes").value) });
 });
 
 function showSnapshot(event) {
@@ -705,10 +726,13 @@ function receive(event) {
     case "grant.changed":
       if (!event.grant) speaker.stop(); // it could be reading something out
       showGrant(event.grant);
+      if (event.grant?.project) $("project").close();
       break;
+    case "project.wanted": askForProject(event.folder); break;
     case "sessions.changed": refreshSessions(); break;
     case "error":
-      if (asked?.isSent) refuseAnswer(event.message);
+      if ($("project").open) $("project-error").textContent = event.message;
+      else if (asked?.isSent) refuseAnswer(event.message);
       else {
         unsent = null;
         $("error").textContent = event.message;

@@ -521,10 +521,11 @@ The model stays on the GPU after CGD is closed, so that the next start is fast. 
 | Replace the content of a file | the same folders, at once; can be undone | |
 | Delete, or change more than 10 files with one step | the same folders, only after you approve | |
 | Never, except [for one session](#opening-sensitive-data-for-one-session) | credentials such as password files and tokens, `.git` | – |
-| Never, not even for one session | `.env` files, `.ssh` and SSH keys, wherever they are | – |
+| Only in a project that you [open for the session](#letting-cgd-work-in-a-project-without-questions), without showing the values | `.env` files | – |
+| Never, not even for one session | `.ssh` and SSH keys, wherever they are | – |
 | Never | hidden files and folders directly in your home folder, such as `~/.ssh`, `~/.config` and `~/.zshrc`: SSH keys, browser data and settings of programs | – |
 
-A keyword is enough to find a folder or file: "Öffne den FAU-Ordner", "Was liegt bei Skylab?". Folders come first, and small differences in spelling do not matter. Templates such as `.env.example` and `.example.env` are open, the `.env` itself never is.
+A keyword is enough to find a folder or file: "Öffne den FAU-Ordner", "Was liegt bei Skylab?". Folders come first, and small differences in spelling do not matter. Templates such as `.env.example` and `.example.env` are open, the `.env` itself only in a project that you open for the session.
 
 Every change can be undone, as long as the file has not been changed since. Deleting moves files to the trash of the desktop, and the assistant cannot empty it. An existing file is never replaced by copying or moving. Only folders that may be read can be changed. To make a folder read-only, leave it out of `write_dirs` in `~/.config/cgd/config.toml`, for example `write_dirs = ["~/Documents", "~/Downloads"]`. `.git` folders stay blocked, so the history of your projects cannot be changed.
 
@@ -836,7 +837,7 @@ GNOME sometimes reports activity although nobody has touched anything. After a s
 
 ### Opening sensitive data for one session
 
-Passwords, keys, bank and identity data are closed. You can open them for the current conversation by saying or typing it. `.env` files and SSH keys are the exception: they always stay closed.
+Passwords, keys, bank and identity data are closed. You can open them for the current conversation by saying or typing it. `.env` files and SSH keys are the exception: this does not open them. For `.env` files, open their project as described below.
 
 | You say | What happens |
 |---|---|
@@ -854,6 +855,24 @@ Fixed rules decide this, not the language model. A question, a condition, a quot
 **Nothing sensitive is saved.** From the moment the assistant has read something sensitive, the conversation only keeps *[Antwort mit sensiblen Daten, nicht gespeichert]* instead of its answers, and the place instead of the content for its actions. When the session ends, the page shows this version too, and the model no longer gets the contents. Backups for undoing are kept in memory and removed.
 
 **What stays closed:** folders outside those you have opened, the data of CGD itself, entering anything in password managers and banking windows (looking is possible), password fields, and dialogs of the system. Programs and commands that the assistant runs never see credentials. Web searches, unknown addresses, new files, commands and typed text ask you first once something sensitive was read, and nothing is added to the memory.
+
+### Letting CGD work in a project without questions
+
+Click *Projekt freigeben* at the top right, enter the folder, and choose how long it lasts: 30 minutes to 4 hours, or until the session ends. You can also write "Du darfst in dieser Sitzung im Ordner ~/Projekte/Wetterstation selbstständig arbeiten". This only fills in the dialog; the click is always yours. Together with *Agent*, CGD then works through a task such as "Finde den Fehler, behebe ihn und teste das Programm" in one go.
+
+| | |
+|---|---|
+| Without asking | reading and changing files in the folder, also `.env` files and other credentials; running commands, scripts and tests there; loading packages from the usual sources such as PyPI, npm and GitHub, and reaching addresses that you have named |
+| Still asks | deleting, `git push`, uploading, running something that was just loaded, unknown addresses, commands outside the folder, copying credentials into a normal file, closing programs, sending messages |
+| Stays closed | SSH keys, the folders of programs, changes to `.git`, the data of CGD, your whole home folder as a project |
+
+- **The model never sees the values.** It gets `API_KEY=‹geheim:API_KEY›` and can move or keep this reference; CGD puts the real value back when it writes the file. Programs in the project read the real values. If one turns up in their output, it is replaced there as well.
+- **Commands only see the project folder,** and have internet access only for a task that names its addresses. After web pages were read, internet access asks once.
+- **If you refuse something,** CGD looks for another way. After two refusals of the same kind, it does not ask again in this answer.
+- **If you step in** with mouse or keyboard, CGD stops as usual. The project stays open until the time is up, you click *Sperren*, say "Sperr das wieder", or leave the conversation. A running command is stopped then.
+- **The list of actions** in the settings names every access to credentials and every command, but no values.
+
+The limits: what a command changes cannot be undone with *Rückgängig*. CGD hides the values it recognises, also in Base64, but a program could show a key in another form, and values with fewer than five characters are not found in outputs. Once a command has internet access, CGD cannot control which addresses it really contacts. If a program copies a key into a normal file, that file is readable after the project is closed. On the screen, windows with `.env` in the title stay closed. Python environments from uv or conda lie outside the project and do not work in it. So only open projects whose contents you trust.
 
 ### Internet search
 
@@ -971,6 +990,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Using open windows again, starting programs through the search of GNOME | New, tested with a stand-in for GNOME |
 | Knowing and operating several windows | New, not yet tested in a real GNOME session |
 | Opening sensitive data for one session | New |
+| Working in an opened project without questions, with hidden credentials | New; tried with the real model on a small test project |
 | Loading the model onto the GPU on start | New |
 | Workflows that survive a restart, proactive assistance, camera, video, smart home | Planned, Phases 5 to 8 |
 

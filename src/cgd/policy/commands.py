@@ -54,6 +54,41 @@ def is_final(command: str) -> bool:
     return bool(FINAL.search(command))
 
 
+# What passes data on, even to a place that is known.
+UPLOADS = re.compile(
+    r"""
+    \bcurl\b[^|;&\n]*\s(?:-d|--data\S*|-F|--form\S*|-T|--upload-file|--json
+        |(?:-X|--request)[\s=]*(?:POST|PUT|PATCH|DELETE))(?=[\s=@]|$)
+    | \bwget\b[^|;&\n]*\s--(?:post|method|body)\S*
+    | \b(?:twine|npm|yarn|pnpm|cargo|poetry|uv)\s+(?:\S+\s+)?(?:upload|publish)\b
+    | \b(?:docker|podman)\s+push\b
+    | [|]\s*(?:sudo\s+)?(?:/\S*/)?(?:ba|z|da)?sh\b | [|]\s*python\S*\b
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
+DOWNLOADS = re.compile(r"\b(?:curl|wget)\b")
+HOST = re.compile(r"\b(?:https?|wss?|ftp|git|ssh)://(?:[^\s/@'\"]+@)?([\w.-]+)", re.IGNORECASE)
+# Where packages come from.
+USUAL_HOSTS = frozenset(
+    {
+        "pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "registry.yarnpkg.com",
+        "crates.io", "index.crates.io", "static.crates.io", "proxy.golang.org", "sum.golang.org",
+        "rubygems.org", "repo.maven.apache.org", "github.com", "codeload.github.com",
+        "raw.githubusercontent.com", "objects.githubusercontent.com",
+    }
+)  # fmt: skip
+
+
+def hosts_in(command: str) -> list[str]:
+    return [host.lower().rstrip(".") for host in HOST.findall(command)]
+
+
+def needs_a_look(command: str) -> bool:
+    """Whether a command asks even in a project that the user has opened: it deletes, passes
+    something on, needs special rights, or runs what it has just loaded."""
+    return is_final(DOWNLOADS.sub(" ", command)) or bool(UPLOADS.search(command))
+
+
 def looks_final(text: str) -> bool:
     """Whether a text would be such a command if a terminal happened to be active."""
     return bool(FINAL_LINE.search(text))

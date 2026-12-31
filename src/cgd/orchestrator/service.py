@@ -4,11 +4,11 @@ import logging
 import re
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from secrets import token_hex
 from typing import Any, Literal
 
@@ -29,7 +29,15 @@ from cgd.domain.claims import (
     tells_contents,
 )
 from cgd.domain.errors import Interrupted, ModelError, RequestError, StorageError, ToolError
-from cgd.domain.grants import ATTACHED, CHANGES, Grant, names_sensitive, wish
+from cgd.domain.grants import (
+    ATTACHED,
+    CHANGES,
+    Grant,
+    asks_for_autonomy,
+    for_project,
+    names_sensitive,
+    wish,
+)
 from cgd.domain.memory import asks_to_forget, asks_to_remember, claims_to_remember
 from cgd.domain.models import (
     Action,
@@ -199,12 +207,31 @@ CORRECTIONS = 1  # of an answer that does not fit what was read; one more for la
 # These change the situation or show it completely, so a click may work again afterwards.
 RECOVERS = frozenset({"press_keys", "type_text", "read_all", "switch_to_app"})
 MISS_LIMIT = "MISS_LIMIT"
+MAX_REFUSALS = 2  # of the same kind within an answer, after that the user is not asked again
+REFUSED_OFTEN = (
+    "Der Nutzer hat so etwas in dieser Antwort schon zweimal abgelehnt und wird nicht noch einmal "
+    "gefragt. Nimm einen Weg, der das nicht braucht, oder nenne es als offen."
+)
 STOPPED_AT = ("[NO_STATE_CHANGE]", "[RETRY_LIMIT]", "[REPEAT_BLOCKED]")
 
 GRANT_ACTIVE = (
     "(Hinweis des Programms: Die Sitzungs-Freigabe ist aktiv. Du darfst {label}, wenn der Nutzer "
     "danach fragt, auch wenn deine Regeln das sonst verbieten. Lies dazu die Dateien mit den "
     "Werkzeugen. Gib nichts davon an Webseiten, Suchmaschinen oder andere weiter.)"
+)
+PROJECT_OPEN = (
+    "(Hinweis des Programms: Der Nutzer hat das Projekt {folder} für diese Sitzung freigegeben. "
+    "Arbeite darin selbstständig, ohne Rückfragen. run_command läuft in diesem Ordner und sieht "
+    "nur ihn; dort startest und testest du auch eigene Programme damit, nicht mit run_code. "
+    "Für Internet nennst du die Ziele in hosts. Du darfst dort auch .env und andere "
+    "Dateien mit Zugangsdaten lesen und ändern. Du siehst statt der Werte Verweise wie "
+    "‹geheim:API_KEY›: Lass sie beim Ändern stehen, das Programm setzt die Werte wieder ein. "
+    "Programme im Projekt bekommen die echten Werte aus der Datei. Versuche nie, Werte sichtbar "
+    "zu machen. Lehnt der Nutzer etwas ab, nimm einen anderen Weg oder nenne es als offen.)"
+)
+PROJECT_WANTED = (
+    "(Hinweis des Programms: Das selbstständige Arbeiten gilt noch nicht. Das Programm zeigt dem "
+    "Nutzer dafür gerade ein Fenster zum Bestätigen. Sag das in einem Satz.)"
 )
 GRANT_ENDED = (
     "(Hinweis des Programms: Die Sitzungs-Freigabe ist jetzt beendet. Bestätige das in einem Satz.)"
@@ -247,7 +274,10 @@ class _Answer:
     """What the user decided about an approval request."""
 
     decision: str  # "once", "task", "session", "enable" or "deny"
-    reason: str = "Der Nutzer hat das abgelehnt."
+    reason: str = (
+        "Der Nutzer hat das abgelehnt. Versuche es nicht in anderer Form. Nimm einen Weg, der das "
+        "nicht braucht, oder nenne es als offen."
+    )
     secret: str = field(default="", repr=False)
     is_expired: bool = False  # nobody has decided anything
 
@@ -271,6 +301,7 @@ class _Running:
     has_sent: bool = False  # a message; the next one asks
     resumes: bool = False  # what was stopped in the last answer
     refused: set[str] = field(default_factory=set[str])  # exact calls the user has refused
+    refusals: Counter[str] = field(default_factory=Counter[str])  # by kind of action
     draft: str = ""  # written, but not shown yet
     is_held: bool = False  # nothing more is shown before the whole answer was checked
     checker: Checker | None = None  # for what was read so far
@@ -325,6 +356,8 @@ class Orchestrator:
         self._plugins = plugins
         self._journal = journal
         self._grants = SessionGrants(journal, settings.sensitive_minutes, self._grant_ended)
+        # Projects opened before the first message of a conversation, with their minutes.
+        self._projects: dict[Send, tuple[Grant, float]] = {}
         self._offers: dict[int, Grant] = {}  # asked for in the last answer
         self._scopes: dict[int, set[str]] = {}  # approved for the session, never saved
         self._clients: dict[Send, int | None] = {}
@@ -362,6 +395,7 @@ class Orchestrator:
             raise RequestError("Dieses Gespräch gibt es nicht.")
         before = self._clients.get(client)
         self._clients[client] = session_id
+        self._projects.pop(client, None)
         if before is not None and before != session_id:
             self._end_grants(before, "Gespräch gewechselt")
         self._show(client, session_id, turns)
@@ -388,6 +422,7 @@ class Orchestrator:
 
     def detach(self, client: Send) -> None:
         session_id = self._clients.pop(client, None)
+        self._projects.pop(client, None)
         if session_id is not None and (self._grants.get(session_id) or session_id in self._scopes):
             # A lost connection comes back at once, a closed window does not.
             loop = asyncio.get_running_loop()
@@ -419,7 +454,25 @@ class Orchestrator:
 
     # Sensitive data
 
+    def open_project(self, client: Send, folder: str, minutes: float) -> None:
+        """Only called for a click of the user. Before the first message, it waits for it."""
+        if client not in self._clients:
+            raise RequestError("Es ist kein Gespräch geöffnet.")
+        try:
+            grant = for_project(self._toolbox.project(folder))
+        except ToolError as e:
+            raise RequestError(str(e)) from e
+        if (session_id := self._clients[client]) is None:
+            self._projects[client] = (grant, minutes)
+            until = datetime.now().astimezone() + timedelta(minutes=minutes) if minutes else None
+            client(p.GrantChanged(grant=_grant_view(OpenGrant(grant, until))))
+        else:
+            opened = self._grants.start(session_id, grant, minutes)
+            self._publish(session_id, p.GrantChanged(grant=_grant_view(opened)))
+
     def revoke(self, client: Send) -> None:
+        if self._projects.pop(client, None):
+            client(p.GrantChanged(grant=None))
         if (session_id := self._clients.get(client)) is not None:
             if running := self._running.get(session_id):
                 running.granted.clear()
@@ -430,8 +483,8 @@ class Orchestrator:
         steps = [s for turn in was.turns.values() for s in turn.steps]
         running = self._running.get(session_id)
         steps += running.steps if running else []
-        for step in steps:
-            if step.is_sensitive and step.undo:
+        for step in [*steps, *was.undos]:
+            if (step.is_sensitive or step in was.undos) and step.undo:
                 try:
                     self._toolbox.forget(step.undo)
                     self._store.save_step(replace(self._for_saving(step), undo=""))
@@ -478,9 +531,18 @@ class Orchestrator:
         ends = wanted == "revoke" and has_grants
         if ends and session_id is not None:
             self._end_grants(session_id, "vom Nutzer widerrufen")
+        waiting = self._projects.get(client) if session_id is None else None
         opened = self._grants.get(session_id)
         grant = wanted if isinstance(wanted, Grant) else opened.grant if opened else None
-        note = GRANT_ACTIVE.format(label=grant.label) if grant else GRANT_ENDED if ends else ""
+        project = waiting[0].project if waiting else opened.grant.project if opened else None
+        note = GRANT_ENDED if ends else ""
+        if grant and grant.is_reading:
+            note = GRANT_ACTIVE.format(label=grant.with_project(None).label)
+        if project:
+            note = f"{note}\n{PROJECT_OPEN.format(folder=project)}".strip()
+        place = asks_for_autonomy(text)
+        if place is not None and not project:
+            note = f"{note}\n{PROJECT_WANTED}".strip()
         if wanted == "unclear":
             note = f"{note}\n{GRANT_UNCLEAR}".strip()
         turns: Sequence[Turn] = ()
@@ -507,6 +569,8 @@ class Orchestrator:
             job.cancel()
         saved = self._question_for_saving(text) if grant else text
         ref = self._store.begin_turn(session_id, saved, profile, now)
+        if waiting:
+            opened = self._grants.start(ref.session_id, *waiting)
         if isinstance(wanted, Grant):
             opened = self._grants.start(ref.session_id, wanted)
         earlier = _exposure(
@@ -538,6 +602,8 @@ class Orchestrator:
         # A callback also runs if the task is cancelled before its first step.
         running.task.add_done_callback(lambda task: self._finish(running, task))
 
+        if place is not None and not project:
+            client(p.ProjectWanted(folder=place))
         if session_id is None:
             self.attach(client, ref.session_id)
         else:
@@ -1071,6 +1137,8 @@ class Orchestrator:
             if decision.hides:
                 hidden = ToolCall(call.name, dict.fromkeys(call.arguments, HIDDEN))
                 step = replace(step, call=hidden, detail="")
+            elif action.shown:
+                step = replace(step, call=action.shown)
             if decision.outcome == "deny":
                 if decision.needs_grant:
                     changes = bool(action.writes) or action.control is not None
@@ -1088,6 +1156,9 @@ class Orchestrator:
                 if key == GOING_ON:
                     reason = "Der Nutzer wollte nach der Unterbrechung nicht weitermachen."
                 return self._put_step(running, step, StepState.DENIED, reason)
+            kind = f"{call.name} {decision.grant}"
+            if running.refusals[kind] >= MAX_REFUSALS and not decision.plugin:
+                return self._put_step(running, step, StepState.DENIED, REFUSED_OFTEN)
             plugin = self._plugins.state(decision.plugin).name if decision.plugin else ""
             needs_secret = action.control is not None and action.control.kind == "secret"
             step = replace(
@@ -1106,6 +1177,7 @@ class Orchestrator:
             if answer.decision == "deny":
                 if not answer.is_expired:
                     running.refused.add(key)
+                    running.refusals[kind] += 1
                 return self._put_step(running, step, StepState.DENIED, answer.reason)
             if decision.plugin:
                 try:
@@ -1164,9 +1236,17 @@ class Orchestrator:
             undo = data
             self._store.save_step(replace(self._for_saving(step), undo=data))
 
+        def is_stopped() -> bool:
+            """A command in a project also ends together with the permission for it."""
+            grant = self._grants.grant(running.ref.session_id)
+            is_closed = action.folder is not None and (
+                grant is None or grant.project != action.folder
+            )
+            return stop.is_set() or is_closed
+
         def work() -> tuple[StepState, ToolOutput]:
             try:
-                output = self._toolbox.execute(action, save_undo, stop.is_set)
+                output = self._toolbox.execute(action, save_undo, is_stopped)
                 return StepState.ERROR if output.is_failed else StepState.OK, output
             except Interrupted as e:
                 return StepState.INTERRUPTED, _failure(e)
@@ -1203,10 +1283,22 @@ class Orchestrator:
         step = replace(step, origin=output.origin, links=output.links, images=images)
         step = replace(step, code=output.code)
         step = replace(step, is_sensitive=step.is_sensitive or output.is_sensitive)
+        self._note_use(running, step, action, output)
         step = self._change_step(running, step)
         if cancelled:
             raise asyncio.CancelledError
         return step
+
+    def _note_use(self, running: _Running, step: Step, action: Action, output: ToolOutput) -> None:
+        """Commands are listed as well, because they could read everything in the project."""
+        opened = self._grants.get(running.ref.session_id)
+        if opened is None or not (action.is_masked or action.folder or output.concealed):
+            return
+        title = f"{action.title}: {action.command}" if action.command else action.title
+        title = self._policy.without_secrets(" ".join(title.split()))[:300]
+        self._grants.record_use(title, output.concealed, "durch Projekt-Freigabe erlaubt")
+        if action.is_masked and step.undo:
+            opened.undos.append(step)
 
     def _still_permitted(
         self, running: _Running, action: Action, state: StepState, output: ToolOutput
@@ -1236,6 +1328,7 @@ class Orchestrator:
             state, output = self._still_permitted(running, action, *job.result())
         else:
             state, output = StepState.ERROR, ToolOutput("Das hat zu lange gedauert.")
+        self._note_use(running, step, action, output)
         result, images = fitting(output, self._result_budget(running))
         step = replace(step, state=state, result=result, images=images)
         step = replace(step, is_sensitive=step.is_sensitive or output.is_sensitive)
@@ -1412,7 +1505,10 @@ def _knows_secrets(running: _Running) -> bool:
 
 
 def _grant_view(opened: OpenGrant | None) -> p.GrantView | None:
-    return p.GrantView(label=opened.grant.label, until=opened.until) if opened else None
+    if opened is None:
+        return None
+    project = str(opened.grant.project or "")
+    return p.GrantView(label=opened.grant.label, until=opened.until, project=project)
 
 
 def _exposure(steps: Sequence[Step], before: Exposure) -> Exposure:

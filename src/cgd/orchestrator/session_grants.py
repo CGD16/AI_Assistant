@@ -5,7 +5,7 @@ Everything here is only in memory. The database never gets the contents, not eve
 
 import asyncio
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -16,6 +16,7 @@ from cgd.domain.ports import Journal
 from cgd.orchestrator.context import brief
 
 NAME = "Sitzungs-Freigabe für sensible Daten"
+PROJECT = "Projekt-Freigabe"
 NOT_SAVED = "[Sensible Daten, nicht gespeichert]"
 ANSWER_NOT_SAVED = "[Antwort mit sensiblen Daten, nicht gespeichert]"
 # Arguments that say where something happened, not what it contained.
@@ -45,6 +46,7 @@ class OpenGrant:
     until: datetime | None
     turns: dict[int, Turn] = field(default_factory=dict[int, Turn])  # with their real contents
     timer: asyncio.TimerHandle | None = None
+    undos: list[Step] = field(default_factory=list[Step])  # with backups of credentials
 
 
 class SessionGrants:
@@ -63,20 +65,30 @@ class SessionGrants:
     def grant(self, session_id: int) -> Grant | None:
         return found.grant if (found := self._open.get(session_id)) else None
 
-    def start(self, session_id: int, grant: Grant) -> OpenGrant:
-        """A new statement of the user replaces the one before."""
+    def start(self, session_id: int, grant: Grant, minutes: float | None = None) -> OpenGrant:
+        """A new statement of the user replaces the one before, but reading and working in a
+        project can be open together. Then both end with the one that ends first."""
         before = self._open.get(session_id)
         if before and before.timer:
             before.timer.cancel()
-        until = None
-        opened = OpenGrant(grant, until, before.turns if before else {})
-        if self._minutes:
-            opened.until = datetime.now().astimezone() + timedelta(minutes=self._minutes)
+        is_joined = False
+        if before and grant.project and before.grant.is_reading:
+            grant, is_joined = before.grant.with_project(grant.project), True
+        elif before and before.grant.project and not grant.project:
+            grant, is_joined = grant.with_project(before.grant.project), True
+        minutes = self._minutes if minutes is None else minutes
+        now = datetime.now().astimezone()
+        ends = [now + timedelta(minutes=minutes)] if minutes else []
+        if is_joined and before and before.until:
+            ends.append(before.until)
+        opened = OpenGrant(grant, min(ends, default=None), before.turns if before else {})
+        opened.undos = before.undos if before else []
+        if opened.until:
             opened.timer = asyncio.get_running_loop().call_later(
-                self._minutes * 60, self.end, session_id, "Zeit abgelaufen"
+                (opened.until - now).total_seconds(), self.end, session_id, "Zeit abgelaufen"
             )
         self._open[session_id] = opened
-        self._journal.add(f"{NAME}: {grant.label}", "CGD", "vom Nutzer erteilt")
+        self._journal.add(f"{_name(grant)}: {grant.label}", "CGD", "vom Nutzer erteilt")
         return opened
 
     def end(self, session_id: int, reason: str) -> None:
@@ -84,12 +96,21 @@ class SessionGrants:
             return
         if opened.timer:
             opened.timer.cancel()
-        self._journal.add(NAME, "CGD", f"beendet: {reason}")
+        self._journal.add(_name(opened.grant), "CGD", f"beendet: {reason}")
         self._ended(session_id, opened)
         opened.turns.clear()
 
     def record(self, tool: str, title: str) -> None:
         self._journal.add(safe_title(tool, title), "CGD", "durch Sitzungs-Freigabe erlaubt")
+
+    def record_use(self, title: str, names: Sequence[str], outcome: str) -> None:
+        """What a step in a project had to do with credentials. Only ever their names."""
+        used = f" [{', '.join(names)}, Werte verborgen]" if names else ""
+        self._journal.add(f"{without_quotes(title)}{used}", "CGD", outcome)
+
+
+def _name(grant: Grant) -> str:
+    return PROJECT if grant.project else NAME
 
 
 def for_database(step: Step, without_secrets: Callable[[str], str]) -> Step:

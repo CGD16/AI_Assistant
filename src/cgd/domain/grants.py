@@ -5,7 +5,8 @@ does not name the session, opens nothing.
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Literal
 
 from cgd.domain.forbidden import is_forbidden
@@ -26,12 +27,25 @@ class Grant:
     finances: bool = True  # bank, card and identity data
     can_change: bool = False  # otherwise only reading, also aloud
     files: tuple[str, ...] = ()  # if named, nothing else is open
+    # A project in which the assistant works on its own. Its credentials can be used there, but
+    # the model only sees references to them, see `cgd.policy.vault`.
+    project: Path | None = None
 
     def covers(self, name: str) -> bool:
         """Whether a protected file is open. "token" stands for "token.json" as well."""
         name = name.casefold()
+        if is_forbidden(name):
+            return False
         named = any(name == f or name.startswith(f"{f}.") for f in self.files)
         return self.logins and (named or not self.files)
+
+    def with_project(self, folder: Path | None) -> "Grant":
+        return replace(self, project=folder)
+
+    @property
+    def is_reading(self) -> bool:
+        """Whether sensitive data may be read and named, not only used in a project."""
+        return self.logins or self.finances
 
     @property
     def on_screen(self) -> "Grant | None":
@@ -40,6 +54,14 @@ class Grant:
 
     @property
     def label(self) -> str:
+        reading = self._reading_label if self.is_reading else ""
+        if self.project is None:
+            return reading
+        work = f"in {self.project} selbstständig arbeiten"
+        return f"{work}, {reading}" if reading else work
+
+    @property
+    def _reading_label(self) -> str:
         if self.files:
             what = ", ".join(self.files)
         elif self.logins and self.finances:
@@ -51,6 +73,11 @@ class Grant:
     @property
     def rights(self) -> str:
         return "lesen, vorlesen und bearbeiten" if self.can_change else "lesen und vorlesen"
+
+
+def for_project(folder: Path) -> Grant:
+    """Opens nothing for reading aloud."""
+    return Grant(logins=False, finances=False, project=folder)
 
 
 Wish = Grant | Literal["revoke", "unclear"] | None
@@ -130,6 +157,18 @@ REVOKES = re.compile(
     re.VERBOSE | re.IGNORECASE,
 )
 
+WITHOUT_ASKING = re.compile(r"\bohne\s+(?:\w+\s+)?(?:rück|nach|zwischen)?fragen?\b", re.IGNORECASE)
+AUTONOMOUS = re.compile(
+    r"\bautonom\w*|\bselbstst?ändig\w*|\beigenständig\w*|\bon\ your\ own\b"
+    rf"|{WITHOUT_ASKING.pattern}",
+    re.IGNORECASE,
+)
+PLACE = re.compile(
+    r"\b(?:ordner|projekt\w*|verzeichnis|folder|project)\s+(?:„([^“”\"]+)[“”\"]|\"([^\"]+)\""
+    r"|([~/\w][~/\w.-]*[\w/]))|(?<![\w/])(~?/[\w./-]*\w)",
+    re.IGNORECASE,
+)
+
 YES = _words("ja jawohl jap jep jo yes okay ok klar gerne einverstanden")
 AFTER_YES = YES | _words(
     "bitte für in diese dieser dieses diesem sitzung session gespräch chat gilt das du darfst "
@@ -162,6 +201,22 @@ def wish(message: str, offered: Grant | None = None) -> Wish:
     if found and not is_unclear:
         return found
     return "unclear" if (found or is_unclear) else None
+
+
+def asks_for_autonomy(message: str) -> str | None:
+    """The folder in which the user wants the assistant to work on its own, or None.
+
+    It may be empty. This grants nothing yet: the user confirms it with a click.
+    """
+    text = ATTACHED.sub("", message).strip()
+    if len(text) > MAX_CHARS or not (AUTONOMOUS.search(text) and SESSION.search(text)):
+        return None
+    for sentence in filter(None, SENTENCE.split(text)):
+        is_clear = PERMITS.search(sentence) and AUTONOMOUS.search(sentence)
+        if is_clear and not (NEGATED.search(WITHOUT_ASKING.sub("", sentence)) or "?" in sentence):
+            place = PLACE.search(sentence)
+            return next(filter(None, place.groups()), "") if place else ""
+    return None
 
 
 def names_sensitive(message: str) -> bool:

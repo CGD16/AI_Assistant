@@ -1246,7 +1246,9 @@ Files added to a message are uploaded to `POST /api/files`, which needs the same
 - **CGD must not approve its own actions.** The page reports whether it has the keyboard focus, and then nothing is typed or clicked. In addition, the service ignores approvals and switches for two seconds after an own event.
 - **Secrets.** `policy/secrets.py` finds them by their form. Lines on the screen that contain one are painted over before the model sees the picture; in files and program output, keys and tokens are replaced, and files with the replacement cannot be written back. A call that would type a secret is refused, and its arguments are not saved. `enter_password` takes the password from the approval card to the field without passing the model, the database or a log.
 - **Session grant.** `domain/grants.py` recognises the statement of the user by fixed patterns: a permission, the session, the kind of data and a verb, in one sentence that is no question, condition, quotation or negation. The model has no part in it. If a step was refused only for lack of a grant (`Decision.needs_grant`), the orchestrator itself adds the question to the answer, and only the very next message can agree.
-  - `orchestrator/session_grants.py` keeps grants in memory. Policy and tools get them with each call (`Exposure.grant`, `Action.grant`); `FileScope.opened` returns a scope with these files, and the original stays closed. Sandbox and shell commands never get one.
+  - `orchestrator/session_grants.py` keeps grants in memory. Policy and tools get them with each call (`Exposure.grant`, `Action.grant`); `FileScope.opened` returns a scope with these files, and the original stays closed. The sandbox never gets one, and shell commands only one for a project.
+  - `Grant.project` opens a folder for work without questions (`project.open`, only by a click). `FileScope` then also opens its `.env` files, but `is_masked` marks them, and `policy/vault.py` shows references instead of values. By default a value is hidden; only what is obviously a setting is shown. `restore` puts values back, and only in the file they come from. `ToolRegistry` replaces known values in every result, error and preview, and `Action.shown` is the version of a call that is saved.
+  - `run_command` in such a project gets a sandbox with only this folder, `.git` read-only, and no network unless `hosts` or an address names a target. `AssistantPolicy._in_project` allows it except for deleting, uploading and running loaded code, unknown hosts, and network access after web pages were read. The network itself is not filtered by host.
   - A step is *sensitive* if it touched something protected, or if the model already knew something. Then `for_database` replaces contents, titles and arguments before they are written, and the answer is not saved at all, because a paraphrased or spelled secret cannot be found by its form. The real turns are kept beside it in memory for the next questions.
   - Ending it drops these turns, cancels an answer that knows something, removes backups from `$XDG_RUNTIME_DIR` and sends all windows the saved version.
   - Not covered: Ollama keeps the last prompt in its own memory until the next one replaces it.
@@ -1282,7 +1284,7 @@ A process already running as your user can read most of what CGD can. CGD does n
 | **R4 Sensitive or financial** | Credentials, payments, locks | Ask with re-authentication; payments not implemented | No |
 | **R5 Administrative** | `sudo`, system services, policies | Deny; CGD displays the command for you to run | No |
 
-The class can depend on the arguments: writing a new file is R1, overwriting without a backup R3. "Read-only" does not mean harmless: `~/.ssh`, `~/.gnupg`, browser profiles, keyrings and `.env` files are blocked for all tools. A grant for the session opens some protected files, but never `.env` files or anything of SSH (`domain/forbidden.py`).
+The class can depend on the arguments: writing a new file is R1, overwriting without a backup R3. "Read-only" does not mean harmless: `~/.ssh`, `~/.gnupg`, browser profiles, keyrings and `.env` files are blocked for all tools. A grant for the session opens some protected files, but never SSH keys; `.env` files only inside an opened project and without their values. It does not open `.env` files elsewhere or anything of SSH (`domain/forbidden.py`).
 
 ### 15.3 Decision procedure
 
@@ -1548,6 +1550,7 @@ AI_Assistant/
 │   │   ├── ollama.py
 │   │   └── fake.py           # scripted model for tests
 │   ├── policy/
+│   │   ├── vault.py          # references in place of credentials
 │   │   ├── engine.py         # pure functions
 │   │   ├── scopes.py
 │   │   └── approvals.py
