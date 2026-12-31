@@ -1038,7 +1038,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | System status, shell commands | Works; commands that change something need approval |
 | Internet search and reading web pages, with sources | Works |
 | Running programs in a sandbox, starting applications | Works |
-| Web applications for programs that are not installed | Built; automated tests use a stand-in for GNOME, not yet confirmed in daily use |
+| Web applications for programs that are not installed | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
 | App as a download | Open, for now started with `python cgd.py` |
 | Adding files to a message by dragging, pasting or choosing | Works |
 | Deleting conversations | Works |
