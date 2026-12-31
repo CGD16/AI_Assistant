@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, NamedTuple
 
 from PIL import Image
-from pydantic import Field
+from pydantic import AliasChoices, Field
 
 from cgd.domain.errors import Interrupted, ToolError
 from cgd.domain.grants import Grant
@@ -131,6 +131,28 @@ OVERLAYS = 4  # banners and popups that are put away for one view, at most
 OVERLAY_TRIES = 2  # for the same one within one answer
 WAY_TRIES = 2  # for each way to reach or enlarge the same window within one answer
 CLOSINGS = 10  # windows or programs that are closed within one answer, at most
+MOUSE_TRIES = 2  # with the mouse, for the same keys within one answer
+STAYS_SECONDS = 0.4  # that a window has to stay away
+TOLD = 3  # texts that are named as new or gone after an input
+# If these keys do nothing, the button that says the same is clicked, but never one that could
+# send, buy or delete something. What a web page calls so is something else.
+SAID_BY: dict[str, frozenset[str]] = {
+    "ctrl+s": frozenset({"speichern", "sichern", "save"}),
+    "ctrl+shift+s": frozenset({"speichernunter", "saveas"}),
+    "ctrl+n": frozenset({"neu", "neuesdokument", "neuedatei", "new", "newdocument", "newfile"}),
+    "ctrl+t": frozenset({"neuertab", "newtab"}),
+    "ctrl+o": frozenset({"öffnen", "open", "dateiöffnen", "openfile"}),
+    "ctrl+p": frozenset({"drucken", "print"}),
+    "f2": frozenset({"umbenennen", "rename"}),
+}
+ENLARGES = frozenset({"alt+f10", "super+up"})
+# After these, something has to be seen, also if the program needs a moment.
+SHOWS = (SAID_BY.keys() | CLOSES | ENLARGES) - {"ctrl+s"}
+BY_MOUSE = (
+    "Nimm jetzt die Maus, ohne zu fragen: Suche in dieser neuen Ansicht das passende Menü, Feld, "
+    "Symbol oder den Knopf und klicke es an (click, auch mit double oder button right für das "
+    "Kontextmenü, oder drag). Höchstens zwei Versuche, dann ein anderer Weg."
+)
 SAME_SPOT = 4  # pixels that a button may move while the pointer goes there
 ROTATIONS = 4  # windows that are visited with the switcher of GNOME, at most
 ROTATE_SECONDS = 0.6
@@ -195,6 +217,14 @@ APP = Field(
 )
 
 
+# Models often write "name", as for open_app and close_app.
+OPEN_APP = Field(
+    max_length=100,
+    description="Name of the open application",
+    validation_alias=AliasChoices("app", "name"),
+)
+
+
 class InWindow(Arguments):
     window: Annotated[
         int | None,
@@ -246,20 +276,15 @@ class MaximizeWindow(Arguments):
     Works without list_windows. Without app and window, it is the one that was used last.
     """
 
-    app: Annotated[str, Field(max_length=100, description="Name of the open application")] = ""
+    app: Annotated[str, OPEN_APP] = ""
     window: Annotated[int | None, Field(ge=1, description="Number from list_windows")] = None
     fullscreen: Annotated[
         bool, Field(description="Only if the user asks for full screen, without any bars")
     ] = False
 
 
-class Click(InWindow):
-    """Click with the mouse on something you have seen on the screen, in any application.
-
-    Always give view, target and goal. If the text is there several times, add number from the
-    same list. For symbols without text, add x and y in the picture from 0 to 1000 (from left to
-    right, from top to bottom). To click in a certain window, call look_at_screen with window first.
-    """
+class Target(InWindow):
+    """Something on the newest view that the mouse goes to."""
 
     view: Annotated[int, Field(ge=1, description="Number of the newest view (Ansicht)")]
     target: Annotated[
@@ -275,14 +300,48 @@ class Click(InWindow):
         Field(
             min_length=2,
             max_length=100,
-            description="The one step this click is for, such as: Endzeit ändern",
+            description="The one step this is for, such as: Endzeit ändern",
         ),
     ]
     number: Annotated[int | None, Field(ge=1)] = None
     x: Annotated[int | None, Field(ge=0, le=1000)] = None
     y: Annotated[int | None, Field(ge=0, le=1000)] = None
+
+
+class Click(Target):
+    """Click with the mouse on something you have seen on the screen, in any application.
+
+    Always give view, target and goal. If the text is there several times, add number from the
+    same list. For symbols without text, add x and y in the picture from 0 to 1000 (from left to
+    right, from top to bottom). To click in a certain window, call look_at_screen with window first.
+    """
+
     button: Literal["left", "right"] = "left"
     double: bool = False
+
+
+class Drag(Target):
+    """Hold the left mouse button on something, and let it go at another place of the same window.
+
+    For sliders, dividers, entries that are put in another order or folder, and for marking text.
+    The beginning is given as for click, the end as to_target, or with to_x and to_y.
+    """
+
+    to_target: Annotated[
+        str,
+        Field(
+            min_length=1,
+            max_length=200,
+            description="Text where it ends, exactly as in the list; with to_x, to_y what is there",
+        ),
+    ]
+    to_x: Annotated[int | None, Field(ge=0, le=1000)] = None
+    to_y: Annotated[int | None, Field(ge=0, le=1000)] = None
+
+    @property
+    def end(self) -> Target:
+        x, y = self.to_x, self.to_y
+        return Target(view=self.view, target=self.to_target, goal=self.goal, x=x, y=y)
 
 
 class Scroll(InWindow):
@@ -372,13 +431,14 @@ class WindowButton(Arguments):
     """
 
     button: Button
-    app: Annotated[str, Field(max_length=100, description="Name of the open application")] = ""
+    app: Annotated[str, OPEN_APP] = ""
     window: Annotated[int | None, Field(ge=1, description="Number from list_windows")] = None
 
 
 Steps = (
     LookAtScreen
     | Click
+    | Drag
     | Scroll
     | ReadAll
     | PressKeys
@@ -394,7 +454,7 @@ Steps = (
     | OpenApp
 )
 STEPS = (
-    LookAtScreen, Click, Scroll, ReadAll, PressKeys, TypeText, EnterPassword, SwitchToApp,
+    LookAtScreen, Click, Drag, Scroll, ReadAll, PressKeys, TypeText, EnterPassword, SwitchToApp,
     CloseApp, ListWindows, FocusWindow, ArrangeWindows, MaximizeWindow,
     WindowButton,
 )  # fmt: skip
@@ -510,7 +570,9 @@ class ControlTools:
         self._grant: Grant | None = None  # for the action that is being carried out
         self._chosen: App | None = None  # brought to the front, but does not tell its name
         self._ignored: list[str] = []  # activity that was not taken for the user
-        self._futile = 0  # inputs in a row without any visible effect
+        # Inputs in a row without any visible effect, for the mouse and for the keyboard.
+        self._futile = Counter[Literal["mouse", "keyboard"]]()
+        self._minimized: dict[str, int] = {}  # programs and windows put away in this turn
         self._print: Fingerprint | None = None  # of the screen as it was seen last
         self._attempts = Attempts()
         self._scrolls = Counter[Hashable]()  # for each thing that was read in this turn
@@ -607,7 +669,7 @@ class ControlTools:
                 title = f"Knopf „{BUTTONS[arguments.button]}“ in der Titelleiste"
                 kind = "close" if arguments.button == "close" else "arrange"
                 return self._prepare_window(call, arguments, title, kind)
-            case Click() if app := self._instead_of_own():
+            case Target() if app := self._instead_of_own():
                 wanted = Control("switch", app.name)
                 title = f"Wechseln zu: {app.name}, statt in CGD zu klicken"
                 return Action(call, Risk.REVERSIBLE, title, control=wanted, plugin=app.plugin)
@@ -722,14 +784,21 @@ class ControlTools:
     def _prepare_step(
         self,
         call: ToolCall,
-        arguments: LookAtScreen | Click | Scroll | ReadAll | PressKeys | TypeText | EnterPassword,
+        arguments: LookAtScreen
+        | Click
+        | Drag
+        | Scroll
+        | ReadAll
+        | PressKeys
+        | TypeText
+        | EnterPassword,
     ) -> Action:
         kind, title, text, detail = self._describe(arguments)
         is_entry = consents = could_lose = False
         asks = self._asks if self._view else ""
-        if isinstance(arguments, Click) and self._plugins.is_on(CONTROL):
+        if isinstance(arguments, Target) and self._plugins.is_on(CONTROL):
             spot = self._spot(arguments)
-            is_entry = arguments.button == "left" and spot.is_entry
+            is_entry = isinstance(arguments, Click) and arguments.button == "left" and spot.is_entry
             could_lose = loses(asks, spot.label, arguments.target)
             if view := self._view:
                 texts = spot.label, arguments.target
@@ -774,6 +843,7 @@ class ControlTools:
             place=place,
             is_entry=is_entry,
             consents=consents,
+            is_drag=isinstance(arguments, Drag),
             asks_to_save=bool(asks) and app in ("", self._asking),
             loses=could_lose,
         )
@@ -796,6 +866,17 @@ class ControlTools:
                 goal = without_secrets(arguments.goal)
                 title = f"{name} auf „{label or target}“ für „{goal}“"
                 return "click", title, f"{label}\n{target}", ""
+            case Drag():
+                for part in (arguments, arguments.end):
+                    _check_click(part)
+                if not self._plugins.is_on(CONTROL):
+                    return "click", "Ziehen mit der Maus", "", ""
+                labels = [self._spot(part).label for part in (arguments, arguments.end)]
+                names = [arguments.target, arguments.to_target]
+                begin, end = (without_secrets(a or b) for a, b in zip(labels, names, strict=True))
+                goal = without_secrets(arguments.goal)
+                title = f"Ziehen von „{begin}“ nach „{end}“ für „{goal}“"
+                return "click", title, "\n".join([*labels, *names]), ""
             case Scroll():
                 way = {"down": "unten", "up": "oben"}[arguments.direction]
                 return "scroll", f"Nach {way} scrollen", "", ""
@@ -899,9 +980,18 @@ class ControlTools:
         window = self._numbered(number) if number is not None else None
         if window and app and window.app != app.name:
             raise ToolError(f"Das Fenster {number} gehört zu {window.app}, nicht zu {app.name}.")
-        if isinstance(arguments, Click):
+        if isinstance(arguments, Target):
             spot = self._spot(arguments)
             hit = self._hit(self._seen, spot.x, spot.y)
+            if isinstance(arguments, Drag):
+                end = self._spot(arguments.end)
+                other = self._hit(self._seen, end.x, end.y)
+                if (hit.id if hit else 0) != (other.id if other else 0):
+                    raise ToolError(
+                        "Nicht gezogen: Anfang und Ende liegen in verschiedenen Fenstern. Gezogen "
+                        "wird nur innerhalb eines Fensters. Für Dateien nimm move_path.",
+                        "INVALID_ARGUMENTS",
+                    )
             if window and (hit is None or hit.id != window.id):
                 raise ToolError(
                     f"An dieser Stelle ist das Fenster {number} auf dem letzten Bild nicht. Rufe "
@@ -1011,7 +1101,7 @@ class ControlTools:
             found.cover(image, self._hides)
         return image, after
 
-    def _spot(self, arguments: Click) -> Spot:
+    def _spot(self, arguments: Target) -> Spot:
         """The place on the newest picture. What contradicts itself is not clicked."""
         if (view := self._view) is None:
             message = "Rufe zuerst look_at_screen auf, um zu sehen, wohin du klickst."
@@ -1105,7 +1195,8 @@ class ControlTools:
     ) -> ToolOutput:
         assert action.control
         if action.turn_id != self._current_turn:
-            self._futile = 0
+            self._futile.clear()
+            self._minimized.clear()
             self._searches.clear()
             self._tries.clear()
             self._scrolls.clear()
@@ -1220,7 +1311,7 @@ class ControlTools:
             return self._use_button(action, wanted, arguments.button)
         if isinstance(arguments, OpenApp):
             return self._open(wanted, arguments)
-        if isinstance(arguments, Click) and wanted.kind == "switch":
+        if isinstance(arguments, Target) and wanted.kind == "switch":
             self._bring_up(find(wanted.app))
             return self._not_done(
                 f"Vorn war das Fenster von CGD, jetzt ist es {wanted.app}. Suche das Ziel in "
@@ -1234,7 +1325,13 @@ class ControlTools:
         )
         app = find(named) if named else None
         number = getattr(arguments, "window", None)
-        is_named = app is not None or (number is not None and not isinstance(arguments, Click))
+        is_named = app is not None or (number is not None and not isinstance(arguments, Target))
+        if isinstance(arguments, LookAtScreen) and self._is_put_away(wanted, app):
+            # Looking must not undo it.
+            return self._look(
+                f"{wanted.app or wanted.assumed} ist minimiert und bleibt es. Zu sehen ist, was "
+                "jetzt vorn ist."
+            )
         if wanted.window_id and (is_named or action.approved):
             self._raise(wanted.window_id, wanted.app)
         elif app:
@@ -1278,7 +1375,7 @@ class ControlTools:
                 "mit dem nächsten offenen Schritt weiter.",
                 "LOOK_FIRST",
             )
-        spot = self._spot(arguments) if isinstance(arguments, Click) else None
+        spot = self._spot(arguments) if isinstance(arguments, Target) else None
         goal, place = self._goal(arguments, wanted, spot)
         seen = self._print
         if seen and self._attempts.are_used_up(wanted.kind, goal, place, seen):
@@ -1286,26 +1383,25 @@ class ControlTools:
                 "Nicht ausgeführt: Das blieb auf genau diesem Bildschirm schon zweimal ohne "
                 "Wirkung und ist dafür jetzt gesperrt. Geh anders vor: mit der Tastatur "
                 "(press_keys mit tab, down oder enter), durch Scrollen oder über ein anderes "
-                "Element. Geht das nicht, sag dem Nutzer genau, was nicht geklappt hat.",
+                "Element. Geht das nicht, nenne dem Nutzer die "
+                "Versuche und was gemessen wurde. Vermute keine Ursache.",
                 "REPEAT_BLOCKED",
             )
-        if isinstance(arguments, Click) and spot:
+        if isinstance(arguments, Target) and spot:
             self._check_goal(arguments.goal, is_entry=spot.is_entry)
-        if self._futile >= FUTILE_AT_MOST:
-            raise ToolError(
-                f"Die letzten {self._futile} Eingaben haben auf dem Bildschirm nichts geändert. "
-                "CGD versucht es deshalb nicht weiter. Sag dem Nutzer, was geklappt hat, welcher "
-                "Schritt ohne Wirkung blieb und was er selbst tun kann.",
-                "RETRY_LIMIT",
-            )
+        device = "mouse" if spot else "keyboard"
+        self._check_futile(device)
         with _step("Prüfen, wohin die Eingabe geht"):
             self._check_place(action, wanted, arguments, app, is_named=is_named)
         if wanted.kind == "keys" and wanted.text in CLOSES:
             self._count_closing(wanted.window_id or (wanted.app, self._focus().title))
         before, _ = self._picture()
         events = self._events(arguments, app, wanted.window_id, can_paste)
-        if isinstance(arguments, Click) and spot and self._view:
+        if isinstance(arguments, Target) and spot and self._view:
             is_other = has_changed(self._view, before, spot.x, spot.y)
+            if isinstance(arguments, Drag):
+                end = self._spot(arguments.end)
+                is_other |= has_changed(self._view, before, end.x, end.y)
             if is_other or is_other_screen(self._view.image, before):
                 return self._outdated(action)
             still = before
@@ -1316,7 +1412,8 @@ class ControlTools:
             _sleep(HOVER_SECONDS, self._stops)
             before, _ = self._picture()
             is_highlighted = has_reacted(still, before, spot.x, spot.y)
-            if is_mere_label(spot.label, arguments.goal) and not is_highlighted:
+            is_label = isinstance(arguments, Click) and is_mere_label(spot.label, arguments.goal)
+            if is_label and not is_highlighted:
                 raise ToolError(
                     f"Nicht geklickt: „{spot.label}“ ist wohl nur eine Beschriftung. Unter dem "
                     "Mauszeiger reagiert dort nichts. Nimm das Feld oder den Knopf selbst.",
@@ -1325,9 +1422,13 @@ class ControlTools:
             with _step("Prüfen, wohin die Eingabe geht"):
                 self._check_place(action, wanted, arguments, app, is_named=is_named)
             self._goals.append(arguments.goal)
-        title = self._focus().title
+        front_before = self._focus()
+        title, view_before = front_before.title, self._view
+        is_known = self._asking == front_before.app  # whether that view shows the same program
         with _step(f"Eingabe in {app.name}" if app else "Eingabe"):
             self._play(events)
+        if isinstance(arguments, Drag):  # what matters is where it was let go
+            spot = self._spot(arguments.end)._replace(is_entry=False)
         has_effect = self._reacts(before, arguments, spot) or self._focus().title != title
         earlier = {letters(i.text) for i in self._view.items} if self._view else set[str]()
         output = self._look("")
@@ -1339,7 +1440,10 @@ class ControlTools:
             return replace(output, text=f"{action.title}: ausgeführt.{output.text}")
         is_same = seen is not None and now.is_like(seen)
         is_futile = not has_effect or (spot is not None and spot.is_entry and is_same)
-        self._futile = self._futile + 1 if is_futile else 0
+        if is_futile:
+            self._futile[device] += 1
+        else:
+            self._futile.clear()
         if seen and (is_futile or (spot and is_same)):
             self._attempts.add(wanted.kind, goal, place, seen, is_clear=is_futile)
         effect, is_failed = self._effect(arguments, spot, is_futile=is_futile, is_same=is_same)
@@ -1364,8 +1468,133 @@ class ControlTools:
                 f" Achtung: Im Vordergrund ist jetzt {now_in_front}. War das nicht gewollt, "
                 "schließe es mit escape, bevor du weitermachst."
             )
+        if is_futile and isinstance(arguments, PressKeys) and arguments.times == 1:
+            if done := self._with_mouse(action, wanted):
+                return done
+            if not _is_silent(wanted.text):
+                effect += f" {BY_MOUSE}"
+        if spot or wanted.kind == "keys":
+            earlier_view = view_before if is_known else None
+            effect += f" {self._difference(earlier_view, front_before, output)}"
         text = f"{action.title}: {effect}{output.text}"
         return replace(output, text=text, code=code, is_failed=is_failed)
+
+    def _check_futile(self, device: Literal["mouse", "keyboard"]) -> None:
+        if (count := self._futile[device]) < FUTILE_AT_MOST:
+            return
+        other = "keyboard" if device == "mouse" else "mouse"
+        if self._futile[other] < FUTILE_AT_MOST:
+            way = "die Maus: click oder drag" if other == "mouse" else "die Tastatur: press_keys"
+            raise ToolError(
+                f"Nicht ausgeführt: Die letzten {count} Eingaben auf diesem Weg haben auf dem "
+                f"Bildschirm nichts geändert. Nimm jetzt {way}, nach der neuesten Ansicht.",
+                "REPEAT_BLOCKED",
+            )
+        raise ToolError(
+            f"Weder Maus noch Tastatur haben etwas geändert, je {FUTILE_AT_MOST} Eingaben in "
+            "Folge. CGD versucht es deshalb nicht weiter. Sag dem Nutzer, was geklappt hat, "
+            "welcher Schritt ohne Wirkung blieb, was versucht wurde und was jetzt zu sehen ist.",
+            "RETRY_LIMIT",
+        )
+
+    def _with_mouse(self, action: Action, wanted: Control) -> ToolOutput | None:
+        """Do with the mouse what keys should have done. None if there is nothing to click.
+
+        The view has just been made, and the click goes through all the checks of any other.
+        """
+        keys, front = wanted.text, self._focus()
+        name = front.app or wanted.assumed
+        if front.plugin == "terminal" or self._asks or not name or is_own(name, front.title):
+            return None
+        if wanted.app and front.app and wanted.app != front.app:
+            return None
+        closes, enlarges = keys in CLOSES, self._enlarges(keys)
+        item = None if closes or enlarges else self._button_for(keys, front.plugin)
+        if not (item or ((closes or enlarges) and front.window_id)):
+            return None
+        self._tries["mouse", (name, keys)] += 1
+        if self._tries["mouse", (name, keys)] > MOUSE_TRIES:
+            return None
+        begin = f"{action.title}: ohne sichtbare Wirkung. Deshalb mit der Maus: "
+        aim = replace(
+            wanted, app=front.app, window=front.title, window_id=front.window_id, enters=False
+        )
+        step = replace(action, approved=False)
+        try:
+            if item:
+                output = self._click_instead(step, aim, item, keys)
+            elif closes:
+                output = self._use_button(step, replace(aim, kind="close"), "close")
+            else:
+                output = self._use_button(step, replace(aim, kind="arrange"), "maximize")
+        except Interrupted:
+            raise
+        except ToolError as e:
+            if e.code == "WINDOW_GONE":  # it only needed a moment
+                return ToolOutput(f"{action.title}: erledigt. Das Fenster ist zu.")
+            is_failed = keys != "ctrl+s"
+            output = self._look(f"{begin}{e} [NO_STATE_CHANGE]")
+            return replace(output, code="NO_STATE_CHANGE", is_failed=is_failed)
+        what = f"Knopf „{item.text}“" if item else "Knopf in der Titelleiste"
+        outcome = "ohne Wirkung" if output.is_failed else "erledigt"
+        self._log.add(f"{what} statt {shown(keys)}", wanted.place or name, outcome)
+        # Saving often shows nothing, so the keys may have worked all the same.
+        note = " Vielleicht war schon vorher gespeichert: Prüfe es." if keys == "ctrl+s" else ""
+        is_failed = output.is_failed and keys != "ctrl+s"
+        return replace(output, text=f"{begin}{output.text}{note}", is_failed=is_failed)
+
+    def _enlarges(self, keys: str) -> bool:
+        return keys in ENLARGES or keys in map(self._shortcut, ("maximize", "toggle-maximized"))
+
+    def _button_for(self, keys: str, plugin: str) -> Item | None:
+        """The only text in the window in front that says what the keys are for."""
+        if (view := self._view) is None or (plugin == "browser" and keys != "ctrl+t"):
+            return None
+        found = [i for i in view.items if letters(i.text) in SAID_BY.get(keys, ())]
+        number = self._focus().window_id
+        if len(found) != 1 or found[0].is_unsure or view.is_entry(found[0]):
+            return None
+        hit = self._hit(self._seen, *found[0].centre)
+        return found[0] if (hit.id if hit else 0) == number else None
+
+    def _click_instead(self, action: Action, wanted: Control, item: Item, keys: str) -> ToolOutput:
+        assert self._view
+        goal = f"{item.text} statt {shown(keys)}"
+        number = self._view.items.index(item) + 1
+        click = Click(view=self._snapshot, target=item.text, goal=goal, number=number)
+        action = replace(action, title=f"Klick auf „{item.text}“")
+        return self._operate(action, replace(wanted, kind="click", text=item.text), click, False)
+
+    def _is_put_away(self, wanted: Control, app: App | None) -> bool:
+        name = app.name if app else wanted.app
+        if name not in self._minimized:
+            return False
+        number = self._minimized[name]
+        if wanted.window_id and wanted.window_id != number:
+            return False
+        window = self._inventory().get(number)
+        return window.is_minimized if window else not number and self._focus().app != name
+
+    def _difference(self, before: View | None, front: Front, output: ToolOutput) -> str:
+        """What was measured, so that nobody has to guess why something has not worked."""
+        now, view = self._focus(), self._view
+        told: list[str] = []
+        if before and view and not (before.is_sensitive or output.is_sensitive):
+            old, new = ({letters(i.text) for i in v.items} for v in (before, view))
+            for name, items, others in (("neu", view.items, old), ("weg", before.items, new)):
+                texts = [
+                    i.text
+                    for i in items
+                    if not i.is_unsure and len(plain := letters(i.text)) > 2 and plain not in others
+                ]
+                if texts:
+                    more = f" und {len(texts) - TOLD} weitere" if len(texts) > TOLD else ""
+                    told.append(f"{name}: „{'“, „'.join(texts[:TOLD])}“{more}")
+        if now.app != front.app:
+            told.append(f"vorn ist jetzt {now.app or 'ein unbekanntes Fenster'}")
+        elif now.title != front.title and not output.is_sensitive:
+            told.append("anderer Fenstertitel")
+        return f"Gemessen: {'; '.join(told) or 'Texte, Titel und Fenster wie vorher'}."
 
     def _shows(self, label: str) -> bool:
         """Whether something of an entry can be read in the newest view or the title."""
@@ -1615,6 +1844,9 @@ class ControlTools:
                 how = arguments.button, arguments.double
                 name = letters(spot.label or arguments.target)
                 return (hash(name), *how), (spot.x / width, spot.y / height)
+            case Drag() if spot and self._view:
+                end = self._spot(arguments.end)
+                return ("drag", spot.x // 20, spot.y // 20, end.x // 20, end.y // 20), None
             case Scroll():
                 return (arguments.direction, wanted.app), None
             case TypeText():
@@ -1624,7 +1856,11 @@ class ControlTools:
 
     def _reacts(self, before: Image.Image, arguments: Steps, spot: Spot | None) -> bool:
         """Whether something changes on the screen. A program or a page may need a moment."""
-        is_quiet = isinstance(arguments, PressKeys) and not _moves(arguments)
+        is_quiet = (
+            isinstance(arguments, PressKeys)
+            and not _moves(arguments)
+            and canonical(arguments.keys) not in SHOWS
+        )
         end = time.monotonic() + (0 if is_quiet else REACT_SECONDS)
         _sleep(SETTLE_SECONDS, self._stops)
         while True:
@@ -1668,9 +1904,8 @@ class ControlTools:
             )
         if isinstance(arguments, PressKeys) and not _moves(arguments):
             return (
-                "ausgeführt. Auf dem Bildschirm hat sich nichts geändert. [NO_STATE_CHANGE] Bei "
-                "manchen Tasten, etwa zum Kopieren oder Speichern, ist das normal. Wiederhole es "
-                "nicht, sondern sag dem Nutzer, dass keine Wirkung zu sehen war.",
+                "ausgeführt. Auf dem Bildschirm hat sich nichts geändert. [NO_STATE_CHANGE] Beim "
+                "Kopieren oder Speichern ist das normal. Wiederhole die Tasten nicht.",
                 False,
             )
         return (
@@ -1714,6 +1949,11 @@ class ControlTools:
         if arguments.layout != "minimize":
             self._raise(windows[0].id, windows[0].app)
         after = self._inventory()
+        if arguments.layout == "minimize":
+            if still := [w.app for w in windows if (n := after.get(w.id)) and not n.is_minimized]:
+                text = f"{action.title}: Noch zu sehen: {', '.join(still)}. [NO_STATE_CHANGE]"
+                return replace(self._look(text), code="NO_STATE_CHANGE", is_failed=True)
+            self._minimized |= {w.app: w.id for w in windows}
         off = [
             window.app
             for window, (state, box) in zip(windows, places, strict=True)
@@ -1846,12 +2086,17 @@ class ControlTools:
     def _minimize(self, action: Action, wanted: Control) -> ToolOutput:
         name, number = wanted.app, wanted.window_id
 
+        def is_gone() -> bool:
+            window = self._inventory().get(number)
+            return window.is_minimized if window else self._focus().app != name
+
         def is_away() -> bool:
             end = time.monotonic() + REACT_SECONDS
             while True:
-                window = self._inventory().get(number)
-                if window.is_minimized if window else self._focus().app != name:
-                    return True
+                if is_gone():
+                    _sleep(STAYS_SECONDS, self._stops)  # some programs come back at once
+                    if is_gone():
+                        return True
                 if time.monotonic() > end or self._stops():
                     return False
                 time.sleep(0.05)
@@ -1868,8 +2113,17 @@ class ControlTools:
             self._play([*_pressed(keys), ["wait", 300]])
             is_done = is_away()
         if is_done:
-            return self._look(f"{action.title}: {how}. Das Fenster ist minimiert.")
-        text = f"{action.title}: Das Fenster ist noch zu sehen. {TELL_WAYS} [NO_STATE_CHANGE]"
+            self._minimized[name] = number
+            return self._look(
+                f"{action.title}: {how}. Das Fenster ist minimiert, das ist geprüft. Hol es nicht "
+                "wieder nach vorn, um nachzusehen."
+            )
+        text = (
+            f"{action.title}: Das Fenster ist noch zu sehen. Versucht: Knopf in der Titelleiste, "
+            "Fensterliste oder Tastenkürzel. Siehst du im Bild den Strich „_“ oben im Fenster, "
+            f"klicke ihn einmal mit x, y und target „Minimieren“ an. Sonst: {TELL_WAYS} "
+            "[NO_STATE_CHANGE]"
+        )
         return replace(self._look(text), code="NO_STATE_CHANGE", is_failed=True)
 
     def _press_button(self, button: Button, wanted: Control) -> bool:
@@ -1957,6 +2211,7 @@ class ControlTools:
 
     def _raise(self, window_id: int, name: str) -> None:
         """Bring one certain window to the front, also from another workspace."""
+        self._minimized.pop(name, None)
         if not self._own_focus and self._focus().window_id == window_id:
             return
         with _step(f"{name} in den Vordergrund holen"):
@@ -2290,9 +2545,13 @@ class ControlTools:
         is_named: bool,
     ) -> None:
         """What the user has permitted must not end up in another window or in a password field."""
-        if isinstance(arguments, Click) and wanted.window_id:
-            spot = self._spot(arguments)
-            hit = self._hit(self._inventory(), spot.x, spot.y)
+        if isinstance(arguments, Target) and wanted.window_id:
+            spot, found = self._spot(arguments), self._inventory()
+            hit = self._hit(found, spot.x, spot.y)
+            if isinstance(arguments, Drag):
+                end = self._spot(arguments.end)
+                if (other := self._hit(found, end.x, end.y)) is None or other != hit:
+                    raise ToolError(CHANGED, "WINDOW_CHANGED")
             if (
                 hit is None
                 or hit.id != wanted.window_id
@@ -2342,6 +2601,23 @@ class ControlTools:
                 click = [["button", button, 1], ["wait", 40], ["button", button, 0]]
                 again = [["wait", 60], *click] if arguments.double else []
                 return [["move", spot.x / width, spot.y / height], ["wait", 80], *click, *again]
+            case Drag():
+                assert self._view
+                width, height = self._view.size
+                a, b = (self._spot(part) for part in (arguments, arguments.end))
+                # A program takes it for a drag only after a few pixels, and some need a moment.
+                way = [
+                    [
+                        "move",
+                        (a.x + (b.x - a.x) * n / 8) / width,
+                        (a.y + (b.y - a.y) * n / 8) / height,
+                    ]
+                    for n in range(1, 9)
+                ]
+                return [
+                    ["move", a.x / width, a.y / height], ["wait", 80],
+                    ["button", LEFT, 1], ["wait", 150], *way, ["wait", 200], ["button", LEFT, 0],
+                ]  # fmt: skip
             case Scroll():
                 step = 1 if arguments.direction == "down" else -1
                 found = self._inventory()
@@ -2695,6 +2971,7 @@ class ControlTools:
         other.
         """
         self._is_unmoved = False
+        self._minimized.pop(app.name, None)
         found = self._inventory()
         if not (new_window or found.is_complete or self._own_focus):
             name = self._focus().app
@@ -3147,6 +3424,11 @@ def _moves(arguments: PressKeys) -> bool:
     return canonical(arguments.keys) in MOVING_KEYS
 
 
+def _is_silent(keys: str) -> bool:
+    """Whether nothing can be seen even if it has worked."""
+    return keys in ("ctrl+c", "ctrl+shift+c", "ctrl+s", "ctrl+a", "tab", "shift+tab", "escape")
+
+
 def _writes_over(arguments: Steps, app: App) -> bool:
     """Whether an input would end up in what is open, or replace it by another page."""
     if getattr(arguments, "window", None) is not None:
@@ -3155,7 +3437,7 @@ def _writes_over(arguments: Steps, app: App) -> bool:
     return isinstance(arguments, TypeText) or (is_address and "WebBrowser" in app.kinds)
 
 
-def _check_click(arguments: Click) -> None:
+def _check_click(arguments: Target) -> None:
     """Before anything else, so that a click never leads just anywhere."""
     has_x, has_y = arguments.x is not None, arguments.y is not None
     ways = "number, x und y zusammen, oder target mit dem Text, der dort steht"

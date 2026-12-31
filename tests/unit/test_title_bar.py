@@ -89,7 +89,7 @@ class Framed(FakeDesktop):
             name = hits[0] if hits and abs(top + 23 - y) < 9 else ""
             self.clicked.append(name or window["title"])
             if name == "minimize":
-                window |= {"is_minimized": True, "is_shown": False}
+                window |= {"is_minimized": True, "is_shown": False, "is_active": False}
             elif name == "maximize":
                 window["box"] = AREA
             elif name == "close" and self.asks:
@@ -165,6 +165,13 @@ def test_every_button_is_clicked_and_checked(desk: Desk):
     assert desk.titles() == {"Wetter"} and "close" not in desk.handled()
     title = desk.log.latest(1)[0]["action"]
     assert title.startswith("Knopf „Schließen“ in der Titelleiste: Editor")
+
+
+def test_the_application_may_be_called_name(desk: Desk):
+    desk.desktop.add("firefox", "Wetter", box=LEFT)
+    assert "ist minimiert" in desk.run("window_button", name="firefox", button="minimize").text
+    properties = TOOLS["window_button"].model_json_schema()["properties"]
+    assert "app" in properties and "name" not in properties
 
 
 def test_a_maximized_window_is_not_made_smaller(desk: Desk):

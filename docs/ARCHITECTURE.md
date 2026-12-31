@@ -1154,7 +1154,7 @@ flowchart LR
 | Files | Python `pathlib` inside configured roots; move to trash instead of deleting | `list_dir`, `read_file`, `search_files`, `write_file`, `move_files` | Read / reversible |
 | Shell | No general shell at first. Named commands with argument lists, never `shell=True`. Later `run_sandboxed` | `git_status`, `run_tests` | Reversible |
 | Applications | search of GNOME, `gio launch`, D-Bus, `systemctl --user` | `open_app`, `system_info` | Reversible |
-| Desktop control | Portal RemoteDesktop with AT-SPI, see [15](#15-security-and-permissions) | `look_at_screen`, `click`, `press_keys`, `type_text`, `window_button`, `close_app` | Reversible; closing destructive, but the program asks whether to save |
+| Desktop control | Portal RemoteDesktop with AT-SPI, see [15](#15-security-and-permissions) | `look_at_screen`, `click`, `drag`, `press_keys`, `type_text`, `window_button`, `close_app` | Reversible; closing destructive, but the program asks whether to save |
 | Web research | Search → fetch → extract → cite | `web_search`, `fetch_url` | Read, output untrusted |
 | Browser | Playwright with a **separate** profile, without your logins | Phase 5 | External |
 | Calendar, tasks | CalDAV | `list_events`, `create_event` | Read / reversible |
@@ -1241,6 +1241,12 @@ Files added to a message are uploaded to `POST /api/files`, which needs the same
 - **Text** is typed key by key only if it is short and a German or English keyboard has every character, because Mutter drops others silently. Everything else goes through the clipboard of the portal, which CGD writes but never reads. A calculator is emptied before a new calculation.
 - If the user wanted an input and the model only opened the program, the orchestrator reminds it once. If still nothing was entered, the answer carries a notice that says so.
 - An interruption is a step state of its own. Until a control action succeeds again, every further one in the same answer asks, and a refusal applies to all of them. An interruption clears earlier refusals, because the situation has changed. A request that expires counts as unanswered, not as refused.
+- **From the keyboard to the mouse** (`ControlTools._with_mouse`). If keys have no effect, the view that was just made is searched for the only text that says the same (`SAID_BY`), and `_operate` carries out an ordinary click on it, with all its checks. The policy is not asked again, so the list contains only labels that never need a question. Shortcuts that close or enlarge go to `_use_button`. For everything else, `BY_MOUSE` sends the model to the mouse.
+  - `_futile` counts mouse and keyboard separately: after three inputs without effect one is blocked (`REPEAT_BLOCKED`), after three of both the attempts end (`RETRY_LIMIT`).
+  - `_difference` adds what was measured to each result. Texts are left out if one of the views is sensitive.
+  - `guesses_cause` recognises answers that explain a failed step with something general that nobody has checked. The model is reminded once to name the tries and what was measured.
+  - `_minimized` remembers what was put away in this answer, so that `look_at_screen` with the name of the program does not bring it back.
+  - `drag` begins and ends in the same window, which is checked again before the button is pressed. The helper releases the button if the user interrupts.
 - **Popups and cookie banners** (`ControlTools._tidy`). Before a view goes to the model, and before `read_all` scrolls, `cgd/tools/overlays.py` looks for a known sign with a known button near it. Afterwards the screen is read again.
   - The texts are in `cgd/domain/overlays.py`. A button only counts if its whole label matches, so that "Ablehnen und Abo abschließen" is none. The order of `PATTERNS` is the order of clearing.
   - Each kind has at most two tries for a window and title within one answer, and a view clears at most four steps (`OVERLAYS`). The second try is Escape, except for cookies, where Escape does not tell what was chosen. Gone means that the button is no longer at its place.

@@ -6,7 +6,7 @@ CGD is a personal AI assistant designed to go beyond traditional chatbot capabil
 
 The long-term vision is to develop an AI system that acts as an intelligent interface between the user and their digital environment.
 
-**Status:** Phases 2 and 3 are complete, Phase 1 almost, and Phases 4, 5 and 7 have begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. If you ask for a program that is not installed, it opens the web application in your browser. It plans larger tasks and works through them goal by goal until they are done, by itself or when you click *Agent*, and checks amounts, dates and sources of an answer against what it has really read. It carries out everyday requests by itself and asks only before something that cannot be taken back, such as deleting or sending. If you turn it on, it also operates any other program with mouse and keyboard, across several windows, uses windows that are already open and starts new tasks there in a new tab, brings windows to the front and maximizes them in several ways until one works, uses the buttons in their title bars, closes them without losing unsaved changes, puts away popups and cookie banners with only the necessary cookies, reads on by itself when something does not fit on the screen, checks before each click that it hits what is meant and afterwards whether it had an effect, and lets go as soon as you touch them yourself. Passwords and other sensitive data stay closed unless you open them for one conversation. You can also open a project for a session: CGD then works, runs and tests there without questions, and uses keys without seeing their values. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
+**Status:** Phases 2 and 3 are complete, Phase 1 almost, and Phases 4, 5 and 7 have begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. If you ask for a program that is not installed, it opens the web application in your browser. It plans larger tasks and works through them goal by goal until they are done, by itself or when you click *Agent*, and checks amounts, dates and sources of an answer against what it has really read. It carries out everyday requests by itself and asks only before something that cannot be taken back, such as deleting or sending. If you turn it on, it also operates any other program with mouse and keyboard, across several windows, uses windows that are already open and starts new tasks there in a new tab, brings windows to the front and maximizes them in several ways until one works, uses the buttons in their title bars, closes them without losing unsaved changes, goes on with the mouse if a shortcut has no effect, puts away popups and cookie banners with only the necessary cookies, reads on by itself when something does not fit on the screen, checks before each click that it hits what is meant and afterwards whether it had an effect, and lets go as soon as you touch them yourself. Passwords and other sensitive data stay closed unless you open them for one conversation. You can also open a project for a session: CGD then works, runs and tests there without questions, and uses keys without seeing their values. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
 
 ---
 
@@ -281,6 +281,7 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 - [x] Know and operate several windows.
 - [x] Reach and maximize windows of every program, with several ways one after the other.
 - [x] Put away popups and cookie banners, with the necessary cookies only.
+- [x] Go on with the mouse if a shortcut has no effect, and drag with it.
 - [x] Use the buttons in title bars, and close windows without a question but without losing changes.
 - [x] Open sensitive data for one session only.
 
@@ -737,7 +738,7 @@ What is off is not touched. If a task needs it, the assistant shows a card with 
 
 With this plugin on, the assistant looks at the screen, clicks, scrolls, types, uses shortcuts and switches windows, for example "Mach in Firefox einen neuen Tab auf" or "Schließ den Texteditor". It does so if you name a program or want to see it happen there, or if no file, command or search can solve the task.
 
-Opening a program is only the first step. The assistant brings its window to the front, waits until it is active, enters the text, and compares the screen before and after. This works for calculations ("Öffne den Taschenrechner und rechne 3 + 5"), dictated text with umlauts and line breaks, tables, address bars and shortcuts. If a step fails, the answer names it and says what you can do. After three inputs in a row without any visible effect, it stops trying.
+Opening a program is only the first step. The assistant brings its window to the front, waits until it is active, enters the text, and compares the screen before and after. This works for calculations ("Öffne den Taschenrechner und rechne 3 + 5"), dictated text with umlauts and line breaks, tables, address bars and shortcuts. If a step fails, the answer names it and says what you can do. After three inputs in a row without any visible effect, it changes from the keyboard to the mouse or the other way round, and stops when both have failed.
 
 #### Opening programs and using open windows again
 
@@ -871,6 +872,23 @@ Mouse and keyboard work in every application, not only in browsers: mail program
 - **What is not in the list** is searched for once more, also in small print. If it is still missing, the model is told to scroll to it or to click by position, and not to click something similar. The same search on the same screen is blocked the second time.
 - **Summaries need the opened text.** If a click on an entry opens something in which most of its words are missing, for example because the text was misread, the click counts as not confirmed, and CGD has to compare sender, subject and date first. If the last step failed, the answer carries a notice that it may only be based on the overview. Texts that were hard to recognise are marked for the model, so that it can say that it is not sure.
 - **Gaps:** a video or an animation can look like an effect, so repeating ends later there. Whether a text is a button is only guessed from its wording and from whether it lights up, so a control that does neither can be refused. Entries of a list are recognised by the date or time in their row.
+
+#### If a shortcut has no effect
+
+CGD goes on with the mouse, in every application and without asking again.
+
+| What had no effect | What CGD does |
+|---|---|
+| Ctrl+S, Ctrl+N, Ctrl+O, Ctrl+P, Ctrl+T, F2 | clicks the button that says the same, such as "Drucken", if there is exactly one |
+| Alt+F4, Alt+F10 and other shortcuts for windows | uses the [button in the title bar](#reaching-and-enlarging-windows), if *Mehrere Fenster erkennen* is on |
+| Any other key | shows the new view to the assistant, which clicks the matching menu, field or symbol, with a double click, a right click or by dragging if needed |
+
+- **Always on a fresh view:** each of these clicks goes through the same checks as any other. Whatever [asks otherwise](#when-cgd-asks) still asks, such as sending or deleting.
+- **Dragging** moves sliders, dividers and entries, but only within one window. Dropping something in the trash asks. In a file manager, it also asks if *Mehrere Fenster erkennen* is off, because CGD cannot see where the file would end up.
+- **What was measured** stands in every result: which texts are new or gone, and whether title or window have changed. If nothing works, the assistant tells you what it tried and what was measured. If it guesses a cause instead, such as "technisches Problem", it is sent back once.
+- **Minimized stays minimized.** CGD checks twice that the window is gone. Looking at the screen afterwards does not bring it back.
+- **At most two tries** with the mouse for the same shortcut, then another way.
+- **Not automatic:** in browsers, only Ctrl+T, because a button such as "Speichern" there belongs to the web page. In terminals, nothing, and never while a program asks whether to save.
 
 #### Popups and cookie banners
 
@@ -1103,6 +1121,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | New tabs and documents in open windows, for every kind of program | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
 | Reaching and maximizing windows of every program in several ways | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
 | Putting away popups and cookie banners | New, tested with a stand-in for GNOME, and with the real model on simulated banners |
+| Going on with the mouse if a shortcut has no effect, dragging | New, tested with a stand-in for GNOME, and with the real model on simulated windows |
 | Buttons in title bars, clicking windows to the front, closing without a question | New, tested with a stand-in for GNOME, the real symbols of GNOME, and the real model on simulated windows |
 | Using open windows again, starting programs through the search of GNOME | New, tested with a stand-in for GNOME |
 | Knowing and operating several windows | New, not yet tested in a real GNOME session |

@@ -47,7 +47,7 @@ OTHER_WAYS: Mapping[str, str] = {
     "fetch_url": "eine andere Seite aus den Treffern",
     "open_app": "die Datei direkt mit read_file oder open_file",
     **dict.fromkeys(
-        ("click", "type_text", "press_keys", "scroll", "read_all", "look_at_screen"), SCREEN
+        ("click", "drag", "type_text", "press_keys", "scroll", "read_all", "look_at_screen"), SCREEN
     ),
 }
 

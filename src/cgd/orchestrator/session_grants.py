@@ -33,7 +33,7 @@ CONTROLS = frozenset(
     {
         "look_at_screen", "click", "scroll", "read_all", "press_keys", "type_text",
         "enter_password", "switch_to_app", "close_app", "list_windows", "focus_window",
-        "arrange_windows", "maximize_window", "window_button",
+        "arrange_windows", "maximize_window", "window_button", "drag",
     }
 )  # fmt: skip
 # Then the result is only a remark of the program.
@@ -137,7 +137,7 @@ def _without_contents(call: ToolCall, without_secrets: Callable[[str], str]) -> 
         if not isinstance(value, str):
             return value
         # What is clicked may be a password itself.
-        is_harmless = name in HARMLESS and call.name != "click"
+        is_harmless = name in HARMLESS and call.name not in ("click", "drag")
         return without_secrets(value) if is_harmless else NOT_SAVED
 
     return {name: safe(name, value) for name, value in call.arguments.items()}

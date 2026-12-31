@@ -646,8 +646,14 @@ def test_inputs_without_any_effect_come_to_an_end(bench: Bench):
     for keys in ("down", "up", "tab")[: control.FUTILE_AT_MOST]:
         assert "NO_STATE_CHANGE" in bench.run("press_keys", keys=keys)
     bench.desktop.played.clear()
-    with pytest.raises(ToolError, match="versucht es deshalb nicht weiter"):
-        bench.run("click", number=1)
+    with pytest.raises(ToolError, match="Nimm jetzt die Maus"):
+        bench.run("press_keys", keys="left")
+    assert not bench.desktop.played
+    for number in (1, 2, 1):  # the mouse has not been tried yet
+        assert "NO_STATE_CHANGE" in bench.run("click", number=number, goal=f"Versuch {number}")
+    bench.desktop.played.clear()
+    with pytest.raises(ToolError, match="Weder Maus noch Tastatur"):
+        bench.run("click", number=2)
     assert not bench.desktop.played
     bench.execute(replace(bench.prepare("click", number=1), turn_id=99))  # the next request
 

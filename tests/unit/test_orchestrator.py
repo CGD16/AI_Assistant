@@ -10,6 +10,7 @@ from PIL import Image
 
 from cgd import protocol as p
 from cgd.config import Settings
+from cgd.domain.claims import guesses_cause
 from cgd.domain.errors import ModelError, RequestError
 from cgd.domain.models import (
     Action,
@@ -1048,6 +1049,36 @@ def test_the_system_is_only_blamed_after_a_try(store: SqliteStore, tmp_path: Pat
     run(store, model, scenario, FakeDesktop(["0"], "Rechner"))
     assert "maximize_window" in model.requests[1].messages[-1].content
     assert len(model.requests) == 2, "the model is reminded only once"
+
+
+@pytest.mark.parametrize("has_failed", [True, False])
+def test_a_cause_is_not_guessed(store: SqliteStore, tmp_path: Path, has_failed: bool):
+    turned_on(tmp_path)
+    guess = [TextDelta("Es ging nicht. Möglicherweise liegt ein technisches Problem vor."), END]
+    honest = [TextDelta("Versucht: Enter. Gemessen: keine Änderung."), END]
+    first = request("press_keys", keys="enter") if has_failed else request("list_windows")
+    model = FakeModel(first, guess, honest)
+
+    async def scenario(o: Orchestrator) -> None:
+        client = Client()
+        o.attach(client, None)
+        o.submit(client, "Öffne den Druckdialog", Profile.CHAT)
+        await client.finished()
+
+    run(store, model, scenario, FakeDesktop(["0"], "Rechner"))
+    answer = store.turns(1)[0].answer
+    assert ("Möglicherweise" not in answer) == has_failed
+    assert len(model.requests) == (3 if has_failed else 2)
+
+
+def test_guesses_are_told_from_facts():
+    for text in ("Vielleicht ist der Editor in einem speziellen Modus.",
+                 "Die Funktion ist hier möglicherweise nicht verfügbar."):  # fmt: skip
+        assert guesses_cause("Öffne es", text), text
+        assert not guesses_cause("Warum geht das nicht?", text)
+    for text in ("Der Klick auf „Drucken“ blieb ohne Wirkung.", "Vielleicht möchtest du es selbst "
+                 "anklicken.", "Der Dunkelmodus ist jetzt an."):  # fmt: skip
+        assert not guesses_cause("Öffne es", text), text
 
 
 def test_only_opening_a_program_is_not_enough(

@@ -76,6 +76,8 @@ BULK = re.compile(
     r"|\b(?:alle[ns]?|ausgewählte\w*|all|selected)\b.*(?:verschieb|archiv|meld|weiterleit|move|forward)",
     re.IGNORECASE,
 )
+# Where something is dropped to delete it.
+TRASH = re.compile(r"papierkorb|\btrash\b|\bbin\b", re.IGNORECASE)
 # These close a whole program. A single tab can be opened again.
 CLOSES = frozenset({"alt+f4", "ctrl+q", "ctrl+shift+w", "ctrl+shift+q"})
 # With these, a question about unsaved changes is left or only looked at.
@@ -216,6 +218,12 @@ def _final(action: Action, wanted: Control, exposure: Exposure) -> Decision | No
             return _ask_once("Diese Tasten könnten etwas löschen.")
     if wanted.consents and not orders_consent(request):
         return Decision("deny", NO_CONSENT)
+    if wanted.is_drag and TRASH.search(wanted.text):
+        return _ask_once("Damit landet etwas im Papierkorb.")
+    if wanted.is_drag and action.plugin == "files" and not wanted.window_id:
+        return _ask_once(
+            "CGD kann nicht erkennen, ob die Datei dabei in einem anderen Programm landet."
+        )
     if wanted.kind == "click" and BULK.search(wanted.text):
         return _ask_once("Das betrifft viele Einträge auf einmal.")
     opens = wanted.is_entry and not COMMAND.search(wanted.text)

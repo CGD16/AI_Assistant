@@ -118,6 +118,7 @@ class Control:
     is_entry: bool = False  # what is clicked is part of a list, for example an e-mail
     consents: bool = False  # the click would accept more than the necessary cookies
     asks_to_save: bool = False  # the program shows a question about something unsaved
+    is_drag: bool = False  # something is moved with the mouse
     loses: bool = False  # the click could answer it so that something is lost
     windows: tuple[tuple[str, str], ...] = ()  # program and title of several that are arranged
 

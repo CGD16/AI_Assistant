@@ -43,7 +43,7 @@ INPUT = re.compile(
     re.IGNORECASE,
 )
 # These really do something in a program.
-ACTING = frozenset({"click", "scroll", "read_all", "press_keys", "type_text"})
+ACTING = frozenset({"click", "drag", "scroll", "read_all", "press_keys", "type_text"})
 DESCRIBES = re.compile(
     r"\b(?:klick|drück|tipp)(?:e|en\ Sie)?\s+(?:(?:du|bitte|jetzt|einfach|dann|dort)\s+)*"
     r"(?:auf|in|mit|oben|unten|links|rechts)\b"
@@ -112,6 +112,27 @@ def blames_system(question: str, answer: str) -> bool:
     """Whether an order about a window is refused because of GNOME or Wayland."""
     is_order = bool(WINDOW_ORDER.search(question)) and not ASKS_WHY.search(question)
     return is_order and BLAMES.search(answer) is not None
+
+
+_GUESS = (
+    r"(?:möglicherweise|vielleicht|vermutlich|wahrscheinlich|eventuell|womöglich|offenbar"
+    r"|könnte|kann sein|scheint|maybe|perhaps|probably|possibly|might|may)"
+)
+_VAGUE = (
+    r"(?:technische\w*\s+(?:problem|grund|gründe|fehler|einschränkung)\w*|\w*modus|umgebung"
+    r"|nicht (?:verfügbar|unterstützt|aktiviert|installiert)|\w*einschränkung\w*|blockiert"
+    r"|wayland|gnome|system\w*|technical (?:issue|problem|reason)s?|environment|not (?:available"
+    r"|supported)|restrict\w*)"
+)
+GUESSES = re.compile(
+    rf"\b{_GUESS}\b[^.!?\n]{{0,160}}\b{_VAGUE}\b|\b{_VAGUE}\b[^.!?\n]{{0,80}}\b{_GUESS}\b",
+    re.IGNORECASE,
+)
+
+
+def guesses_cause(question: str, answer: str) -> bool:
+    """Whether a failure is explained by something general that nobody has checked."""
+    return not ASKS_WHY.search(question) and GUESSES.search(answer) is not None
 
 
 def asks_for_input(question: str) -> bool:

@@ -25,6 +25,7 @@ from cgd.domain.claims import (
     blames_system,
     claims_to_act,
     claims_to_have_looked,
+    guesses_cause,
     is_unfinished,
     only_announces,
     only_describes,
@@ -169,6 +170,11 @@ ONLY_BLAMED = (
     "nur der Versuch: maximize_window vergrößert und switch_to_app holt jedes Programm nach vorn, "
     "auch ohne Fensterliste. Rufe jetzt das passende Werkzeug mit dem Namen des Programms auf.)"
 )
+ONLY_GUESSED = (
+    "(Automatischer Hinweis: Die Ursache in deiner Antwort ist nur geraten. Schreib die Antwort "
+    "neu, ohne Vermutung: was du versucht hast, was nach „Gemessen“ passiert ist, was jetzt zu "
+    "sehen ist, und was der Nutzer als Nächstes tun kann. Versuche dafür nichts noch einmal.)"
+)
 ONLY_ASKED = (
     "(Automatischer Hinweis: Lesen, Scrollen, Aufklappen und Suchen brauchen keine Rückfrage. Rufe "
     "jetzt read_all auf, mit app = Name des Programms, und beantworte dann die Frage des Nutzers "
@@ -260,6 +266,7 @@ GOING_ON = "going on"
 FOCUS_UNKNOWN = "FOCUS_UNKNOWN"
 NO_STATE_CHANGE = "NO_STATE_CHANGE"
 RETRY_LIMIT = "RETRY_LIMIT"
+STUCK = frozenset({NO_STATE_CHANGE, RETRY_LIMIT, "REPEAT_BLOCKED", "GOAL_LIMIT", "STILL_OPEN"})
 SCROLL_LIMIT = "SCROLL_LIMIT"
 MAX_FAILED = 6  # steps on the desktop within one answer, whatever they were
 MAX_TRIES = 2  # for the same step on the desktop, and for interruptions, within one answer
@@ -1586,11 +1593,11 @@ MISSED = {
 
 def _misses_too_often(steps: Sequence[Step], call: ToolCall) -> str:
     """The code with which another click is refused, or an empty text."""
-    if call.name != "click":
+    if call.name not in ("click", "drag"):
         return ""
     missed = recovered = refused = 0
     for step in steps:
-        if step.call.name == "click":
+        if step.call.name in ("click", "drag"):
             if step.code in (MISS_LIMIT, RETRY_LIMIT):
                 refused += 1
             elif step.code in MISSES:
@@ -1653,6 +1660,9 @@ def _reminder(running: _Running, context: Sequence[Message]) -> str:
     has_tried = any(s.call.name in REACHING for s in running.steps)
     if not has_tried and blames_system(running.view.question, running.answer):
         return ONLY_BLAMED
+    has_failed = any(s.code in STUCK and s.call.name in CONTROLS for s in running.steps)
+    if has_failed and guesses_cause(running.view.question, running.answer):
+        return ONLY_GUESSED
     if _only_asked(running):
         return ONLY_ASKED
     if _only_opened(running):
