@@ -280,6 +280,7 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 - [x] Check the effect of every click, and stop repeating what does not work.
 - [x] Know and operate several windows.
 - [x] Reach and maximize windows of every program, with several ways one after the other.
+- [x] Put away popups and cookie banners, with the necessary cookies only.
 - [x] Open sensitive data for one session only.
 
 **Expected result:** CGD can execute practical tasks instead of only generating responses.
@@ -847,6 +848,24 @@ Mouse and keyboard work in every application, not only in browsers: mail program
 - **Summaries need the opened text.** If a click on an entry opens something in which most of its words are missing, for example because the text was misread, the click counts as not confirmed, and CGD has to compare sender, subject and date first. If the last step failed, the answer carries a notice that it may only be based on the overview. Texts that were hard to recognise are marked for the model, so that it can say that it is not sure.
 - **Gaps:** a video or an animation can look like an effect, so repeating ends later there. Whether a text is a button is only guessed from its wording and from whether it lights up, so a control that does neither can be refused. Entries of a list are recognised by the date or time in their row.
 
+#### Popups and cookie banners
+
+Popups that have nothing to do with your task are put away before CGD reads, scrolls or fills in anything. It needs no question, because only the popup closes. Closing a program still needs your permission.
+
+| | What CGD presses |
+|---|---|
+| Hints to translate or update, tips, finished downloads, requests for notifications, advertising | "Abbrechen", "Später", "Nein danke", "Schließen" or the small x, then Escape |
+| Cookie banners | "Nur essenzielle Cookies" or "Ablehnen", never "Alle akzeptieren" |
+| Cookie banners without such a button | the settings, once, to reject there. If that is not clear, the banner stays and nothing is accepted. |
+
+- **All cookies** are only accepted if you ask for it, such as "Akzeptiere alle Cookies". Otherwise such a click is refused with `CONSENT_BLOCKED`, also if the assistant wants it.
+- **Success is checked:** CGD reads the screen again after each click. It tries at most twice for each popup, then leaves it and says so.
+- **What you ask about stays.** With "Übersetze die Seite" or "Welche Cookies setzt die Seite?", the matching popup is not closed.
+- Nothing is pressed next to texts about passwords, payments, deleting or unsaved changes, or in terminals, editors, file managers and confidential windows. In mails, advertising and cookie texts are left alone.
+- CGD knows popups by their German or English text. It misses those in other languages, with unusual labels, or with a close button that is only a symbol. The assistant can then close them itself, with the usual checks of a click.
+- Whether a switch in the cookie settings is on can only be judged by the picture.
+- It works on the screen only. Pages that CGD reads directly from the internet have no popups.
+
 #### Reading what does not fit on the screen
 
 If a question is about appointments, mails, documents or logs, the assistant does not ask whether it may scroll. In one go, it scrolls up and down through the window, opens "Mehr anzeigen" and the like, and collects the text before it answers. If the model asks anyway, CGD tells it once to read on. Questions remain for what is listed under [When CGD asks](#when-cgd-asks).
@@ -895,7 +914,7 @@ GNOME sometimes reports activity although nobody has touched anything. After a s
 
 | | |
 |---|---|
-| At once | looking, scrolling, listing, switching, arranging and maximizing windows, clicks, shortcuts, typing |
+| At once | looking, scrolling, listing, switching, arranging and maximizing windows, clicks, shortcuts, typing, putting away [popups and cookie banners](#popups-and-cookie-banners) |
 | Asks | only what is listed under [When CGD asks](#when-cgd-asks) |
 | Never | its own window, password managers, keyrings, banking and ID windows, dialogs of the system, shortcuts that start commands or end the session |
 
@@ -1058,6 +1077,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Clicks bound to their view, with a limit for each step | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
 | New tabs and documents in open windows, for every kind of program | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
 | Reaching and maximizing windows of every program in several ways | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
+| Putting away popups and cookie banners | New, tested with a stand-in for GNOME, and with the real model on simulated banners |
 | Using open windows again, starting programs through the search of GNOME | New, tested with a stand-in for GNOME |
 | Knowing and operating several windows | New, not yet tested in a real GNOME session |
 | Opening sensitive data for one session | New |

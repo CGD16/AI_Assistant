@@ -1111,6 +1111,7 @@ class Orchestrator:
             try:
                 action = await asyncio.to_thread(self._toolbox.prepare, call, grant)
                 action = replace(action, turn_id=running.ref.turn_id, resumes=running.resumes)
+                action = replace(action, request=_request(running))
             except ToolError as e:
                 step = replace(step, code=e.code)
                 if reason := _repeats(running, call):
@@ -1695,6 +1696,12 @@ def _only_described(running: _Running) -> bool:
     is_free = all(s.state in (StepState.OK, StepState.ERROR) for s in used)
     is_stuck = any(s.code == RETRY_LIMIT for s in used)
     return bool(used) and is_free and not is_stuck and only_describes(running.answer)
+
+
+def _request(running: _Running) -> str:
+    """What the user wants. "Ja, weiter" is about what was asked before."""
+    questions = running.earlier.questions[-2:-1] if running.resumes else ()
+    return "\n".join([*questions, running.view.question])
 
 
 def _is_unread(running: _Running) -> bool:

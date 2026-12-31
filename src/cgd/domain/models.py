@@ -116,6 +116,7 @@ class Control:
     window_id: int = 0  # the one that is meant, if GNOME tells all windows
     place: str = ""  # program, title and workspace for the user, without anything confidential
     is_entry: bool = False  # what is clicked is part of a list, for example an e-mail
+    consents: bool = False  # the click would accept more than the necessary cookies
     windows: tuple[tuple[str, str], ...] = ()  # program and title of several that are arranged
 
 
@@ -148,6 +149,7 @@ class Action:
     turn_id: int | None = None  # the turn it belongs to
     approved: bool = False  # the user has just permitted it
     resumes: bool = False  # the user wants to go on with what was stopped in the last answer
+    request: str = ""  # what the user wants, so that nothing it is about is put away
     grant: Grant | None = None  # what the user has opened for this session
     is_sensitive: bool = False  # touches what is protected, or comes after having seen it
     secret: str = field(default="", repr=False)  # entered by the user for this action only

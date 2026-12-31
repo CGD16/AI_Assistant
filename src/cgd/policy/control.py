@@ -7,6 +7,7 @@ from cgd.domain.forbidden import MENTIONED
 from cgd.domain.grants import Grant
 from cgd.domain.models import Action, Control, Decision, Exposure
 from cgd.domain.orders import orders_sending
+from cgd.domain.overlays import ESSENTIAL, is_button, orders_consent
 from cgd.policy.commands import is_final, looks_final
 from cgd.policy.plugins import CONTROL, PLUGINS, Plugins
 from cgd.policy.secrets import is_secret_text
@@ -110,6 +111,13 @@ UNKNOWN_APP = (
 )
 
 
+NO_CONSENT = (
+    "Mehr als den notwendigen Cookies stimmt CGD nicht ungefragt zu. Nimm „Nur essenzielle“ oder "
+    "„Ablehnen“. Gibt es das nicht, lass das Banner stehen und sag es dem Nutzer. "
+    "[CONSENT_BLOCKED]"
+)
+
+
 def control(action: Action, wanted: Control, exposure: Exposure, plugins: Plugins) -> Decision:
     if wanted.kind == "text" and is_secret_text(wanted.text):
         if exposure.grant is None or not exposure.grant.can_change:
@@ -183,10 +191,15 @@ def _final(action: Action, wanted: Control, exposure: Exposure) -> Decision | No
             return _ask_once("Diese Tasten könnten etwas endgültig löschen.")
         if wanted.text in ("delete", "ctrl+d") and is_mail:
             return _ask_once("Diese Tasten könnten etwas löschen.")
+    request = action.request or "\n".join(exposure.questions[-1:])
+    if wanted.consents and not orders_consent(request):
+        return Decision("deny", NO_CONSENT)
     if wanted.kind == "click" and BULK.search(wanted.text):
         return _ask_once("Das betrifft viele Einträge auf einmal.")
     opens = wanted.is_entry and not COMMAND.search(wanted.text)
-    if wanted.kind == "click" and COMMITS.search(wanted.text) and not opens:
+    # "Nur notwendige Cookies zulassen" is what CGD always chooses.
+    is_modest = all(is_button(ESSENTIAL, line) for line in wanted.text.splitlines() if line)
+    if wanted.kind == "click" and COMMITS.search(wanted.text) and not (opens or is_modest):
         return _ask_once("Dieser Klick könnte etwas auslösen, das sich nicht zurücknehmen lässt.")
     question = exposure.questions[-1] if exposure.questions else ""
     # Without a title, only the user has said which page it is.

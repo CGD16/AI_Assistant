@@ -20,6 +20,7 @@ from pydantic import Field
 from cgd.domain.errors import Interrupted, ToolError
 from cgd.domain.grants import Grant
 from cgd.domain.models import Action, Control, Origin, Risk, ToolCall, ToolOutput
+from cgd.domain.overlays import Kind
 from cgd.domain.web_apps import WebApp
 from cgd.policy.control import is_own, refusal
 from cgd.policy.plugins import CONTROL, Plugins
@@ -48,6 +49,8 @@ from cgd.tools.effects import (
     is_other_screen,
 )
 from cgd.tools.gnome import Steering
+from cgd.tools.overlays import Overlay, is_there, would_consent
+from cgd.tools.overlays import find as find_overlay
 from cgd.tools.reading import Collection, is_expander, moved, says
 from cgd.tools.screen import Item, View, can_be_found, decode, differs, has_changed, letters, read
 from cgd.tools.tabs import (
@@ -121,6 +124,8 @@ ONLY_PROGRAMS = (
 )
 SIZES: dict[Size, str] = {"maximized": "maximiert", "full": "im Vollbild, F11 beendet es"}
 TOGGLES = frozenset({"toggle-maximized", "toggle-fullscreen", "f11"})
+OVERLAYS = 4  # banners and popups that are put away for one view, at most
+OVERLAY_TRIES = 2  # for the same one within one answer
 WAY_TRIES = 2  # for each way to reach or enlarge the same window within one answer
 ROTATIONS = 4  # windows that are visited with the switcher of GNOME, at most
 ROTATE_SECONDS = 0.6
@@ -128,6 +133,14 @@ MENU_WAIT = 500  # milliseconds until the window menu is there
 # F11 shows these in full screen. Elsewhere, it can mean anything.
 FULLSCREENS = frozenset(
     {"WebBrowser", "Player", "Video", "AudioVideo", "Viewer", "TextEditor", "IDE"}
+)
+UNCLEAR = (
+    "Ein Knopf zum Ablehnen ist nicht eindeutig zu erkennen. Siehst du ihn im Bild, klicke ihn "
+    "einmal an. Stimme nie allen Cookies zu, sondern lass das Banner sonst stehen."
+)
+IN_SETTINGS = (
+    "Prüfe im Bild, ob nur „Essenziell“ oder „Notwendig“ eingeschaltet ist. Nur dann klicke "
+    "einmal auf „Auswahl speichern“. Ist das unklar, ändere nichts und sag es dem Nutzer."
 )
 TELL_WAYS = (
     "Nenne dem Nutzer genau, was versucht wurde, statt GNOME oder Wayland pauschal die Schuld zu "
@@ -476,6 +489,7 @@ class ControlTools:
         self._opened = set[str]()  # programs that were opened for the request of this turn
         self._searches = Counter[str]()  # without success, for each program in this turn
         self._tries = Counter[tuple[str, Hashable]]()  # of each way to a window in this turn
+        self._request = ""  # what the user wants in this turn
         self._interrupted_turn: int | None = None
         self._must_look = False  # before going on with what was interrupted
         self._last_use = float("-inf")
@@ -653,9 +667,13 @@ class ControlTools:
         arguments: LookAtScreen | Click | Scroll | ReadAll | PressKeys | TypeText | EnterPassword,
     ) -> Action:
         kind, title, text, detail = self._describe(arguments)
-        is_entry = False
+        is_entry = consents = False
         if isinstance(arguments, Click) and self._plugins.is_on(CONTROL):
-            is_entry = arguments.button == "left" and self._spot(arguments).is_entry
+            spot = self._spot(arguments)
+            is_entry = arguments.button == "left" and spot.is_entry
+            if view := self._view:
+                texts = spot.label, arguments.target
+                consents = would_consent(view.items, view.size, (spot.x, spot.y), *texts)
         app, window, plugin, is_password = "", "", "", False
         window_id = workspace = 0
         named = getattr(arguments, "app", "")
@@ -695,6 +713,7 @@ class ControlTools:
             window_id=window_id,
             place=place,
             is_entry=is_entry,
+            consents=consents,
         )
         is_on = self._plugins.is_on(CONTROL) and self._plugins.is_on(plugin or CONTROL)
         if target and is_on and _writes_over(arguments, target) and not is_secret_text(text):
@@ -1083,6 +1102,7 @@ class ControlTools:
             _quit(app)
             return ToolOutput(_closed(app))
         self._stops = stops
+        self._request = action.request
         self._grant = action.grant.on_screen if action.grant else None
         # Whatever the user did before the first own input is no interruption. What they did
         # afterwards is, unless they have just clicked to permit this.
@@ -1344,6 +1364,11 @@ class ControlTools:
         first = self._capture(front)
         if isinstance(first, str):
             return ToolOutput(f"{action.title}: nicht gelesen.\n{first}", Origin.SCREEN)
+        note = self._tidy(first, self._seen)
+        if note:
+            front, first = self._focus(), self._capture(self._focus())
+            if isinstance(first, str):
+                return ToolOutput(f"{action.title}: {note}\n{first}", Origin.SCREEN)
         run = _Reading(first, Collection(first.size[0]), arguments.until, left)
         run.rows.add(first.items, 0)
         try:
@@ -1362,6 +1387,7 @@ class ControlTools:
         else:
             text = f"{action.title}: {run.reason}"
         text += f" ({run.scrolls}-mal gescrollt, {run.expanded}-mal aufgeklappt)"
+        text += f"\n{note}" if note else ""
         code = "" if run.is_found or run.is_complete else "INCOMPLETE"
         body = (
             f"Zu sehen ist jetzt in Ansicht {self._snapshot}, mit Nummer und Position:\n"
@@ -2570,6 +2596,16 @@ class ControlTools:
         view = read(image, self._grant)
         if self._focus()[:2] != (app, window):
             return ToolOutput(f"{done}\nDas Fenster wechselt gerade. Sieh neu hin.", Origin.SCREEN)
+        if note := self._tidy(view, found):
+            done = f"{done}\n{note}"
+            app, window, plugin, _, window_id, workspace = self._focus()
+            if reason := self._hidden(app, window, plugin):
+                return ToolOutput(f"{done}\n{reason}", Origin.SCREEN)
+            image, found = self._picture()
+            view = read(image, self._grant)
+            if self._focus()[:2] != (app, window):
+                text = f"{done}\nDas Fenster wechselt gerade. Sieh neu hin."
+                return ToolOutput(text, Origin.SCREEN)
         self._remember(view, found, window, image)
         self._must_look = False
         if app and not is_own(app, window):
@@ -2589,6 +2625,118 @@ class ControlTools:
         is_sensitive = view.is_sensitive or refusal(Control("look", app, window)) is not None
         is_sensitive |= self._opened_by_grant(found)
         return ToolOutput(text, Origin.SCREEN, images=(view.jpeg(),), is_sensitive=is_sensitive)
+
+    def _tidy(self, view: View, found: Inventory) -> str:
+        """Put away banners and popups that have nothing to do with the task.
+
+        Returns what was done, for the model. Closing a program is something else: only buttons
+        inside of its window are pressed here, and only those whose whole label is known.
+        """
+        notes: list[str] = []
+        left = set[Kind]()
+        if not self._plugins.is_on(CONTROL):
+            return ""
+        for _ in range(OVERLAYS):
+            front = self._focus()
+            name = front.app or (self._chosen.name if self._chosen else "")
+            if not name or is_own(name, front.title) or front.is_password or self._stops():
+                break
+            if self._hidden(front.app, front.title, front.plugin):
+                break
+            overlay = find_overlay(
+                view.items, view.size, self._request,
+                plugin=front.plugin, title=front.title, left=left,
+            )  # fmt: skip
+            if overlay is None:
+                break
+            told = "told", (name, front.window_id, front.title, overlay.kind, overlay.step)
+            if self._tries[told]:  # the model knows already that it stays
+                left.add(overlay.kind)
+                continue
+            note, view, found = self._put_away(overlay, front, name, view, found)
+            notes.append(note)
+            if note.startswith("Nicht bestätigt"):
+                break  # the view belongs to another window
+            if note.startswith("Nicht"):
+                self._tries[told] += 1
+                left.add(overlay.kind)
+        return " ".join(notes)
+
+    def _put_away(
+        self, overlay: Overlay, front: Front, name: str, view: View, found: Inventory
+    ) -> tuple[str, View, Inventory]:
+        """Press the button of one, and check that it is gone. A note with "Nicht" ends it."""
+        button = overlay.button
+        if button is None:
+            return f"Nicht weggeräumt: {overlay.name}. {UNCLEAR}", view, found
+        text = f"„{' '.join(button.text.split())}“"
+        key = f"overlay {overlay.kind} {overlay.step}", (name, front.window_id, front.title)
+        if self._tries[key] >= OVERLAY_TRIES:
+            return f"Nicht weggeräumt: {overlay.name}, schon versucht.", view, found
+        x, y = button.centre
+        hit = self._hit_on(found, view, x, y)
+        if front.window_id and (hit is None or hit.id != front.window_id):
+            return (
+                f"Nicht weggeräumt: {overlay.name}, es gehört zu einem anderen Fenster.",
+                view,
+                found,
+            )
+        now, _ = self._picture()
+        if has_changed(view, now, x, y):
+            now, found = self._picture()  # something has just moved, so look once more
+            return "Die Ansicht hat sich bewegt.", read(now, self._grant), found
+        is_gone, later = False, view
+        with _step(f"{overlay.name} wegräumen"):
+            for is_again in (False, True):
+                self._tries[key] += 1
+                if is_again and overlay.kind != "cookies":
+                    events = _pressed("escape")
+                else:
+                    click = [["button", LEFT, 1], ["wait", 40], ["button", LEFT, 0]]
+                    place = ["move", x / view.size[0], y / view.size[1]]
+                    events = [place, ["wait", 80], *click]
+                self._play(events)
+                _sleep(SETTLE_SECONDS, self._stops)
+                after = self._focus()
+                if self._hidden(after.app, after.title, after.plugin) or after.app != front.app:
+                    self._log.add(f"{overlay.name}: {text}", name, "ausgeführt, nicht bestätigt")
+                    return (
+                        f"Nicht bestätigt: {overlay.name}, das Fenster hat gewechselt.",
+                        view,
+                        found,
+                    )
+                for _ in range(2):  # it may be fading out, and a click would go through it
+                    image, found = self._picture()
+                    later = read(image, self._grant)
+                    if not is_there(later.items, overlay):
+                        break
+                    _sleep(SETTLE_SECONDS, self._stops)
+                if is_gone := not is_there(later.items, overlay):
+                    view = later
+                    break
+                if self._stops() or self._tries[key] >= OVERLAY_TRIES:
+                    break
+        outcome = "erledigt" if is_gone else "ohne Wirkung"
+        self._log.add(f"{overlay.name}: {text}", name, outcome)
+        if not is_gone:
+            return f"Nicht weggeräumt: {overlay.name}, {text} blieb ohne Wirkung.", view, found
+        if overlay.step == "settings":
+            rest = find_overlay(
+                view.items, view.size, self._request, plugin=front.plugin, title=front.title
+            )
+            if rest is None or rest.kind != "cookies" or rest.step != "away":
+                return (
+                    f"Nicht weggeräumt: {overlay.name}, {text} ist offen. {IN_SETTINGS}",
+                    view,
+                    found,
+                )
+            return f"Geöffnet: {text}.", view, found
+        moved_on = "" if _same_title(after.title, front.title) else " Der Titel hat sich geändert."
+        return f"Weggeräumt: {overlay.name} mit {text}.{moved_on}", view, found
+
+    def _hit_on(self, found: Inventory, view: View, x: int, y: int) -> Window | None:
+        width, height = view.size
+        return found.at((x + 0.5) / width, (y + 0.5) / height)
 
     def _hidden(self, app: str, window: str, plugin: str) -> str | None:
         if plugin and not self._plugins.is_on(plugin):
