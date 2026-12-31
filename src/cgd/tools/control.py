@@ -29,6 +29,7 @@ from cgd.tools.action_log import ActionLog
 from cgd.tools.arguments import Arguments
 from cgd.tools.desktop import (
     GENERIC,
+    NOT_INSTALLED,
     App,
     OpenApp,
     application_of,
@@ -38,7 +39,14 @@ from cgd.tools.desktop import (
     start,
     usual_browser,
 )
-from cgd.tools.effects import Attempts, Fingerprint, fingerprint, has_reacted, is_other_screen
+from cgd.tools.effects import (
+    Attempts,
+    Fingerprint,
+    fingerprint,
+    has_reacted,
+    is_changed_view,
+    is_other_screen,
+)
 from cgd.tools.gnome import Steering
 from cgd.tools.reading import Collection, is_expander, moved, says
 from cgd.tools.screen import Item, View, can_be_found, decode, differs, has_changed, letters, read
@@ -60,7 +68,8 @@ from cgd.tools.targets import (
     same_goal,
     says_saved,
 )
-from cgd.tools.windows import Inventory, Layout, Window, arranged, inventory
+from cgd.tools.window_keys import Shortcut, menu_says, shortcut_for
+from cgd.tools.windows import Inventory, Layout, Size, Window, arranged, inventory
 
 LEFT, RIGHT = 0x110, 0x111
 VERTICAL = 0
@@ -90,7 +99,6 @@ ALIKE = 0.85  # a name may be read a little differently
 SEARCH_FAILED = frozenset(
     {
         "OVERVIEW_FAILED", "SEARCH_NO_MATCH", "SEARCH_AMBIGUOUS", "SEARCH_LIMIT",
-        "WAYLAND_RESTRICTED",
     }
 )  # fmt: skip
 TYPED_AT_MOST = 80  # characters; longer texts are pasted if possible
@@ -105,9 +113,25 @@ NOT_TELLING = (
 )
 SEVERAL = "Mehrere Fenster erkennen"
 ONLY_PROGRAMS = (
-    "Einzelne Fenster lassen sich hier nicht ansteuern, weil GNOME sie nur einer Erweiterung "
-    "verrät. Nimm stattdessen app mit dem Namen des Programms. Der Nutzer kann unter "
-    "„Einstellungen → Plugins“ bei „Mehrere Fenster erkennen“ auf „Einschalten“ klicken."
+    "Nummern für Fenster gibt es ohne die Fensterliste nicht. Das hält dich nicht auf: "
+    "switch_to_app, open_app und maximize_window gehen auch ohne sie, mit dem Namen des Programms, "
+    "und press_keys mit super+left und super+right ordnet an. Nur um mehrere Fenster desselben "
+    "Programms zu unterscheiden, muss der Nutzer unter „Einstellungen → Plugins“ bei „Mehrere "
+    "Fenster erkennen“ auf „Einschalten“ klicken."
+)
+SIZES: dict[Size, str] = {"maximized": "maximiert", "full": "im Vollbild, F11 beendet es"}
+TOGGLES = frozenset({"toggle-maximized", "toggle-fullscreen", "f11"})
+WAY_TRIES = 2  # for each way to reach or enlarge the same window within one answer
+ROTATIONS = 4  # windows that are visited with the switcher of GNOME, at most
+ROTATE_SECONDS = 0.6
+MENU_WAIT = 500  # milliseconds until the window menu is there
+# F11 shows these in full screen. Elsewhere, it can mean anything.
+FULLSCREENS = frozenset(
+    {"WebBrowser", "Player", "Video", "AudioVideo", "Viewer", "TextEditor", "IDE"}
+)
+TELL_WAYS = (
+    "Nenne dem Nutzer genau, was versucht wurde, statt GNOME oder Wayland pauschal die Schuld zu "
+    "geben."
 )
 LISTED = 12  # windows that are named with every view of the screen
 TITLE = 70  # characters of a title that are shown
@@ -180,6 +204,20 @@ class ArrangeWindows(Arguments):
 
     windows: Annotated[list[int], Field(min_length=1, max_length=WINDOWS_AT_ONCE)]
     layout: Layout
+
+
+class MaximizeWindow(Arguments):
+    """Make a window as large as the screen, in every application.
+
+    Brings the window to the front, tries all ways one after the other, and checks its size.
+    Works without list_windows. Without app and window, it is the one that was used last.
+    """
+
+    app: Annotated[str, Field(max_length=100, description="Name of the open application")] = ""
+    window: Annotated[int | None, Field(ge=1, description="Number from list_windows")] = None
+    fullscreen: Annotated[
+        bool, Field(description="Only if the user asks for full screen, without any bars")
+    ] = False
 
 
 class Click(InWindow):
@@ -303,11 +341,12 @@ Steps = (
     | ListWindows
     | FocusWindow
     | ArrangeWindows
+    | MaximizeWindow
     | OpenApp
 )
 STEPS = (
     LookAtScreen, Click, Scroll, ReadAll, PressKeys, TypeText, EnterPassword, SwitchToApp,
-    CloseApp,    ListWindows, FocusWindow, ArrangeWindows,
+    CloseApp, ListWindows, FocusWindow, ArrangeWindows, MaximizeWindow,
 )  # fmt: skip
 
 
@@ -436,6 +475,7 @@ class ControlTools:
         self._tabs: dict[str, str] = {}  # programs whose open tab the model knows, with its title
         self._opened = set[str]()  # programs that were opened for the request of this turn
         self._searches = Counter[str]()  # without success, for each program in this turn
+        self._tries = Counter[tuple[str, Hashable]]()  # of each way to a window in this turn
         self._interrupted_turn: int | None = None
         self._must_look = False  # before going on with what was interrupted
         self._last_use = float("-inf")
@@ -480,8 +520,8 @@ class ControlTools:
             case CloseApp():
                 return self._prepare_closing(call, arguments)
             case SwitchToApp():
-                app = find(arguments.name)
-                wanted = self._meant(Control("switch", app.name), self._window_of(app))
+                app, window = self._to_switch_to(arguments.name)
+                wanted = self._meant(Control("switch", app.name), window)
                 title = f"Wechseln zu: {wanted.place or app.name}"
                 return Action(call, Risk.REVERSIBLE, title, control=wanted, plugin=app.plugin)
             case OpenApp():
@@ -507,6 +547,8 @@ class ControlTools:
                 return Action(call, Risk.REVERSIBLE, title, control=wanted, plugin=window.plugin)
             case ArrangeWindows():
                 return self._prepare_arranging(call, arguments)
+            case MaximizeWindow():
+                return self._prepare_maximizing(call, arguments)
             case Click() if app := self._instead_of_own():
                 wanted = Control("switch", app.name)
                 title = f"Wechseln zu: {app.name}, statt in CGD zu klicken"
@@ -520,6 +562,51 @@ class ControlTools:
             return None  # with all windows known, the one under the click counts
         front = self._focus()
         return (self._chosen or self._last_app) if is_own(front.app, front.title) else None
+
+    def _to_switch_to(self, name: str) -> tuple[App, Window | None]:
+        """By the name of the program, or else by the title of a window."""
+        try:
+            app = find(name)
+            return app, self._window_of(app)
+        except ToolError as e:
+            if e.code != NOT_INSTALLED or not self._plugins.is_on(CONTROL):
+                raise
+            title = name.strip().casefold()
+            hits = [
+                (app, w)
+                for w in self._inventory().windows
+                if w.id and not self._hides(w) and title in w.title.casefold()
+                if (app := identify(w.app, 0))
+            ]
+            if len(hits) != 1:
+                raise
+            return hits[0]
+
+    def _prepare_maximizing(self, call: ToolCall, arguments: MaximizeWindow) -> Action:
+        title = "Vollbild" if arguments.fullscreen else "Maximieren"
+        if not self._plugins.is_on(CONTROL):
+            return Action(call, Risk.REVERSIBLE, title, control=Control("arrange"))
+        app = find(arguments.app) if arguments.app else None
+        if arguments.window is not None:
+            window = self._numbered(arguments.window)
+        elif app:
+            window = self._window_of(app)
+        else:
+            others = (w for w in self._inventory().windows if not is_own(w.app, w.title))
+            window = next((w for w in others if w.id and not w.parent), None)
+            app = None if window else self._chosen or self._last_app
+        if window is None and app is None:
+            raise ToolError("Nenne das Programm mit app.", "INVALID_ARGUMENTS")
+        if window is None and app and not self._has_window(app):
+            raise ToolError(
+                f"{app.name} ist nicht offen. Öffne es zuerst mit open_app.", "WINDOW_MISSING"
+            )
+        name = window.app if window else app.name if app else ""
+        plugin = window.plugin if window else app.plugin if app else ""
+        text = window.title if window else ""
+        wanted = self._meant(Control("arrange", name, text, windows=((name, text),)), window)
+        title = f"{title}: {wanted.place or name}"
+        return Action(call, Risk.REVERSIBLE, title, control=wanted, plugin=plugin)
 
     def _prepare_closing(self, call: ToolCall, arguments: CloseApp) -> Action:
         if arguments.window is not None:
@@ -933,6 +1020,7 @@ class ControlTools:
         if action.turn_id != self._current_turn:
             self._futile = 0
             self._searches.clear()
+            self._tries.clear()
             self._scrolls.clear()
             self._goals.clear()
             self._saved_goals.clear()
@@ -1038,6 +1126,8 @@ class ControlTools:
         """In the front, input, check. An error says which of these steps has failed."""
         if isinstance(arguments, ArrangeWindows):
             return self._arrange(action, wanted, arguments)
+        if isinstance(arguments, MaximizeWindow):
+            return self._maximize(action, wanted, is_full=arguments.fullscreen)
         if isinstance(arguments, OpenApp):
             return self._open(wanted, arguments)
         if isinstance(arguments, Click) and wanted.kind == "switch":
@@ -1518,6 +1608,10 @@ class ControlTools:
         now = tuple((w.app, w.title) for w in windows)
         if reason := refusal(replace(wanted, windows=now), self._grant):
             raise ToolError(reason)
+        if arguments.layout == "maximize" and len(windows) == 1:
+            window = windows[0]
+            one = replace(wanted, app=window.app, window=window.title, window_id=window.id)
+            return self._maximize(action, one, is_full=False)
         places = arranged(arguments.layout, len(windows), found.work_area)
         tasks = [
             {"id": window.id, "state": state, "box": box}
@@ -1584,8 +1678,224 @@ class ControlTools:
             while self._own_focus and time.monotonic() < deadline:
                 time.sleep(0.05)  # the window of CGD tells it a moment later
 
+    def _reach(self, name: str, app: App | None, window_id: int = 0) -> tuple[bool, str]:
+        """The ways that are left to an open window after the list and the search of GNOME.
+
+        Returns whether it is in front now, and what was tried.
+        """
+        tried: list[str] = []
+
+        def is_there() -> bool:
+            end = time.monotonic() + ROTATE_SECONDS
+            while not self._is_front(name, window_id):
+                if time.monotonic() > end or self._stops():
+                    return False
+                time.sleep(0.05)
+            return True
+
+        for setting in ("switch-windows", "switch-applications"):
+            keys = self._shortcut(setting)
+            if keys and self._may_try(setting, window_id or name):
+                tried.append(f"Fensterwechsel mit {shown(keys)}")
+                if self._rotate(keys, is_there):
+                    return True, ""
+        if app and self._may_try("activate", window_id or name) and self._activate_again(app):
+            tried.append("erneutes Aktivieren des Programms")
+            if is_there():
+                return True, ""
+        if not tried:
+            return False, ""
+        return False, f" Auch versucht: {', '.join(tried)}. {TELL_WAYS}"
+
+    def _is_front(self, name: str, window_id: int) -> bool:
+        if self._own_focus:
+            return False
+        if window_id:
+            windows = self._inventory().windows
+            return any(w.is_active and window_id in (w.id, w.parent) for w in windows)
+        return self._focus().app == name
+
+    def _may_try(self, way: str, target: Hashable) -> bool:
+        if self._stops():
+            raise ToolError("Abgebrochen.")
+        self._tries[way, target] += 1
+        return self._tries[way, target] <= WAY_TRIES
+
+    def _shortcut(self, name: Shortcut) -> str:
+        return shortcut_for(name, tuple(KEYS))
+
+    def _rotate(self, keys: str, is_there: Callable[[], bool]) -> bool:
+        """Visit the other windows with the switcher of GNOME, and return if none is the one."""
+        *held, key = _codes(keys)
+
+        def switch(steps: int) -> None:
+            tab = [["key", key, 1], ["key", key, 0], ["wait", 60]] * steps
+            down, up = [["key", c, 1] for c in held], [["key", c, 0] for c in reversed(held)]
+            self._play([*down, *tab, *up, ["wait", 300]])
+
+        begin = self._focus()[:2]
+        for steps in range(1, ROTATIONS + 1):  # the one that was used last comes first
+            switch(steps)
+            if is_there():
+                return True
+            now = self._focus()
+            if now[:2] == begin:
+                return False  # that was all, or the shortcut does nothing
+            if not now.app or steps == ROTATIONS or self._stops():
+                switch(steps)
+                return False
+        return False
+
+    def _activate_again(self, app: App) -> bool:
+        """Ask a running program to show its window. Never opens a second one."""
+        if "." in app.id and _bus(app, "List"):
+            _show(app)
+            return True
+        if app.is_single:
+            start(app)
+            return True
+        return False
+
+    # Making windows larger
+
+    def _maximize(self, action: Action, wanted: Control, *, is_full: bool) -> ToolOutput:
+        """One way after the other, each checked by the size or by the window menu."""
+        name, number, app = wanted.app, wanted.window_id, identify(wanted.app, 0)
+        if number:
+            self._raise(number, name)
+        elif app:
+            self._bring_up(app)
+        self._check_target(name, number)
+        if (size := self._size(number)) == "full" or (size == "maximized" and not is_full):
+            return self._look(f"{action.title}: Das Fenster war schon {SIZES[size]}.")
+        tried: list[str] = []
+        has_changed = False
+        for way in self._ways_to_enlarge(app, is_full=is_full, is_listed=bool(number)):
+            is_for_full = way in ("toggle-fullscreen", "f11")
+            if is_full and not is_for_full and (size := self._size(number)) == "maximized":
+                break  # there is no more to get
+            # These also undo what may have worked, if nobody tells the size.
+            if (has_changed and way in TOGGLES) or not self._may_try(way, number or name):
+                continue
+            self._check_target(name, number)
+            before = decode(self._steering.frame())
+            says, label = self._enlarge(way, number)
+            if not label:
+                continue
+            tried.append(label)
+            if says == "maximized":
+                size = says
+                break
+            goal: tuple[Size, ...] = ("full",) if is_full and is_for_full else ("maximized", "full")
+            if size := self._wait_for_size(number, goal):
+                break
+            if not number:
+                has_changed |= is_changed_view(before, decode(self._steering.frame()))
+        if size in ("maximized", "full"):
+            sign = "" if number else ", das sagt das Fenstermenü"
+            note = " Ein Vollbild ließ sich nicht erreichen." if is_full and size != "full" else ""
+            return self._look(f"{action.title}: Das Fenster ist {SIZES[size]}{sign}.{note}")
+        if not tried:
+            raise ToolError(
+                "Alle Wege wurden in dieser Antwort schon versucht. Sag dem Nutzer, was zu sehen "
+                "ist und was versucht wurde.",
+                "RETRY_LIMIT",
+            )
+        ways = f"Versucht: {', '.join(tried)}."
+        if has_changed:
+            text = (
+                f"{action.title}: ausgeführt, das Bild hat sich geändert. {ways} [UNCONFIRMED] Ob "
+                "das Fenster jetzt den Bildschirm füllt, siehst du nur im Bild."
+            )
+            return replace(self._look(text), code="UNCONFIRMED")
+        text = (
+            f"{action.title}: Das Fenster ist nicht größer geworden. {ways} Ein Weg ist noch "
+            "offen: Ist oben im Fenster ein Knopf mit einem Quadrat zu sehen, klicke ihn einmal "
+            f"an, mit x und y aus diesem Bild und target „Maximieren“. Sonst: {TELL_WAYS} "
+            "[NO_STATE_CHANGE]"
+        )
+        return replace(self._look(text), code="NO_STATE_CHANGE", is_failed=True)
+
+    def _ways_to_enlarge(self, app: App | None, *, is_full: bool, is_listed: bool) -> list[str]:
+        f11 = ["f11"] if app and app.kinds & FULLSCREENS else []
+        if is_listed:  # then the size is known, so a shortcut that toggles does no harm
+            normal = ["list", "maximize", "toggle-maximized", "menu"]
+        else:
+            # The menu tells the state, and is asked once more after it was used.
+            normal = ["maximize", "menu", "menu", "toggle-maximized"]
+        return ["toggle-fullscreen", *f11, *normal] if is_full else [*normal, *f11]
+
+    def _enlarge(self, way: str, number: int) -> tuple[str, str]:
+        """What the menu says about the window, and what was done, or nothing."""
+        match way:
+            case "list":
+                area = list(self._area_of(number))
+                self._handle("place", [{"id": number, "state": "maximized", "box": area}])
+                return "", "Fensterliste"
+            case "menu":
+                return self._use_window_menu()
+            case "f11":
+                self._play([*_pressed("f11"), ["wait", 300]])
+                return "", "F11"
+            case "maximize" | "toggle-maximized" | "toggle-fullscreen":
+                if keys := self._shortcut(way):
+                    self._play([*_pressed(keys), ["wait", 300]])
+                    return "", shown(keys)
+            case _:
+                pass
+        return "", ""
+
+    def _use_window_menu(self) -> tuple[str, str]:
+        """Choose "Maximieren" in the menu that GNOME shows for every window.
+
+        The picture may show anything. It is only compared here, never kept or passed on.
+        """
+        if not (keys := self._shortcut("activate-window-menu")):
+            return "", ""
+        before = read(decode(self._steering.frame())).items
+        self._play([*_pressed(keys), ["wait", MENU_WAIT]])
+        image = decode(self._steering.frame())
+        now = read(image).items
+        says, entry = menu_says(before, now)
+        if entry:
+            x, y = entry.centre
+            button = [["button", LEFT, 1], ["wait", 40], ["button", LEFT, 0]]
+            place = ["move", x / image.width, y / image.height]
+            self._play([place, ["wait", 80], *button, ["wait", 400]])
+        elif {letters(i.text) for i in now} - {letters(i.text) for i in before}:
+            self._play([*_pressed("escape"), ["wait", 200]])
+        return says, "Fenstermenü"
+
+    def _check_target(self, name: str, number: int) -> None:
+        """Shortcuts go to whatever is in front, so it has to be the right window."""
+        front = self._focus()
+        if reason := refusal(Control("arrange", front.app or name, front.title), self._grant):
+            raise ToolError(reason)
+        if front.app != name and (front.app or number):
+            raise ToolError(CHANGED, "WINDOW_CHANGED")
+
+    def _area_of(self, number: int) -> tuple[int, int, int, int]:
+        found = self._inventory()
+        window = found.get(number)
+        return found.area_of(window) if window else found.work_area
+
+    def _size(self, number: int) -> Size:
+        found = self._inventory()
+        window = found.get(number)
+        return found.size_of(window) if window else ""
+
+    def _wait_for_size(self, number: int, goal: tuple[Size, ...]) -> Size:
+        end = time.monotonic() + REACT_SECONDS
+        while number:
+            if (size := self._size(number)) in goal:
+                return size
+            if time.monotonic() > end or self._stops():
+                break
+            time.sleep(0.05)
+        return ""
+
     def _raise_by_search(self, window_id: int, name: str) -> None:
-        """The second way, if GNOME has not obeyed. Never starts anything."""
+        """The other ways, if GNOME has not obeyed. They never open a second window."""
         found, app = self._inventory(), identify(name, 0)
         # The search only knows programs, so it could bring up another window of the same one.
         if app and len([w for w in found.of(name) if not w.parent]) == 1:
@@ -1597,22 +1907,24 @@ class ControlTools:
             except ToolError:
                 if self._stops():
                     raise
-        windows = self._inventory()
-        if any(w.is_active and window_id in (w.id, w.parent) for w in windows.windows):
+        if self._is_front(name, window_id):
             return
+        is_up, tried = self._reach(name, app, window_id)
+        if is_up:
+            return
+        windows = self._inventory()
         window = windows.get(window_id)
         if window and window.is_minimized:
             raise ToolError(
-                f"{name} ist offen, aber minimiert, und GNOME stellt das Fenster nicht wieder her. "
-                f"Eingegeben und neu gestartet wurde nichts. Der Nutzer kann {name} im Dock "
-                "anklicken.",
+                f"{name} ist offen, aber minimiert, und das Fenster kam nicht zurück. Eingegeben "
+                f"und neu gestartet wurde nichts.{tried} Der Nutzer kann {name} im Dock anklicken.",
                 "WINDOW_MINIMIZED",
             )
         front = next((w.app for w in windows.windows if w.is_active), "")
         raise ToolError(
-            f"{name} ist offen, aber GNOME holt das Fenster nicht in den Vordergrund"
+            f"{name} ist offen, aber das Fenster kam nicht in den Vordergrund"
             f"{f', dort ist noch {front}' if front else ''}. Eingegeben und neu gestartet wurde "
-            f"nichts. Der Nutzer kann kurz in das Fenster von {name} klicken.",
+            f"nichts.{tried} Der Nutzer kann kurz in das Fenster von {name} klicken.",
             "FOCUS_FAILED",
         )
 
@@ -2098,9 +2410,14 @@ class ControlTools:
             try:
                 self._search(app, new_window=new_window and was_open)
             except ToolError as e:
-                if e.code not in SEARCH_FAILED or was_open or self._stops():
+                if e.code not in SEARCH_FAILED or self._stops():
                     raise
-                start(app)  # nothing is open that this could open a second time
+                if was_open:
+                    is_up, tried = (False, "") if new_window else self._reach(app.name, app)
+                    if not is_up:
+                        raise ToolError(f"{e}{tried}", e.code, e.cause) from e
+                else:
+                    start(app)  # nothing is open that this could open a second time
             is_up = self._comes_up(app, SWITCH_SECONDS if was_open else START_SECONDS)
             if new_window and was_open and found.is_complete:
                 self._wait_for_window(app, {w.id for w in found.of(app.name)})
@@ -2132,13 +2449,17 @@ class ControlTools:
                 raise ToolError(message, "WINDOW_MISSING")
             return self._raise(windows[0].id, app.name)
         if name := self._focus().app:
+            is_up, tried = self._reach(app.name, app)
+            if is_up:
+                return None
             state = "geöffnet" if was_open else "gestartet"
             raise ToolError(
                 f"{app.name} ist {state}, aber im Vordergrund ist noch {name}. Eingegeben "
-                f"wurde nichts. Der Nutzer kann kurz in das Fenster von {app.name} klicken.",
+                f"wurde nichts.{tried} Der Nutzer kann kurz in das Fenster von {app.name} klicken.",
                 "FOCUS_FAILED",
             )
         self._chosen = app
+        return None
 
     def _search(self, app: App, *, new_window: bool) -> None:
         """Choose a program in the search of GNOME, which opens with the Super key."""
@@ -2154,11 +2475,9 @@ class ControlTools:
         known = self._steering.look_up(app.id, [app.name, *sorted(app.titles), app.command])
         if not known["term"]:
             raise ToolError(
-                f"{app.name} läuft, aber GNOME zeigt es in seiner Suche nicht an und lässt CGD "
-                "unter Wayland keine Fenster direkt wechseln. Neu gestartet wurde nichts. Der "
-                f"Nutzer kann {app.name} selbst anklicken oder unter „Einstellungen → Plugins“ bei "
-                "„Mehrere Fenster erkennen“ auf „Einschalten“ klicken.",
-                "WAYLAND_RESTRICTED",
+                f"{app.name} läuft, steht aber nicht in der Suche von GNOME. Neu gestartet wurde "
+                "nichts.",
+                "SEARCH_NO_MATCH",
             )
         self._searches[app.id] += 1
         try:
@@ -2592,6 +2911,13 @@ def _bus(app: App, *call: str) -> str:
     path = "/" + app.id.replace(".", "/").replace("-", "_")
     command = ["busctl", "--user", "--auto-start=no", "--timeout=3", "call", app.id, path]
     return _output(*command, "org.gtk.Actions", *call)
+
+
+def _show(app: App) -> None:
+    """As a click on its icon does it."""
+    path = "/" + app.id.replace(".", "/").replace("-", "_")
+    command = ["busctl", "--user", "--auto-start=no", "--timeout=3", "call", app.id, path]
+    _output(*command, "org.freedesktop.Application", "Activate", "a{sv}", "0")
 
 
 def _can_quit(app: App) -> bool:

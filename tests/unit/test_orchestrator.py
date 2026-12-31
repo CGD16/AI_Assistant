@@ -1034,6 +1034,22 @@ def test_a_secret_that_the_model_wants_to_type_is_not_saved(store: SqliteStore, 
     assert key not in repr(store.turns(1)) and key not in repr(model.requests[1])
 
 
+def test_the_system_is_only_blamed_after_a_try(store: SqliteStore, tmp_path: Path):
+    turned_on(tmp_path)
+    excuse = [TextDelta("GNOME lässt das unter Wayland leider nicht zu."), END]
+    model = FakeModel(excuse, excuse)
+
+    async def scenario(o: Orchestrator) -> None:
+        client = Client()
+        o.attach(client, None)
+        o.submit(client, "Maximiere Firefox", Profile.CHAT)
+        await client.finished()
+
+    run(store, model, scenario, FakeDesktop(["0"], "Rechner"))
+    assert "maximize_window" in model.requests[1].messages[-1].content
+    assert len(model.requests) == 2, "the model is reminded only once"
+
+
 def test_only_opening_a_program_is_not_enough(
     store: SqliteStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

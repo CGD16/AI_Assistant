@@ -19,8 +19,10 @@ from cgd.domain.claims import (
     ACTING,
     LOOKING,
     OPENING,
+    REACHING,
     asks_for_input,
     asks_to_look,
+    blames_system,
     claims_to_act,
     claims_to_have_looked,
     is_unfinished,
@@ -161,6 +163,11 @@ ONLY_DESCRIBED = (
     "(Automatischer Hinweis: Beschreibe nicht, was zu klicken wäre, sondern tu es jetzt selbst mit "
     "click, press_keys oder type_text, und prüfe das Ergebnis im Bild. Geht es nicht, sag genau, "
     "welcher Schritt gescheitert ist.)"
+)
+ONLY_BLAMED = (
+    "(Automatischer Hinweis: Das hast du noch gar nicht versucht. Ob GNOME etwas zulässt, zeigt "
+    "nur der Versuch: maximize_window vergrößert und switch_to_app holt jedes Programm nach vorn, "
+    "auch ohne Fensterliste. Rufe jetzt das passende Werkzeug mit dem Namen des Programms auf.)"
 )
 ONLY_ASKED = (
     "(Automatischer Hinweis: Lesen, Scrollen, Aufklappen und Suchen brauchen keine Rückfrage. Rufe "
@@ -1642,6 +1649,9 @@ def _refusal_key(action: Action, decision: Decision, exposure: Exposure) -> str:
 
 def _reminder(running: _Running, context: Sequence[Message]) -> str:
     """What the model is told once if it stops before the work is done."""
+    has_tried = any(s.call.name in REACHING for s in running.steps)
+    if not has_tried and blames_system(running.view.question, running.answer):
+        return ONLY_BLAMED
     if _only_asked(running):
         return ONLY_ASKED
     if _only_opened(running):

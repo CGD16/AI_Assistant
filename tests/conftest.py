@@ -3,6 +3,24 @@ from pathlib import Path
 import pytest
 
 from cgd import config
+from cgd.tools import control
+from cgd.tools.window_keys import USUAL, Shortcut
+
+
+@pytest.fixture(autouse=True)
+def no_real_programs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests neither depend on the shortcuts of this computer nor speak to its programs."""
+
+    def usual(name: Shortcut, known: tuple[str, ...]) -> str:
+        return USUAL[name]
+
+    real = control._output  # pyright: ignore
+
+    def output(*command: str) -> str:
+        return "" if command[0] == "busctl" else real(*command)
+
+    monkeypatch.setattr(control, "shortcut_for", usual)
+    monkeypatch.setattr(control, "_output", output)  # pyright: ignore
 
 
 @pytest.fixture(autouse=True)

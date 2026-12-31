@@ -6,7 +6,7 @@ CGD is a personal AI assistant designed to go beyond traditional chatbot capabil
 
 The long-term vision is to develop an AI system that acts as an intelligent interface between the user and their digital environment.
 
-**Status:** Phases 2 and 3 are complete, Phase 1 almost, and Phases 4, 5 and 7 have begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. It plans larger tasks and works through them goal by goal until they are done, by itself or when you click *Agent*, and checks amounts, dates and sources of an answer against what it has really read. It carries out everyday requests by itself and asks only before something that cannot be taken back, such as deleting or sending. If you turn it on, it also operates any other program with mouse and keyboard, across several windows, uses windows that are already open and starts new tasks there in a new tab, reads on by itself when something does not fit on the screen, checks before each click that it hits what is meant and afterwards whether it had an effect, and lets go as soon as you touch them yourself. Passwords and other sensitive data stay closed unless you open them for one conversation. You can also open a project for a session: CGD then works, runs and tests there without questions, and uses keys without seeing their values. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
+**Status:** Phases 2 and 3 are complete, Phase 1 almost, and Phases 4, 5 and 7 have begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. If you ask for a program that is not installed, it opens the web application in your browser. It plans larger tasks and works through them goal by goal until they are done, by itself or when you click *Agent*, and checks amounts, dates and sources of an answer against what it has really read. It carries out everyday requests by itself and asks only before something that cannot be taken back, such as deleting or sending. If you turn it on, it also operates any other program with mouse and keyboard, across several windows, uses windows that are already open and starts new tasks there in a new tab, reads on by itself when something does not fit on the screen, checks before each click that it hits what is meant and afterwards whether it had an effect, and lets go as soon as you touch them yourself. Passwords and other sensitive data stay closed unless you open them for one conversation. You can also open a project for a session: CGD then works, runs and tests there without questions, and uses keys without seeing their values. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
 
 ---
 
@@ -270,6 +270,7 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 - [x] Implement file operations.
 - [x] Read PDF, Office files and images.
 - [x] Launch applications.
+- [x] Open the web application if a program is not installed, and check that it has loaded.
 - [x] Introduce permission management.
 - [x] Ask only before what cannot be taken back, with approvals for a step, a task or a session.
 - [x] Undo changes to files.
@@ -278,6 +279,7 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 - [x] Operate programs with mouse and keyboard.
 - [x] Check the effect of every click, and stop repeating what does not work.
 - [x] Know and operate several windows.
+- [x] Reach and maximize windows of every program, with several ways one after the other.
 - [x] Open sensitive data for one session only.
 
 **Expected result:** CGD can execute practical tasks instead of only generating responses.
@@ -744,7 +746,8 @@ Before the assistant starts a program, it checks whether it is already open:
 | Already open, same task | The assistant goes on in the present tab. It also does so if the title says that the tab is empty. |
 | Something else is open there | Before the assistant types into a program that you named, or enters an address in its browser, it has to look at what is open or open a new tab. |
 | Not open | The assistant presses the Super key, types the name into the search of GNOME, chooses the result and waits for the window. If the search does not know the program, it is started directly. |
-| It stays in the background | The assistant says so and does not start the program a second time. The reason is one of `FOCUS_FAILED`, `WINDOW_MINIMIZED` or `WAYLAND_RESTRICTED` (GNOME offers no way without *Mehrere Fenster erkennen*). |
+| Not installed | The [web application](#web-applications-instead-of-missing-programs) opens in the browser. |
+| It stays in the background | The assistant says so and does not start the program a second time. It tries [all other ways](#reaching-and-enlarging-windows) first, then names them together with `FOCUS_FAILED`, `WINDOW_MINIMIZED` or the reason why the search failed. |
 | A new window | If you ask for one, want to see two things side by side, or want to keep things apart, such as work and private. Also if the open window is a private one of the browser, waits with a dialog, or lies on another workspace. |
 
 For example:
@@ -764,9 +767,26 @@ New tabs open with Ctrl+T in browsers, file managers and the text editor of GNOM
 - Some programs do not tell whether they are in front. The answer then says so instead of claiming success.
 - Password managers are only started, never searched for or operated.
 - Opening takes a few seconds longer this way, because the search is read first.
-- **The software center stays closed** unless your message asks to install, update or look for programs, or names the store. GNOME mixes its suggestions into the search, so CGD first asks the system under which name the program is found there, also if you use a name in another language than that of the desktop, such as "Texteditor" for *Text Editor*. Suggestions of the store are never chosen.
+- **The software center stays closed** unless your message asks to install, update or look for programs, or names the store. GNOME mixes its suggestions into the search, so CGD first asks the system under which name the program is found there, also if you use a name in another language than that of the desktop, such as "Texteditor" for *Text Editor*. Suggestions of the store are never chosen. If a program is missing, CGD opens its web application instead of the store.
 - The search of GNOME finds programs, not single windows or tabs. To reach a certain window, turn on *Mehrere Fenster erkennen*. Then open windows are found without the search.
 - Many programs keep running in the background without a window. Without *Mehrere Fenster erkennen*, CGD takes them for open. The search then still opens their window, but the answer says that they were already open.
+
+#### Reaching and enlarging windows
+
+The same steps apply to every application, also without *Mehrere Fenster erkennen*. CGD goes on to the next one only if the last did not work, and tries each at most twice per answer.
+
+| | Bringing a window to the front | "Maximiere …" |
+|---|---|---|
+| 1 | the list of windows, if it is turned on | the list of windows, if it is turned on |
+| 2 | the search of GNOME | the shortcuts for maximizing |
+| 3 | the window switcher, up to four windows, and back if none is the right one | the window menu |
+| 4 | asking the running program to show its window, if that cannot open a second one | full screen with F11, in browsers, media programs, viewers and editors |
+
+- CGD uses the shortcuts that are set in GNOME, also if you have changed them. After a change, restart CGD.
+- **Success is checked:** by the size of the window, or without the list by the window menu, which offers "Wiederherstellen" for a maximized window. If neither tells, the result is `UNCONFIRMED`, and the assistant judges by the picture.
+- If nothing helps, the assistant may click the square button in the title bar once, if it can see it. Otherwise it names what was tried. If it blames GNOME or Wayland without having tried, it is sent back once.
+- "Zeig … im Vollbild" uses F11. Programs without full screen are maximized instead.
+- Maximizing never starts a program that is not open.
 
 #### Web applications instead of missing programs
 
@@ -776,21 +796,30 @@ If you ask for an application, the assistant goes through this order:
 2. **Installed:** the program is started.
 3. **Neither:** the web application opens in the browser, never the software center. An open browser takes it as a new tab, otherwise your default browser starts.
 
-CGD knows the addresses of about 60 services, such as Gmail, Google Calendar, Notion, Figma, Spotify, WhatsApp or GitHub, also if a name is slightly misheard. For any other name, the assistant searches your folders or the internet, opens the most obvious result, and says which one it was.
+CGD knows the addresses of about 60 services, such as Gmail, Google Calendar, Notion, Figma, Spotify, WhatsApp or GitHub, also if a name is slightly misheard. For any other name, the assistant looks for a folder or searches the internet, opens the most obvious result, and says which one it was. This needs the [internet search](#internet-search), and the name reaches the search engines.
+
+For example:
+
+| You say | What happens |
+|---|---|
+| "Öffne Notion" | Notion opens in a new tab, unless a window already shows it or the program is installed. |
+| "Öffne Habitica" | CGD does not know this name, so it searches the internet and opens the official page. |
 
 Afterwards, CGD compares the title of the page with the service:
 
 | The answer says | Meaning |
 |---|---|
 | loaded | The browser is in front, and the title names the service. |
-| login | You log in yourself. CGD enters no credentials. |
+| login | You log in yourself. CGD does not enter credentials on its own. |
 | `PAGE_NOT_LOADED` | The browser shows an error page. |
 | `UNCONFIRMED` | The title does not tell, for example because the browser hides it. The assistant looks at the screen instead of opening the page again. |
 
+- An installed program comes first. Even if you add "im Browser", the assistant may start the program before it opens the page. Naming the address is safer, such as "Öffne open.spotify.com".
 - Only the visible tab of each window can be recognised, because GNOME does not tell the others. If the service is open in a tab behind, or its title does not name the service, a second tab opens.
 - Without *Mehrere Fenster erkennen*, tabs in windows behind are not found, and Firefox Nightly often does not tell its title. Without mouse and keyboard control, the page only opens.
 - The plugin *Browser* has to be on. It also covers web applications for mail and calendar.
-- Password managers and banks are not looked for on the internet.
+- Password managers and banks that CGD recognises by their name are not looked for on the internet.
+- "Stopp" also ends the opening of a web page. A page that has already opened stays open.
 
 #### Working in any application
 
@@ -841,7 +870,8 @@ So that browsers and other programs tell which window is in front, click *Einsch
 | | With *Mehrere Fenster erkennen* | Without |
 |---|---|---|
 | Knows | every window with title, workspace, position and whether it is covered or minimized | the windows that programs tell, and which programs run |
-| Switches to | one certain window, directly | a program, through the search of GNOME |
+| Switches to | one certain window, directly | a program, through the search of GNOME or the window switcher |
+| Maximizes | any window, checked by its size | the window of a program, checked by the window menu |
 | Arranges windows, closes one in the background | yes | no; two windows side by side only with Super+Left and Super+Right, not yet tested |
 | Confidential windows beside the active one | blacked out | visible, apart from recognised credentials |
 
@@ -1017,6 +1047,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Reading whole windows by scrolling and unfolding | New, tested with a stand-in for GNOME, and with the real model on a simulated calendar |
 | Clicks bound to their view, with a limit for each step | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
 | New tabs and documents in open windows, for every kind of program | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
+| Reaching and maximizing windows of every program in several ways | Built; automated tests use a stand-in for GNOME, not yet confirmed in daily use |
 | Using open windows again, starting programs through the search of GNOME | New, tested with a stand-in for GNOME |
 | Knowing and operating several windows | New, not yet tested in a real GNOME session |
 | Opening sensitive data for one session | New |

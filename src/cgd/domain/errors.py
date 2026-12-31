@@ -13,7 +13,7 @@ class ToolError(Exception):
     OVERRIDE_DETECTED, PORTAL_DENIED, DISPATCH_FAILED (GNOME did not take the input),
     INVALID_ARGUMENTS, NO_STATE_CHANGE, REPEAT_BLOCKED, RETRY_LIMIT, SEARCH_NO_MATCH,
     SEARCH_AMBIGUOUS, SEARCH_LIMIT, FOCUS_FAILED, WINDOW_MINIMIZED (it is open, but stays in the
-    background), WAYLAND_RESTRICTED (GNOME offers no way to bring it to the front) and others.
+    background) and others.
     `cause` is only for the list of actions.
     """
 

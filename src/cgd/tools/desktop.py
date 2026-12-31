@@ -128,6 +128,7 @@ class App:
     titles: frozenset[str] = frozenset()  # without what it only says about its kind
     program: str = ""  # as the entry starts it, maybe with the whole path
     is_hidden: bool = False  # not in the menu
+    is_single: bool = False  # starting it again shows the window that is open
 
     @property
     def id(self) -> str:
@@ -365,9 +366,10 @@ def installed(hidden: str = "") -> Iterator[App]:
                 kinds = frozenset(entry.get("Categories", "").split(";"))
                 program = entry["Exec"].split()[0].strip('"')
                 titles = frozenset(entry[k].casefold() for k in keys[:2] if entry.get(k))
+                single = (entry.get("SingleMainWindow"), entry.get("X-GNOME-SingleWindow"))
                 yield App(
                     file, names[0], frozenset(own), kinds, Path(program).name, titles, program,
-                    is_hidden,
+                    is_hidden, "true" in single,
                 )  # fmt: skip
 
 

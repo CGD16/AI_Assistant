@@ -9,6 +9,8 @@ from PIL import Image, ImageDraw
 Box = tuple[int, int, int, int]  # left, top, width, height
 State = Literal["normal", "maximized", "minimized"]
 Layout = Literal["side_by_side", "stacked", "grid", "left", "right", "maximize", "minimize"]
+Size = Literal["", "normal", "maximized", "full"]  # empty: not known
+EDGE = 12  # pixels that a maximized window may miss
 SAMPLES = 24  # points in each direction, to see whether a window is covered
 
 
@@ -88,6 +90,24 @@ class Inventory:
         active = next((w.monitor for w in self.windows if w.is_active), 1)
         return self.monitors[active - 1 if 0 < active <= len(self.monitors) else 0][1]
 
+    def area_of(self, window: Window) -> Box:
+        """What a maximized window fills on its screen."""
+        if 0 < window.monitor <= len(self.monitors):
+            return self.monitors[window.monitor - 1][1]
+        return self.work_area
+
+    def size_of(self, window: Window) -> Size:
+        """Measured, because not every program says it."""
+        if not self.monitors:
+            return ""
+        area = self.area_of(window)
+        whole = next((box for box, inner in self.monitors if inner == area), area)
+        if window.is_minimized:
+            return "normal"
+        if whole != area and _fills(window.box, whole):
+            return "full"
+        return "maximized" if _fills(window.box, area) else "normal"
+
     def cover(self, image: Image.Image, is_private: Callable[[Window], bool]) -> bool:
         """Paint over what is visible of private windows. Returns whether there was any."""
         private = {w.id for w in self.windows if is_private(w)}
@@ -113,6 +133,13 @@ class Inventory:
             painter.rectangle(corners, 255 if window.id in private else 0)
         image.paste("black", (0, 0, *image.size), mask)
         return mask.getbbox() is not None
+
+
+def _fills(box: Box, area: Box) -> bool:
+    left, top, width, height = box
+    x, y, w, h = area
+    edges = (left - x, top - y, x + w - left - width, y + h - top - height)
+    return all(edge <= EDGE for edge in edges)
 
 
 def inventory(found: Mapping[str, Any], window: Callable[[Mapping[str, Any]], Window]) -> Inventory:

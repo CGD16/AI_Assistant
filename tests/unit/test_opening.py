@@ -106,6 +106,7 @@ def desk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Desk:
     for name in ("SETTLE_SECONDS", "REACT_SECONDS", "HOVER_SECONDS", "SEARCH_SECONDS"):
         monkeypatch.setattr(control, name, 0)
     monkeypatch.setattr(control, "SWITCH_SECONDS", 0.2)
+    monkeypatch.setattr(control, "ROTATE_SECONDS", 0.02)
     monkeypatch.setattr(control, "START_SECONDS", 0.2)
     return desk
 
@@ -213,8 +214,11 @@ def test_what_the_search_does_not_know_never_opens_the_overview(desk: Desk):
     desk.running.append("Firefox Nightly")
     with pytest.raises(ToolError, match="Neu gestartet wurde nichts") as failed:
         desk.run("open_app", name="Firefox Nightly")
-    assert failed.value.code == "WAYLAND_RESTRICTED"
-    assert len(desk.launched) == 1 and not desk.desktop.played
+    assert failed.value.code == "SEARCH_NO_MATCH"
+    assert "Wayland zu" not in str(failed.value) and "Fensterwechsel mit Alt+Tab" in str(
+        failed.value
+    )
+    assert len(desk.launched) == 1 and ["overview", True] not in desk.desktop.played
 
 
 @pytest.mark.parametrize("is_first", [True, False])
@@ -297,7 +301,67 @@ def test_with_several_windows_the_search_does_not_guess(desk: Desk):
     desk.desktop.add("org.gnome.TextEditor", "liste.txt")
     with pytest.raises(ToolError) as failed:
         desk.run("open_app", name="Firefox Nightly", new="current")
-    assert failed.value.code == "FOCUS_FAILED" and not desk.desktop.played
+    assert failed.value.code == "FOCUS_FAILED"
+    assert ["overview", True] not in desk.desktop.played
+
+
+def switcher(desk: Desk, *order: int) -> list[int]:
+    """Alt+Tab as GNOME does it: the window that was used last comes first."""
+    recent, visited = list(order), list[int]()
+
+    def react(events: list[list[Any]]) -> None:
+        if steps := events.count(["key", 0xFF09, 1]):
+            recent.insert(0, recent.pop(steps % len(recent)))
+            desk.desktop.front(recent[0])
+            visited.append(recent[0])
+
+    desk.desktop.on_play = react
+    return visited
+
+
+def test_the_switcher_is_the_third_way(desk: Desk):
+    wanted = disobedient(desk)
+    other = desk.desktop.add("firefox", "Mail")
+    front = desk.desktop.add("org.gnome.TextEditor", "liste.txt")
+    visited = switcher(desk, front, other, wanted)
+    desk.run("focus_window", window=desk.control._number(  # pyright: ignore
+        next(w for w in desk.control._inventory().windows if w.id == wanted)  # pyright: ignore
+    ))  # fmt: skip
+    assert visited == [other, wanted] and not desk.launched
+
+
+def test_the_switcher_comes_back_and_has_a_limit(desk: Desk):
+    disobedient(desk)
+    desk.desktop.on_choose = lambda name, is_new: None
+    others = [desk.desktop.add("org.gnome.Calculator", f"{n}") for n in range(6)]
+    front = desk.desktop.add("org.gnome.TextEditor", "liste.txt")
+    visited = switcher(desk, front, *others)
+    for tries in (1, 2, 2):
+        with pytest.raises(ToolError, match="Fensterwechsel mit|neu gestartet wurde"):
+            desk.run("switch_to_app", name="Firefox Nightly")
+        assert desk.desktop.focus()["title"] == "liste.txt", "as before"
+        assert len(visited) == tries * 2 * 5, "two shortcuts, four windows and back"
+
+
+def test_a_running_program_is_asked_to_show_its_window(desk: Desk, monkeypatch: pytest.MonkeyPatch):
+    single = replace(APPS[0], is_single=True)
+    monkeypatch.setattr(sys.modules[__name__], "APPS", [single, *APPS[1:]])
+    desk.running.append("Firefox Nightly")
+    desk.desktop.names["firefox"] = ""
+    desk.run("open_app", name="Firefox Nightly", new="current")
+    assert desk.launched == [("launch", str(single.file))], "which has one window only"
+    shows: list[str] = []
+
+    def show(app: App) -> None:
+        shows.append(app.id)
+        desk.desktop.app = app.id
+
+    monkeypatch.setattr(control, "_bus", lambda *_: "quit")  # pyright: ignore
+    monkeypatch.setattr(control, "_show", show)
+    desk.running.append("Rechner")
+    desk.desktop.names["org.gnome.Calculator"] = ""
+    desk.run("open_app", name="Rechner")
+    assert shows == ["org.gnome.Calculator"] and len(desk.launched) == 1
 
 
 def test_a_silent_program_without_any_change_is_reported(desk: Desk):

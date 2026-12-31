@@ -87,6 +87,33 @@ CONTENTS = re.compile(
 OPENING = frozenset({"open_app", "switch_to_app", "focus_window"})
 
 
+# "GNOME lässt das nicht zu" is only an answer after everything was tried.
+_SYSTEM = r"(?:gnome|wayland|linux|betriebssystem|system\w*|sicherheitsgründen|fensterliste)"
+_CANNOT = (
+    r"(?:nicht|kein\w*|verhinder\w*|verbiet\w*|blockier\w*|\w*beschränk\w*|unmöglich"
+    r"|can.?not|can.t|prevents?|restrict\w*)"
+)
+BLAMES = re.compile(
+    rf"\bsystem-?\s?(?:be|ein)schränkung|\b{_SYSTEM}\b[^.!?\n]{{0,120}}\b{_CANNOT}\b|\b{_CANNOT}\b[^.!?\n]{{0,120}}\b{_SYSTEM}\b",
+    re.IGNORECASE,
+)
+WINDOW_ORDER = re.compile(
+    r"maximier|minimier|vollbild|full\s?screen|maximi[sz]e|vordergrund|nach vorn|bildschirmfüllend"
+    r"|\b(?:wechsle|wechsel|switch|hol|hole|bring|zeig|zeige)\b|\bfenster\b",
+    re.IGNORECASE,
+)
+ASKS_WHY = re.compile(r"^\W*(?:warum|wieso|weshalb|was|wie|why|what|how)\b", re.IGNORECASE)
+REACHING = frozenset(
+    {"maximize_window", "arrange_windows", "switch_to_app", "focus_window", "open_app"}
+)
+
+
+def blames_system(question: str, answer: str) -> bool:
+    """Whether an order about a window is refused because of GNOME or Wayland."""
+    is_order = bool(WINDOW_ORDER.search(question)) and not ASKS_WHY.search(question)
+    return is_order and BLAMES.search(answer) is not None
+
+
 def asks_for_input(question: str) -> bool:
     """Whether something has to be entered in a program, not only opened."""
     return bool(INPUT.search(question))
