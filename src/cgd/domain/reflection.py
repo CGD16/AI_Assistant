@@ -46,6 +46,19 @@ NEXT = re.compile(
     r"|zuletzt|first|then|afterwards|finally)\b",
     re.IGNORECASE,
 )
+# Different kinds of work, not of handling a program. Three of them make a chain.
+WORK = tuple(
+    re.compile(rf"\b(?:{words})\b", re.IGNORECASE)
+    for words in (
+        r"such(?:e|en)?|finde|find|search",
+        r"lies|lese|lesen|read|durchgeh\w*|geh\b[^.!?\n]*\bdurch",
+        r"erstell\w*|schreib\w*|mach|mache|verfass\w*|speicher\w*|leg\w*\b[^.!?\n]*\ban|create|write",
+        r"fass\w*\b[^.!?\n]*\bzusammen|zusammenfass\w*|summari[sz]e",
+        r"rechne\w*|berechne\w*|zähl\w*|calculate|count",
+        r"sortier\w*|ordne|verschieb\w*|kopier\w*|benenn\w*|sort|move|copy",
+        r"trag\w*\b[^.!?\n]*\bein|ergänz\w*|aktualisier\w*|update",
+    )
+)
 LISTED = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s+\S", re.MULTILINE)
 WANTS_ALL = re.compile(
     r"\b(?:alle[nr]?|sämtliche[nr]?|jede[nrsm]?|all|every|each)\b", re.IGNORECASE
@@ -78,6 +91,8 @@ def needs_plan(question: str) -> str:
     if has_sources and PROCESSES.search(text) and (files > 1 or EVERY.search(text)):
         return "mehrere Quellen"
     if len({m[0].lower() for m in NEXT.finditer(text)}) >= 2:
+        return "mehrere Schritte"
+    if sum(kind.search(text) is not None for kind in WORK) >= 3:
         return "mehrere Schritte"
     return ""
 

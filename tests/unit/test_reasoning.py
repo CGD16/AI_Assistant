@@ -34,7 +34,10 @@ __all__ = ["store", "workspace"]  # fixtures
 END = Finished("stop", 10, 5, 50.0)
 TODAY = date(2026, 12, 30)
 PLAN = {
-    "goal": "Summe", "assumptions": ["zwei Dateien"], "steps": ["beide lesen", "rechnen"],
+    "goal": "Summe", "assumptions": ["zwei Dateien"], "goals": [
+        {"what": "beide lesen", "done_when": "Beträge bekannt", "output": ""},
+        {"what": "rechnen", "done_when": "Summe da", "output": ""},
+    ],
     "tools": ["read_file", "run_code", "gibt_es_nicht"], "stop_when": "beide gelesen",
 }  # fmt: skip
 LARGE = "Vergleiche alle Rechnungen im Ordner und nenne die Summe"
@@ -46,6 +49,11 @@ def says(text: str) -> list[ModelEvent]:
 
 def as_json(value: Any) -> list[ModelEvent]:
     return says(json.dumps(value))
+
+
+def judged(*done: int, next: int = 0) -> list[ModelEvent]:
+    changes = [{"goal": n, "state": "erledigt", "why": ""} for n in done]
+    return as_json({"changes": changes, "next": next, "way": "weiter"})
 
 
 GOOD = as_json({"parts": [{"what": "Summe", "state": "belegt"}], "problems": []})
@@ -123,9 +131,9 @@ def test_a_plan_stays_internal_and_keeps_the_beginning_of_the_prompt(
     store: SqliteStore, bills: Path
 ):
     model = FakeModel(
-        as_json(PLAN), read("Rechnung A.txt"), read("Rechnung B.txt"),
-        request("run_code", language="python", code="print(100.5 + 20)"),
-        says("Zusammen sind es 120,50 €."), GOOD,
+        as_json(PLAN), read("Rechnung A.txt"), judged(next=1), read("Rechnung B.txt"),
+        judged(1, next=2), request("run_code", language="python", code="print(100.5 + 20)"),
+        judged(2), says("Zusammen sind es 120,50 €."), GOOD,
     )  # fmt: skip
     client, traces = ask(store, model, LARGE)
     planning, first = model.requests[:2]
@@ -137,8 +145,9 @@ def test_a_plan_stays_internal_and_keeps_the_beginning_of_the_prompt(
     assert answer == "Zusammen sind es 120,50 €."
     assert "Plan" not in client.text() and client.last(p.TaskFinished).notice is None
     states = [e.thinking for e in client.events if isinstance(e, p.Thinking)]
-    assert states == ["planning", "checking"]
-    assert [kind for kind, _ in traces[0].entries] == ["Plan", "Gegenlesen", "Ergebnis"]
+    assert states[0] == "planning" and states[-1] == "checking" and "working" in states
+    kinds = list(dict.fromkeys(kind for kind, _ in traces[0].entries))
+    assert kinds == ["Plan", "Schritt", "Bewertung", "Gegenlesen", "Ergebnis"]
 
 
 @pytest.mark.parametrize("bad", ["kein JSON", '{"goal": 3}', ""])
@@ -217,16 +226,16 @@ def test_the_review_sends_a_draft_back_once(store: SqliteStore, bills: Path):
         "problems": [{"problem": "Rechnung B fehlt", "fix": "lesen"}],
     }
     model = FakeModel(
-        as_json(PLAN), read("Rechnung A.txt"), says("Es ist nur eine."), as_json(found),
-        read("Rechnung B.txt"), says("Es sind zwei."),
+        as_json(PLAN), read("Rechnung A.txt"), judged(1, 2), says("Es ist nur eine."),
+        as_json(found), read("Rechnung B.txt"), judged(), says("Es sind zwei."),
     )  # fmt: skip
     client, _ = ask(store, model, LARGE)
-    told = model.requests[4].messages[-1].content
+    told = model.requests[5].messages[-1].content
     assert "Rechnung B fehlt (lesen)" in told and "Zu „Gas“" in told
-    draft, note = model.requests[5].messages[-2:]
+    draft, note = model.requests[7].messages[-2:]
     assert draft.content == "Es ist nur eine." and "nichts gesehen" in note.content
     shown = "".join(e.text for e in client.events if isinstance(e, p.TextAdded))
-    assert shown == "Es sind zwei." and len(model.requests) == 6
+    assert shown == "Es sind zwei." and len(model.requests) == 8
 
 
 def test_a_misread_entry_does_not_get_into_the_answer(store: SqliteStore, tmp_path: Path):

@@ -19,10 +19,10 @@ from cgd.domain.grants import ATTACHED
 from cgd.domain.models import Message, Origin, Step, StepState
 from cgd.domain.reflection import admits_a_gap, wants_all
 
-PLAN_SECONDS = 15
-REVIEW_SECONDS = 15
-PLAN_TOKENS = 350
-REVIEW_TOKENS = 250
+PLAN_SECONDS = 25
+REVIEW_SECONDS = 20
+PLAN_TOKENS = 600
+REVIEW_TOKENS = 500
 MANY_SOURCES = 3  # as many make the answer worth a second look, even without a plan
 KEPT_TRACES = 20
 SHOWN_FILES = 5
@@ -71,10 +71,16 @@ PROGRAMS = (".py", ".sh", ".js", ".html", ".css", ".json", ".toml")  # numbers m
 Short = Annotated[str, StringConstraints(max_length=90)]
 
 
+class PlannedGoal(BaseModel):
+    what: Annotated[str, StringConstraints(max_length=70)]
+    done_when: Annotated[str, StringConstraints(max_length=50)]
+    output: Annotated[str, StringConstraints(max_length=60)]  # empty, or the file it creates
+
+
 class Plan(BaseModel):
     goal: Short
     assumptions: Annotated[list[Short], Field(max_length=2)]  # and little to write, as it waits
-    steps: Annotated[list[Annotated[str, StringConstraints(max_length=70)]], Field(max_length=5)]
+    goals: Annotated[list[PlannedGoal], Field(min_length=1, max_length=6)]
     tools: Annotated[list[str], Field(max_length=5)]
     stop_when: Short
 
@@ -82,7 +88,10 @@ class Plan(BaseModel):
         return [
             f"Ziel: {self.goal}",
             *(f"Annahme: {a}" for a in self.assumptions),
-            *(f"{n}. {step}" for n, step in enumerate(self.steps, 1)),
+            *(
+                f"{n}. {g.what}{f' → {g.output}' if g.output else ''} (fertig, wenn: {g.done_when})"
+                for n, g in enumerate(self.goals, 1)
+            ),
             f"Werkzeuge: {', '.join(self.tools) or 'keine'}",
             f"Aufhören, wenn: {self.stop_when}",
         ]
@@ -91,12 +100,16 @@ class Plan(BaseModel):
 ASK_FOR_PLAN = (
     "(Hinweis des Programms: Antworte noch nicht und rufe noch nichts auf. Schreib nur einen "
     "knappen internen Plan als JSON, in Stichworten: goal; assumptions, die du nachprüfen musst; "
-    "steps, darunter jede Quelle, die wirklich gelesen werden muss, und jede Rechnung mit "
-    "run_code; tools; stop_when: woran du merkst, dass alles belegt ist oder nicht weitergeht.)"
+    "goals, zwei bis sechs Teilziele in der richtigen Reihenfolge, die mit Werkzeugen zu erreichen "
+    "sind, ohne die Antwort selbst: what, darunter jede Quelle, die wirklich gelesen werden muss, "
+    "und jede Rechnung mit run_code; done_when: woran man den Erfolg erkennt; output: Name der "
+    "Datei, die dabei entsteht, nur wenn der Nutzer eine Datei will, sonst leer. tools, Dateien "
+    "und Befehle vor Klicks; stop_when: wann abzubrechen ist.)"
 )
 FOLLOW_PLAN = (
     "(Hinweis des Programms: Führe das jetzt mit den Werkzeugen aus und pass es an, wenn sich "
-    "etwas anderes zeigt. Der Nutzer sieht den Plan nicht. Erwähne ihn nicht.)"
+    "etwas anderes zeigt. Arbeite in einem Zug bis zum Ende, ohne Rückfragen zu Zwischenschritten. "
+    "Der Nutzer sieht den Plan nicht. Erwähne ihn nicht.)"
 )
 
 
@@ -230,13 +243,13 @@ class Checker:
     def findings(self, answer: str) -> list[Finding]:
         found = [*self._gaps(answer), *self._mistakes(answer)]
         if self._is_large and self._evidence:  # then the file is what was asked for
-            for name, content in self._written().items():
+            for name, content in self.written().items():
                 for one in self._mistakes(content):
                     text = f"In der Datei {name}: {one.text} Ändere sie mit edit_file."
                     found.append(Finding(text, f"In {name}: {one.notice}"))
         return found
 
-    def _written(self) -> dict[str, str]:
+    def written(self) -> dict[str, str]:
         """What the files that were created or replaced contain now."""
         files: dict[str, str] = {}
         for step in self._steps:

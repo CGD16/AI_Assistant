@@ -64,7 +64,26 @@ from cgd.domain.ports import (
     Policy,
     Toolbox,
 )
-from cgd.domain.reflection import needs_plan
+from cgd.domain.reflection import admits_a_gap, needs_plan
+from cgd.orchestrator.agenda import (
+    ASK_FOR_NOTES,
+    ASSESS_SECONDS,
+    ASSESS_TOKENS,
+    LARGE_ROUNDS,
+    NOTE_SECONDS,
+    NOTE_TOKENS,
+    NUDGES,
+    OTHER_WAYS,
+    Agenda,
+    Assessment,
+    Notes,
+    is_same,
+    outcome,
+    read_assessment,
+    read_notes,
+    shortened,
+    written_files,
+)
 from cgd.orchestrator.context import (
     IMAGE_TOKENS,
     LIST_WINDOWS,
@@ -146,6 +165,16 @@ RESUMED = (
     "nicht, sondern mach mit dem nächsten offenen Schritt weiter. Was vorher ohne Wirkung blieb, "
     "versuch auf andere Weise. Geht es nicht, sag genau, woran es liegt.)"
 )
+RESUMED_PLAN = (
+    "(Hinweis des Programms: Der Nutzer möchte, dass du mit der letzten größeren Aufgabe "
+    "weitermachst: „{question}“. Prüfe zuerst, wie es jetzt steht, am Bildschirm mit "
+    "look_at_screen, bei Dateien mit list_directory oder read_file. Was erledigt ist, wiederhole "
+    "nicht, sondern mach mit dem nächsten offenen Teilziel weiter.)"
+)
+PAUSED = (
+    "(Hinweis des Programms: Der Nutzer hat selbst eingegriffen, die Aufgabe ruht. Sag in ein bis "
+    "zwei Sätzen, was schon erledigt und was noch offen ist, und dass „weiter“ sie fortsetzt.)"
+)
 UNREAD = (
     "Der letzte Schritt am Bildschirm hat nicht geklappt. Angaben zum Inhalt können deshalb nur "
     "aus der Übersicht stammen."
@@ -201,6 +230,12 @@ SCROLL_LIMIT = "SCROLL_LIMIT"
 MAX_FAILED = 6  # steps on the desktop within one answer, whatever they were
 MAX_TRIES = 2  # for the same step on the desktop, and for interruptions, within one answer
 STILL_UNKNOWN = "Das Programm im Vordergrund ist weiterhin nicht erkennbar, auch kein Passwortfeld."
+MAX_SAME = 2  # times that the same call may fail, or return the same, within one answer
+CONDENSE_BELOW = 3500  # tokens that are left for results of a larger task
+RESULT_SHARE = 0.5  # of these tokens, at most, for a single result of a larger task
+UNCHANGING = (
+    LOOKING - CONTROLS - {"system_status"}
+)  # the same call returns the same, unless something was changed
 HIDDEN = "[Zugangsdaten entfernt]"
 
 Send = Callable[[p.ServerEvent], None]
@@ -240,6 +275,8 @@ class _Running:
     is_held: bool = False  # nothing more is shown before the whole answer was checked
     checker: Checker | None = None  # for what was read so far
     trace: Trace | None = None
+    agenda: Agenda | None = None  # of a larger task
+    condensed: set[int] = field(default_factory=set[int])  # steps whose results were shortened
     start: float = field(default_factory=time.monotonic)
     first_text_s: float | None = None
     stats: p.Stats | None = None
@@ -250,6 +287,11 @@ class _Running:
     def answer(self) -> str:
         """Since the last step, including what the user does not see yet."""
         return self.view.text + self.draft
+
+    @property
+    def seen_steps(self) -> list[Step]:
+        """As the model gets them. The checks still use the whole results."""
+        return [shortened(s) if s.id in self.condensed else s for s in self.steps]
 
 
 class Orchestrator:
@@ -287,6 +329,7 @@ class Orchestrator:
         self._clients: dict[Send, int | None] = {}
         self._running: dict[int, _Running] = {}
         self._summarising: dict[int, asyncio.Task[None]] = {}
+        self._agendas: dict[int, Agenda] = {}  # unfinished, for "weiter"; never saved
         self._traces: deque[Trace] = deque(maxlen=KEPT_TRACES)  # never saved
         self._closing = False
 
@@ -355,6 +398,21 @@ class Orchestrator:
     def _end_grants(self, session_id: int, why: str) -> None:
         self._scopes.pop(session_id, None)
         self._grants.end(session_id, why)
+
+    def _resumed_agenda(
+        self, session_id: int | None, turns: Sequence[Turn], text: str
+    ) -> tuple[Agenda | None, str]:
+        """What "weiter" goes on with: the open agenda, or the question of a task that has none
+        any more, because CGD was restarted. Everything else ends an open agenda."""
+        agenda = self._agendas.pop(session_id, None) if session_id is not None else None
+        if not turns or not resumes(text):
+            return None, ""
+        if agenda:
+            agenda.resume()
+            return agenda, agenda.question
+        last = turns[-1]
+        was_stopped = last.state is TaskState.CANCELLED or _was_stopped(last.steps)
+        return None, last.question if was_stopped and needs_plan(last.question) else ""
 
     # Sensitive data
 
@@ -426,7 +484,12 @@ class Orchestrator:
         if opened:
             turns = [opened.turns.get(turn.id, turn) for turn in turns]
         goes_on = bool(turns) and _was_stopped(turns[-1].steps) and resumes(text)
-        if goes_on:
+        agenda, large = self._resumed_agenda(session_id, turns, text)
+        if large:
+            large = ATTACHED.sub("", large)  # these were part of the earlier answer
+            note = f"{note}\n{RESUMED_PLAN.format(question=large[:600])}".strip()
+            goes_on = True
+        elif goes_on:
             note = f"{note}\n{RESUMED}".strip()
         limit = self._input_limit(profile)
         now = datetime.now(UTC)
@@ -452,13 +515,16 @@ class Orchestrator:
         running = _Running(ref, p.ActiveTask(task_id=ref.turn_id, question=text), earlier)
         running.is_about_grant = ends
         running.resumes = goes_on
+        running.agenda = agenda
         if wanted == "unclear":
             can_change = bool(CHANGES.search(text)) or (grant is not None and grant.can_change)
             running.offer = Grant(can_change=can_change)
         if context.omitted_turns:
             running.notices.append("Ältere Teile des Gesprächs passten nicht mehr in den Kontext.")
         self._running[ref.session_id] = running
-        running.task = asyncio.create_task(self._answer(running, context.messages, profile))
+        running.task = asyncio.create_task(
+            self._answer(running, context.messages, profile, large or text)
+        )
         # A callback also runs if the task is cancelled before its first step.
         running.task.add_done_callback(lambda task: self._finish(running, task))
 
@@ -572,6 +638,7 @@ class Orchestrator:
             job.cancel()
         self._end_grants(session_id, "Gespräch gelöscht")
         self._offers.pop(session_id, None)
+        self._agendas.pop(session_id, None)
         self._store.delete_session(session_id)
         kept = [trace for trace in self._traces if trace.session_id != session_id]
         self._traces = deque(kept, maxlen=KEPT_TRACES)
@@ -593,35 +660,52 @@ class Orchestrator:
     # Answering
 
     async def _answer(
-        self, running: _Running, context: tuple[Message, ...], profile: Profile
+        self, running: _Running, context: tuple[Message, ...], profile: Profile, question: str
     ) -> None:
-        """Let the model work until it answers without requesting another tool."""
+        """Let the model work until it answers without requesting another tool.
+
+        A larger task is a loop of its own around that: plan, execute, judge every round, and go
+        on until no goal is open. `question` is the one it began with, also after "weiter".
+        """
         trace = Trace(running.ref.session_id, datetime.now(UTC), running.view.question)
         running.trace = trace
         known = context  # the plan is no evidence
-        reason = needs_plan(running.view.question)
-        if reason:
-            context = (*context, *await self._plan(running, context, reason))
+        reason = needs_plan(question)
+        if running.agenda:
+            trace.add("Fortsetzung", running.agenda.status())
+        elif reason:
+            context = (*context, *await self._plan(running, context, reason, question))
+        rounds = LARGE_ROUNDS if running.agenda else MAX_ROUNDS
+        nudges, nudged_at = NUDGES, -1
+        is_paused = False
         running.free_tokens = self._input_limit(profile) - cost(context)
         corrections = CORRECTIONS + bool(reason)
         is_reviewed = False
         is_reminded = False
         redo: tuple[Message, ...] = ()  # an old draft, until there is a new one
         reminder: tuple[Message, ...] = ()
-        for number in range(MAX_ROUNDS + 1):
-            messages = (*context, *step_messages(running.steps), *reminder)
+        for number in range(rounds + 1):
+            if (agenda := running.agenda) and self._free_tokens(running) < CONDENSE_BELOW:
+                await self._condense(running, context)
+            state = ()
+            if agenda and running.steps:
+                state = (Message("user", PAUSED if is_paused else agenda.status()),)
+            messages = (*context, *step_messages(running.seen_steps), *state, *reminder)
             reminder = redo  # afterwards, the calls that a hint caused speak for themselves
-            free = running.free_tokens - cost(step_messages(running.steps))
-            is_full = number == MAX_ROUNDS or free < MIN_RESULT_TOKENS * 2
-            # Whoever goes on calling after that would only repeat the same refusal.
-            is_stuck = [s.code for s in running.steps[-2:]] == [RETRY_LIMIT] * 2
-            last = is_full or is_stuck
+            is_full = (
+                number == rounds or self._free_tokens(running) - cost(state) < MIN_RESULT_TOKENS * 2
+            )
+            # Whoever goes on calling after that would only repeat the same refusal. With other
+            # goals to go on with, it gets another chance.
+            refusals = 4 if agenda else 2
+            is_stuck = [s.code for s in running.steps[-refusals:]] == [RETRY_LIMIT] * refusals
+            last = is_full or is_stuck or is_paused
             if is_full and number:
                 running.notices.append("Zu umfangreich: Die Aufgabe ist vielleicht unvollständig.")
             tools = () if last else self._toolbox.schemas
             request = ChatRequest(self._system, messages, profile, tools)
             checker = Checker(
-                running.view.question,
+                question,
                 known,
                 running.steps,
                 datetime.now().date(),
@@ -645,21 +729,34 @@ class Orchestrator:
             if calls and not last:
                 self._release(running)
             else:
+                if agenda and agenda.open and not last and not admits_a_gap(running.answer):
+                    # The draft itself may be what was open.
+                    draft = Message("assistant", running.answer)
+                    await self._assess(running, (*messages, draft), [])
+                    done = sum(outcome(s) == "Erfolg" for s in running.steps)
+                    if agenda.open and nudges and done > nudged_at:
+                        nudges, nudged_at = nudges - 1, done
+                        reminder = (draft, Message("user", agenda.nudge()))
+                        trace.add("Noch offen", "\n".join(goal.what for goal in agenda.open))
+                        running.draft = ""
+                        continue
                 found = checker.findings(running.answer)
+                if agenda and not is_paused:
+                    found += agenda.findings(running.answer)
                 problems = [finding.text for finding in found]
                 if not (last or problems or is_reviewed) and deserves_review(
                     running.steps, is_large=bool(reason)
                 ):
                     is_reviewed = True
                     draft = Message("assistant", running.answer)
-                    problems = await self._review(running, (*messages, draft))
+                    problems = await self._review(running, (*messages, draft), question)
                 if problems and corrections and not last:
                     corrections -= 1
                     trace.add("Prüfung", "\n".join(problems))
                     told = correction(problems, running.view.text)
                     draft = Message("assistant", running.answer)
                     reminder = (draft, Message("user", told))
-                    note = after_correction(running.view.question, running.view.text)
+                    note = after_correction(question, running.view.text)
                     redo = (draft, Message("user", note))
                     running.draft = ""
                     continue
@@ -667,10 +764,16 @@ class Orchestrator:
                 self._report(running, found, is_checked=checker.has_evidence)
                 break
             text = running.view.text
+            before = len(running.steps)
             for call in calls[:MAX_CALLS_PER_ROUND]:
                 step = Step(0, number, text, call, title=call.name)
-                await self._run_step(running, step)
+                step = await self._run_step(running, step)
                 text = ""
+                if agenda and step.state is StepState.INTERRUPTED:
+                    is_paused = True  # until the user says so, nothing else of it is carried out
+                    break
+            if agenda:
+                await self._judge(running, context, running.steps[before:], is_paused=is_paused)
         if not running.view.text.strip():
             if not running.steps:
                 raise ModelError("Das Modell hat keine Antwort geliefert.")
@@ -714,7 +817,7 @@ class Orchestrator:
     # Planning and checking
 
     async def _plan(
-        self, running: _Running, context: tuple[Message, ...], reason: str
+        self, running: _Running, context: tuple[Message, ...], reason: str, question: str
     ) -> tuple[Message, ...]:
         """Think before a larger task. Without a usable plan, the task begins all the same."""
         self._thinking(running, "planning")
@@ -730,12 +833,86 @@ class Orchestrator:
             return ()
         lines = [f"Anlass: {reason} ({seconds:.1f} s)", *plan.lines()]
         running.trace.add("Plan", "\n".join(lines))
+        running.agenda = Agenda.of(question, plan)
         return plan_messages(plan)
 
-    async def _review(self, running: _Running, messages: tuple[Message, ...]) -> list[str]:
+    async def _judge(
+        self,
+        running: _Running,
+        context: tuple[Message, ...],
+        steps: list[Step],
+        *,
+        is_paused: bool,
+    ) -> None:
+        """After every round: what was really achieved, and what comes next."""
+        assert running.agenda and running.trace
+        running.trace.add("Schritt", running.agenda.record(steps))
+        for path, content in written_files(steps).items():
+            is_there = await self._read_back(running, path, content)
+            running.agenda.files[path.rpartition("/")[2]] = is_there
+            running.trace.add("Datei", f"{path}: {'bestätigt' if is_there else 'nicht bestätigt'}")
+        if not is_paused:
+            await self._assess(running, (*context, *step_messages(running.seen_steps)), steps)
+
+    async def _assess(
+        self, running: _Running, messages: tuple[Message, ...], steps: list[Step]
+    ) -> None:
+        """Without steps, a draft of the answer is judged."""
+        agenda = running.agenda
+        assert agenda and running.trace
+        agenda.has_success |= not steps
+        self._thinking(running, "working", agenda.headline)
+        asked = Message("user", agenda.question_for(steps, is_draft=not steps))
+        text, _ = await self._ask_model(
+            (*messages, asked), Assessment.model_json_schema(), ASSESS_TOKENS, ASSESS_SECONDS
+        )
+        if told := agenda.apply(read_assessment(text)):
+            running.trace.add("Bewertung", "\n".join(told))
+        self._thinking(running, "working", agenda.headline)
+
+    async def _read_back(self, running: _Running, path: str, content: str | None) -> bool:
+        """Whether a file that was written really exists and contains it. Only reads, by the same
+        rules as every other call."""
+        grant = self._grants.grant(running.ref.session_id)
+        try:
+            call = ToolCall("read_file", {"path": path})
+            action = await asyncio.to_thread(self._toolbox.prepare, call, grant)
+            exposure = replace(_exposure(running.steps, running.earlier), grant=grant)
+            if self._policy.decide(action, exposure).outcome != "allow":
+                return False
+            work = asyncio.to_thread(self._toolbox.execute, action, _no_undo, _never)
+            output = await asyncio.wait_for(work, READ_TIMEOUT_S)
+        except (ToolError, StorageError, TimeoutError) as e:
+            log.info("A new file could not be read back: %s", type(e).__name__)
+            return False
+        return bool(output.images) or is_same(content, output.text)
+
+    async def _condense(self, running: _Running, context: tuple[Message, ...]) -> None:
+        """Make room in the middle of a larger task. What is still needed is noted before."""
+        assert running.agenda and running.trace
+        newest = running.steps[-1].round if running.steps else 0
+        old = {s.id for s in running.steps if s.round < newest} - running.condensed
+        if not old:
+            return
+        text, _ = await self._ask_model(
+            (*context, *step_messages(running.seen_steps), Message("user", ASK_FOR_NOTES)),
+            Notes.model_json_schema(),
+            NOTE_TOKENS,
+            NOTE_SECONDS,
+        )
+        running.agenda.notes = [*running.agenda.notes, *read_notes(text)][-15:]
+        running.condensed |= old
+        running.trace.add("Platz", f"{len(old)} ältere Ergebnisse gekürzt.")
+
+    def _free_tokens(self, running: _Running) -> int:
+        return running.free_tokens - cost(step_messages(running.seen_steps))
+
+    async def _review(
+        self, running: _Running, messages: tuple[Message, ...], question: str
+    ) -> list[str]:
         """Let the model compare its draft with the results. Only for larger tasks."""
         self._thinking(running, "checking")
-        question = running.view.question[:500]
+        question = question[:500]
         text, seconds = await self._ask_model(
             (*messages, Message("user", ASK_FOR_REVIEW.format(question=question))),
             review_schema(),
@@ -745,7 +922,7 @@ class Orchestrator:
         problems = read_review(text, running.answer)
         assert running.trace
         if problems is None:
-            running.trace.add("Gegenlesen", "Nicht möglich.")
+            running.trace.add("Gegenlesen", f"Nicht möglich ({seconds:.1f} s).")
         elif not problems:
             running.trace.add("Gegenlesen", f"Nichts gefunden ({seconds:.1f} s).")
         return problems or []
@@ -851,6 +1028,9 @@ class Orchestrator:
                 action = replace(action, turn_id=running.ref.turn_id, resumes=running.resumes)
             except ToolError as e:
                 step = replace(step, code=e.code)
+                if reason := _repeats(running, call):
+                    step = replace(step, code=RETRY_LIMIT)
+                    return self._put_step(running, step, StepState.ERROR, reason)
                 if code := _misses_too_often(running.steps, call):
                     step = replace(step, code=code)
                     return self._put_step(running, step, StepState.ERROR, MISSED[code])
@@ -859,6 +1039,9 @@ class Orchestrator:
                     return self._put_step(running, step, StepState.ERROR, reason)
                 return self._put_step(running, step, StepState.ERROR, str(e))
             step = replace(step, title=action.title, detail=action.detail)
+            if not action.control and (reason := _repeats(running, call)):
+                step = replace(step, code=RETRY_LIMIT)
+                return self._put_step(running, step, StepState.ERROR, reason)
             if code := _misses_too_often(running.steps, call):
                 step = replace(step, code=code)
                 return self._put_step(running, step, StepState.ERROR, MISSED[code])
@@ -1047,8 +1230,10 @@ class Orchestrator:
         return self._change_step(running, replace(step, origin=output.origin, links=output.links))
 
     def _result_budget(self, running: _Running) -> int:
-        free = running.free_tokens - cost(step_messages(running.steps))
-        return max(MIN_RESULT_TOKENS, free - MIN_RESULT_TOKENS * 3)
+        free = self._free_tokens(running) - MIN_RESULT_TOKENS * 3
+        if running.agenda:  # other sources need room as well
+            free = min(free, int(running.free_tokens * RESULT_SHARE))
+        return max(MIN_RESULT_TOKENS, free)
 
     def _put_step(self, running: _Running, step: Step, state: StepState, result: str = "") -> Step:
         """Show a step for the first time, or again."""
@@ -1083,9 +1268,11 @@ class Orchestrator:
         event = p.TextAdded(task_id=running.ref.turn_id, text=text)
         self._publish(running.ref.session_id, event)
 
-    def _thinking(self, running: _Running, state: str) -> None:
-        running.view = running.view.model_copy(update={"thinking": state})
-        event = p.Thinking.model_validate({"task_id": running.ref.turn_id, "thinking": state})
+    def _thinking(self, running: _Running, state: str, detail: str = "") -> None:
+        running.view = running.view.model_copy(update={"thinking": state, "detail": detail})
+        event = p.Thinking.model_validate(
+            {"task_id": running.ref.turn_id, "thinking": state, "detail": detail}
+        )
         self._publish(running.ref.session_id, event)
 
     def _finish(self, running: _Running, task: asyncio.Task[None]) -> None:
@@ -1108,6 +1295,8 @@ class Orchestrator:
         knows = _knows_secrets(running)
         if running.trace and running.trace.entries and not knows:
             self._traces.append(running.trace)
+        if running.agenda and running.agenda.open and not knows:
+            self._agendas[running.ref.session_id] = running.agenda
         try:
             saved = ANSWER_NOT_SAVED if knows and text.strip() else text
             self._store.finish_turn(running.ref, saved, state)
@@ -1297,6 +1486,40 @@ def _misses_too_often(steps: Sequence[Step], call: ToolCall) -> str:
     if missed < MISSES_IN_A_ROW:
         return ""
     return RETRY_LIMIT if recovered or refused else MISS_LIMIT
+
+
+def _repeats(running: _Running, call: ToolCall) -> str:
+    """Why the very same call is not carried out once more, or an empty text."""
+    same = [s for s in running.steps if s.call == call and s.id]
+    failed = [s for s in same if s.state is StepState.ERROR and s.code not in CORRECTABLE]
+    if len(failed) >= MAX_SAME and call.name not in CONTROLS:
+        way = OTHER_WAYS.get(call.name, "einen anderen Weg")
+        return (
+            f"Nicht noch einmal versucht: Genau das ist schon {MAX_SAME}-mal gescheitert. Der "
+            f"Nutzer hat nichts abgelehnt. Nimm {way}, oder nenne es als Lücke. [RETRY_LIMIT]"
+        )
+    if call.name not in UNCHANGING:
+        return ""
+    changed = max((s.id for s in running.steps if s.call.name not in LOOKING), default=0)
+    known = [
+        s
+        for s in same
+        if s.state is StepState.OK and s.id > changed and s.id not in running.condensed
+    ]
+    if len(known) < MAX_SAME:
+        return ""
+    return (
+        f"Nicht noch einmal ausgeführt: Das Ergebnis steht schon {MAX_SAME}-mal oben und hat sich "
+        "nicht geändert. Arbeite damit weiter. [RETRY_LIMIT]"
+    )
+
+
+def _no_undo(data: str) -> None:
+    """Reading changes nothing."""
+
+
+def _never() -> bool:
+    return False
 
 
 def _refusal_key(action: Action, decision: Decision, exposure: Exposure) -> str:

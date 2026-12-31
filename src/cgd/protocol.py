@@ -129,7 +129,8 @@ class ActiveTask(Wire):
     question: str
     steps: list[StepView] = []
     text: str = ""  # since the last step
-    thinking: Literal["no", "running", "limit", "planning", "checking"] = "no"
+    thinking: Literal["no", "running", "limit", "planning", "checking", "working"] = "no"
+    detail: str = ""  # which part of a larger task
 
 
 class GrantView(Wire):
@@ -160,7 +161,8 @@ class TaskStarted(Wire):
 class Thinking(Wire):
     type: Literal["task.thinking"] = "task.thinking"
     task_id: int
-    thinking: Literal["running", "limit", "planning", "checking"]
+    thinking: Literal["running", "limit", "planning", "checking", "working"]
+    detail: str = ""
 
 
 class TextAdded(Wire):

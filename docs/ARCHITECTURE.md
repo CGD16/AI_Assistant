@@ -574,9 +574,9 @@ flowchart TD
 | 6. Workflow | Model or user | `start_task` tool or an explicit command; also *forced by code* when a turn exceeds its step limit |
 | 7. Reject or escalate | Policy engine only | Risk class, scope, taint |
 
-**Implemented: planning and checking** (`orchestrator/reasoning.py`, `domain/reflection.py`, `domain/evidence.py`). This is a layer around the agent loop, not the workflow runner of phase 5: a plan is neither saved nor resumed.
+**Implemented: planning and checking** (`orchestrator/reasoning.py`, `domain/reflection.py`, `domain/evidence.py`). This is a layer around the agent loop, not the workflow runner of phase 5: a plan is not saved on disk.
 
-- `needs_plan` decides with patterns, for the reason given above. Only then, one more request asks for a plan as JSON. It has the same system prompt, tools and history as the task, so Ollama reuses its cache: first token after 0.4 s, 5 to 8 s in all **[M]**. The plan follows the question as a message of the assistant. It is no evidence and grants nothing, since the policy only looks at messages of the user. Without a usable plan after 15 s, the task begins without one.
+- `needs_plan` decides with patterns, for the reason given above. Only then, one more request asks for a plan as JSON. It has the same system prompt, tools and history as the task, so Ollama reuses its cache: first token after 0.4 s, 10 to 13 s in all **[M]**. The plan follows the question as a message of the assistant. It is no evidence and grants nothing, since the policy only looks at messages of the user. Without a usable plan after 25 s, the task begins without one.
 - `_write` shows text without numbers at once and sentences with numbers when `Checker` has found nothing. For larger tasks, and if a gap is already known from the steps, the whole draft is held back, so that speech output never reads something that is then withdrawn.
 - `Evidence` collects amounts, dates and times from the question, the conversation and all results. German and English spellings and rounded values are equal. Lines marked with (?) are kept apart. The check only applies if something was read for this answer, as general knowledge has no source here.
 - Equations and weekdays are computed, with or without sources.
@@ -584,6 +584,16 @@ flowchart TD
 - After a larger task or three sources, the model reviews its draft once, as JSON: first the state of every part of the question, then problems. An empty result takes 0.5 s **[M]**. Without the list of parts, it overlooked in a test that one of three bills did not exist **[M]**.
 - A draft goes back once, twice for larger tasks. It stays in the context together with a note that the user has not seen it. Without that, the model answered "Die Fristen wurden korrigiert" **[M]**. What remains is added to the answer, so that it is also spoken.
 - Traces are kept in memory for the last 20 answers (`GET /api/traces`), and not at all if the answer knows something sensitive. Deleting a conversation deletes its traces.
+
+**Implemented: plan, execute, review** (`orchestrator/agenda.py`). The goals of a plan become an `Agenda`, which the program keeps and the model only proposes changes to.
+
+- `outcome` classifies each step from its state, code and result. After each round, the model gets these outcomes and returns an `Assessment` as JSON: changed goals, the next goal and the way there (2 to 4 s **[M]**). If it is unusable, the agenda goes on without it. A goal cannot become done without a successful step.
+- The state of the agenda follows at the end of the context, so that the cached prefix stays the same.
+- Budgets: 3 failed rounds or 12 rounds per goal, 40 rounds per task, 3 nudges if the model answers with open goals. `_repeats` blocks a call that failed twice with the same arguments, and the third identical reading without a change in between (`RETRY_LIMIT`), and names another tool. This applies to all requests, planned or not.
+- `_read_back` reads a written file through the same preparation and policy as any other call, but only if that needs no approval. Until then, its goal cannot count as done, and the answer gets "Nicht bestätigt: …".
+- If less than 3,500 tokens are free, the model notes what it still needs, and older results are shortened in the context. The stored steps and the evidence keep the full text.
+- After `[OVERRIDE_DETECTED]`, the rest of the round is skipped, and the model answers without tools. "Weiter" takes the agenda of the session up again, with renewed budgets. In a test with the real model, no file was read twice **[M]**. The agenda is dropped by another question, by deletion of the conversation, and if the answer knows something sensitive.
+- The agenda grants nothing: every call still passes the policy.
 
 ### 8.3 Task lifecycle
 
@@ -1529,6 +1539,7 @@ AI_Assistant/
 │   │   ├── loop.py           # agent loop, Phase 2
 │   │   ├── context.py        # prompt budget and order
 │   │   ├── reasoning.py      # plan, checks of the answer, trace
+│   │   ├── agenda.py         # goals of a larger task, budgets, resume
 │   │   └── workflow.py       # Phase 5
 │   ├── llm/
 │   │   ├── gateway.py        # profiles, usage

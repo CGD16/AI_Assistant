@@ -465,7 +465,7 @@ function stepChanged(event) {
       active.answer.replaceChildren();
     }
     const waits = event.step.state === "waiting";
-    active.note.textContent = waits ? "" : "arbeitet …";
+    active.note.textContent = waits ? "" : active.goal || "arbeitet …";
     if (waits && !readButton) speaker.add(announcement(event.step));
   } else if (known) showStep(null, event.step);
   if (follow) scrollToEnd();
@@ -489,7 +489,7 @@ function startTask(task) {
   addQuestion(task.question);
   active = { id: task.task_id, question: task.question, text: task.text, ...addAnswer(task.steps) };
   if (task.steps?.at(-1)?.state !== "waiting") active.note.textContent = "wartet auf das Modell …";
-  if (task.thinking !== "no") showThinking(task.thinking);
+  if (task.thinking !== "no") showThinking(task.thinking, task.detail);
   if (task.text) renderActive();
   if (unsent?.text === task.question) {
     // Only here: a second window with the same conversation should not speak as well.
@@ -506,11 +506,13 @@ function startTask(task) {
   if (nextQuestion) stop(); // asked before this one had started
 }
 
-function showThinking(thinking) {
+function showThinking(thinking, detail) {
+  if (thinking === "working") active.goal = detail;
   active.note.textContent = {
     limit: "Denklimit erreicht, antwortet jetzt direkt …",
     planning: "plant …",
     checking: "prüft die Antwort …",
+    working: detail || "schließt ab …",
   }[thinking] ?? "denkt nach …";
 }
 
@@ -677,7 +679,7 @@ function receive(event) {
   switch (event.type) {
     case "session.snapshot": showSnapshot(event); break;
     case "task.started": startTask(event.task); break;
-    case "task.thinking": if (mine) showThinking(event.thinking); break;
+    case "task.thinking": if (mine) showThinking(event.thinking, event.detail); break;
     case "text.delta": if (mine) {
       active.text += event.text;
       renderActive();

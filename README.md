@@ -6,7 +6,7 @@ CGD is a personal AI assistant designed to go beyond traditional chatbot capabil
 
 The long-term vision is to develop an AI system that acts as an intelligent interface between the user and their digital environment.
 
-**Status:** Phases 2 and 3 are complete, Phase 1 almost, and Phases 4, 5 and 7 have begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. It plans larger tasks, and checks amounts, dates and sources of an answer against what it has really read. It carries out everyday requests by itself and asks only before something that cannot be taken back, such as deleting or sending. If you turn it on, it also operates any other program with mouse and keyboard, across several windows, uses windows that are already open and starts new tasks there in a new tab, reads on by itself when something does not fit on the screen, checks before each click that it hits what is meant and afterwards whether it had an effect, and lets go as soon as you touch them yourself. Passwords and other sensitive data stay closed unless you open them for one conversation. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
+**Status:** Phases 2 and 3 are complete, Phase 1 almost, and Phases 4, 5 and 7 have begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. It plans larger tasks and works through them goal by goal until they are done, and checks amounts, dates and sources of an answer against what it has really read. It carries out everyday requests by itself and asks only before something that cannot be taken back, such as deleting or sending. If you turn it on, it also operates any other program with mouse and keyboard, across several windows, uses windows that are already open and starts new tasks there in a new tab, reads on by itself when something does not fit on the screen, checks before each click that it hits what is meant and afterwards whether it had an effect, and lets go as soon as you touch them yourself. Passwords and other sensitive data stay closed unless you open them for one conversation. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
 
 ---
 
@@ -326,10 +326,11 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 
 - [x] Introduce task planning.
 - [x] Check answers against what was really read before they are shown.
-- [ ] Implement stateful workflows.
+- [x] Work through a plan goal by goal, judge every step, and go on after an interruption.
+- [ ] Implement stateful workflows that survive a restart.
 - [ ] Add specialized agents where necessary.
-- [ ] Implement intermediate result handling.
-- [ ] Add execution monitoring.
+- [x] Implement intermediate result handling.
+- [x] Add execution monitoring.
 - [x] Introduce human approval mechanisms.
 
 **Expected result:** CGD can independently execute structured workflows.
@@ -577,7 +578,7 @@ Say what you want in everyday language. CGD chooses the tools, a file name, a fi
 
 CGD plans larger tasks and checks its answers. Everyday requests such as scrolling, opening a tab or reading a mail aloud are not planned, so they begin as fast as before.
 
-- **Plan.** Comparisons, reports, tasks with several sources and tasks with several steps begin with a short internal plan: goal, assumptions, steps, tools, and when to stop. This takes about 5 to 8 seconds. Fixed rules decide whether it is worth it, so other requests do not wait for that decision.
+- **Plan.** Comparisons, reports, tasks with several sources and tasks with several steps begin with a short internal plan: goal, assumptions, up to six partial goals with the sign that each is done, tools, and when to stop. This takes about 10 to 13 seconds. Fixed rules decide whether it is worth it, so other requests do not wait for that decision.
 - **Numbers, dates and times** in an answer have to occur in what CGD has read, in your message or in the output of a program. If one does not, CGD looks it up or calculates it with a program before you see that sentence. Wrong calculations and wrong weekdays are found as well.
 - **Sources.** Files that were only listed, attachments that were not opened, documents that were only read in part, and clicks without a confirmed effect do not count as done. CGD gets the missing part, or says what is missing.
 - **Calculations** run as a small program instead of in the head of the model, except for a single step with small numbers.
@@ -588,6 +589,18 @@ An answer goes back once, after a larger task at most twice. What is still open 
 The plan and the checks of the last 20 answers are under *Einstellungen → Denkprotokoll*. They are never read aloud or saved: they are gone when CGD quits or the conversation is deleted. For answers that involve sensitive data, there are none.
 
 The limits: names and statements without a number are only compared by the model itself, which can overlook something. Numbers in photos and scans are not checked, because only the model sees them. A number also counts as proven if it occurs in the wrong place.
+
+### Working through larger tasks
+
+A request such as "Such meinen Ordner Projekte, lies alle READMEs und Logs, und schreib den Stand als Tabelle in Projekt_Status_2027.md" runs through in one go. While CGD works, you see "Teilziel 2 von 5: …".
+
+- **After every round,** the program records what really happened (success, partial success, error, not allowed), and the model decides: go on, try another way, or finish. This takes about 2 to 4 seconds per round. A goal only counts as done if a step for it was successful.
+- **No questions in between** for reading, searching, scrolling, changing tabs, and saving in your folders. If the model wants to stop although something is open, it is sent on, at most three times. The approvals for deleting, sending, changing many files, closing programs and sensitive data are the same as always.
+- **No endless loops.** A goal is given up after three rounds without success, and closed after twelve rounds. A call that has failed twice is not carried out a third time, nor is reading the same thing again if nothing has changed. CGD then takes another way, for example the file itself instead of clicking in a window. A task has at most 40 rounds.
+- **Files** only count as finished after CGD has read them back and found what it wrote. Files that are missing or could not be read are named in the answer.
+- **If you step in** with mouse or keyboard, the task rests at once, and CGD says how far it got. "Weiter" continues with the next open goal, without repeating what is done. This also works after *Stopp*.
+
+The state of an unfinished task is only kept in memory. After a restart of CGD, or if you have asked something else in between, "weiter" makes a new plan from the conversation or needs the request again. It is not kept at all for tasks that involve sensitive data.
 
 ### Speaking instead of typing
 

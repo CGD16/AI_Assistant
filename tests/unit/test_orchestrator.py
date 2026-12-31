@@ -484,7 +484,8 @@ def test_reconnecting_client_sees_the_open_request(store: SqliteStore, workspace
 
 def test_endless_tool_use_stops(store: SqliteStore, workspace: Path):
     (workspace / "a").write_text("wort " * 2000)
-    model = FakeModel(*([read("a"), END] for _ in range(MAX_ROUNDS)), [TextDelta("Ende"), END])
+    reads = [ToolCall("read_file", {"path": "a", "start_line": n + 1}) for n in range(MAX_ROUNDS)]
+    model = FakeModel(*([ToolCallRequested(call), END] for call in reads), [TextDelta("Ende"), END])
 
     async def scenario(o: Orchestrator) -> None:
         end = await start(o).finished()
