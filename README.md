@@ -6,7 +6,7 @@ CGD is a personal AI assistant designed to go beyond traditional chatbot capabil
 
 The long-term vision is to develop an AI system that acts as an intelligent interface between the user and their digital environment.
 
-**Status:** Phases 2 and 3 are complete, Phase 1 almost, and Phases 4, 5 and 7 have begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. It plans larger tasks and works through them goal by goal until they are done, by itself or when you click *Agent*, and checks amounts, dates and sources of an answer against what it has really read. It carries out everyday requests by itself and asks only before something that cannot be taken back, such as deleting or sending. If you turn it on, it also operates any other program with mouse and keyboard, across several windows, uses windows that are already open and starts new tasks there in a new tab, reads on by itself when something does not fit on the screen, checks before each click that it hits what is meant and afterwards whether it had an effect, and lets go as soon as you touch them yourself. Passwords and other sensitive data stay closed unless you open them for one conversation. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
+**Status:** Phases 2 and 3 are complete, Phase 1 almost, and Phases 4, 5 and 7 have begun. CGD runs as a desktop app, can be spoken to, and remembers what you ask it to. It reads files of all common formats, including PDF, Office and photos, creates documents, tables and programs, tidies up folders, searches the internet, and opens the result in the right application. It plans larger tasks and works through them goal by goal until they are done, by itself or when you click *Agent*, and checks amounts, dates and sources of an answer against what it has really read. It carries out everyday requests by itself and asks only before something that cannot be taken back, such as deleting or sending. If you turn it on, it also operates any other program with mouse and keyboard, across several windows, uses windows that are already open and starts new tasks there in a new tab, reads on by itself when something does not fit on the screen, checks before each click that it hits what is meant and afterwards whether it had an effect, and lets go as soon as you touch them yourself. Passwords and other sensitive data stay closed unless you open them for one conversation. You can also open a project for a session: CGD then works, runs and tests there without questions, and uses keys without seeing their values. The language model runs entirely on the local GPU. See [Getting Started](#getting-started) and [Project Status](#project-status).
 
 ---
 
@@ -332,6 +332,7 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 - [x] Implement intermediate result handling.
 - [x] Add execution monitoring.
 - [x] Introduce human approval mechanisms.
+- [x] Open a project for one session, with approvals only for the unexpected.
 
 **Expected result:** CGD can independently execute structured workflows.
 
@@ -424,7 +425,7 @@ Import rules between these packages are checked with `cd src && uv run lint-impo
 
 Security is a fundamental requirement.
 
-CGD follows a permission-based execution model. What applies today is described under [When CGD asks](#when-cgd-asks), and in more detail for [files](#what-the-assistant-may-do-with-files), [programs and commands](#running-programs-and-starting-applications), [plugins](#plugins-what-the-assistant-may-use) and [sensitive data](#opening-sensitive-data-for-one-session).
+CGD follows a permission-based execution model. What applies today is described under [When CGD asks](#when-cgd-asks), and in more detail for [files](#what-the-assistant-may-do-with-files), [programs and commands](#running-programs-and-starting-applications), [plugins](#plugins-what-the-assistant-may-use), [sensitive data](#opening-sensitive-data-for-one-session) and [opened projects](#letting-cgd-work-in-a-project-without-questions).
 
 Important principles:
 
@@ -538,15 +539,16 @@ What belongs to a plugin that is on runs without questions: reading, searching, 
 | Deleting, changing many files or entries at once, buying, publishing, installing, granting permissions | this step |
 | Sending a message to others, unless your request already says so, such as "Schreib Anna … und schick es ab". That covers one message. | this step |
 | Closing a program | this step |
-| Shell commands that change something, and input in a terminal | the task, if you choose so; commands that delete, send or need special rights, and all of them after web pages or the screen were read, are shown one by one |
+| Shell commands that change something, and input in a terminal | the task, if you choose so; commands that delete, send or need special rights, and all of them after web pages or the screen were read, are shown one by one. In a [project that you open for the session](#letting-cgd-work-in-a-project-without-questions), most run without asking |
 | The window in front is unknown, and no program was named | the task or the session; a spoken "Ja" covers the task |
 | Going on after you have used mouse or keyboard yourself | this step |
 | Passwords and other sensitive data | see [below](#opening-sensitive-data-for-one-session) |
 | A plugin is off | until you turn it off again |
 | Remembering something you did not ask for, and forgetting | this step |
 | After web pages were read: opening an unknown address that carries data, or a page with scripts | this step |
+| In an opened project: a command that wants to reach an unknown address, or the internet at all after web pages were read | this step, the task or the session |
 
-*Für diese Sitzung erlauben* lasts until you leave the conversation, quit CGD, or say "Sperr das wieder". It is not saved, and the terminal client does not offer it. A request that nobody answers expires after 30 minutes, and the step is not carried out.
+*Für diese Sitzung erlauben* lasts until you leave the conversation, quit CGD, or say "Sperr das wieder". It is not saved, and the terminal client does not offer it. A request that nobody answers expires after 30 minutes, and the step is not carried out. If you refuse, CGD looks for another way, and after two refusals of the same kind it does not ask again in this answer.
 
 **What this means:** a web page, an e-mail or a file can contain hidden instructions, and the model might follow them. Clicks, text and changes to files are then no longer stopped by a question, only the steps in the table. Search queries can contain words from your files or from the memory. What sends, deletes or buys is recognised by the labels of buttons and by key combinations, which has gaps: an unlabelled symbol, Enter on a selected button, or a web messenger whose title is not visible. Turn off plugins that you do not need, and use Escape or the mouse to stop CGD.
 
@@ -703,9 +705,11 @@ Older Office formats such as `.doc` and `.xls`, and page images of Office files,
 | Open an application | At once. With [mouse and keyboard control](#operating-programs-with-mouse-and-keyboard) on, a window that is already open is used again, with a new tab for a new task. Without it, the application is started as if you had clicked its icon. "Browser" and "Editor" mean the usual ones. |
 | Open a file | At once: source code in the code editor, web pages in the browser, everything else in its default application. Programs are refused. A web page asks first if web pages were read in the conversation, because its scripts could send something away. |
 | Open a web page | At once, usually as a new tab if the browser is already open. After web pages were read, an unknown address that could carry data asks. |
-| Run a shell command | At once if it only looks, such as `ls` or `grep`. Everything else asks and shows the command. |
+| Run a shell command | At once if it only looks, such as `ls` or `grep`. Everything else asks and shows the command, except in a [project that you open for the session](#letting-cgd-work-in-a-project-without-questions). |
 
 A shell command is for what no other tool can do. It has internet access and works on your real folders, so it cannot be undone. It sees the system and the folders listed above, but no other part of your home directory, and no credentials. It has no administrator rights and is stopped after 120 seconds.
+
+In an opened project, a command sees only the project folder instead, with its credentials. It is offline unless it names the addresses it needs.
 
 A program in the sandbox has no internet access and sees only system files and `~/cgd-workspace`, without the credentials listed above. It cannot change the originals: new and changed files are placed in a new folder such as `~/cgd-workspace/ergebnis-1`, which can be undone. It is stopped after 60 seconds, or when it uses more than 4 GB of memory or writes more than 500 MB; in the last case, its files are discarded.
 
@@ -863,7 +867,7 @@ Click *Projekt freigeben* at the top right, enter the folder, and choose how lon
 | | |
 |---|---|
 | Without asking | reading and changing files in the folder, also `.env` files and other credentials; running commands, scripts and tests there; loading packages from the usual sources such as PyPI, npm and GitHub, and reaching addresses that you have named |
-| Still asks | deleting, `git push`, uploading, running something that was just loaded, unknown addresses, commands outside the folder, copying credentials into a normal file, closing programs, sending messages |
+| Still asks | deleting, `git push`, uploading, running something that was just loaded, unknown addresses, commands outside the folder that do more than look, copying credentials into a normal file, closing programs, sending messages |
 | Stays closed | SSH keys, the folders of programs, changes to `.git`, the data of CGD, your whole home folder as a project |
 
 - **The model never sees the values.** It gets `API_KEY=‹geheim:API_KEY›` and can move or keep this reference; CGD puts the real value back when it writes the file. Programs in the project read the real values. If one turns up in their output, it is replaced there as well.
