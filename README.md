@@ -1121,7 +1121,8 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | New tabs and documents in open windows, for every kind of program | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
 | Reaching and maximizing windows of every program in several ways | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
 | Putting away popups and cookie banners | New, tested with a stand-in for GNOME, and with the real model on simulated banners |
-| Going on with the mouse if a shortcut has no effect, dragging | New, tested with a stand-in for GNOME, and with the real model on simulated windows |
+| Going on with the mouse if a shortcut has no effect | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
+| Dragging with the mouse within a window | New, tested with a stand-in for GNOME, and with the real model on simulated windows |
 | Buttons in title bars, clicking windows to the front, closing without a question | New, tested with a stand-in for GNOME, the real symbols of GNOME, and the real model on simulated windows |
 | Using open windows again, starting programs through the search of GNOME | New, tested with a stand-in for GNOME |
 | Knowing and operating several windows | New, not yet tested in a real GNOME session |
