@@ -37,13 +37,26 @@ button:disabled { opacity: .5; cursor: default; }
 #search-note:empty { display: none; }
 #sessions { flex: 1; overflow-y: auto; min-height: 0; }
 #sessions > div { position: relative; }
-#sessions a { display: block; padding: .4rem 2.2rem .4rem .5rem; border-radius: 6px; color: inherit; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .92rem; }
+#sessions h2 { margin: .2rem .5rem .25rem; color: var(--muted); font-size: .75rem; font-weight: 600; }
+#sessions > div + h2 { margin-top: .6rem; padding-top: .6rem; border-top: 1px solid var(--line); }
+#sessions a { display: block; padding: .4rem .5rem; border-radius: 6px; color: inherit; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .92rem; }
 #sessions a:hover { background: var(--line); }
 #sessions a[aria-current] { background: var(--mine); }
-#sessions button { position: absolute; top: .35rem; right: .25rem; border: 0; padding: .1rem .5rem; color: var(--muted); opacity: 0; }
-#sessions > div:hover button, #sessions button:focus-visible { opacity: 1; }
-#sessions button:hover { color: var(--bad); }
-@media (hover: none) { #sessions button { opacity: 1; } }
+/* Beside the date, so that the title keeps the whole width. */
+#sessions .tools { position: absolute; top: 1.75rem; right: .25rem; display: flex; opacity: 0; }
+#sessions > div:hover .tools, #sessions .tools:focus-within { opacity: 1; }
+#sessions .tools button { display: grid; place-items: center; width: 1.65rem; height: 1.5rem; border: 0; padding: 0; color: var(--muted); }
+#sessions .tools button:hover { color: var(--accent); }
+#sessions .tools .remove:hover { color: var(--bad); }
+@media (hover: none) { #sessions .tools { opacity: 1; } }
+.icon { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
+.icon.full { fill: currentColor; }
+#sessions time .icon { width: .8rem; height: .8rem; margin-right: .3rem; vertical-align: -.1rem; color: var(--accent); }
+.rename { width: 100%; padding: .35rem .5rem; border: 1px solid var(--accent); border-radius: 6px; background: var(--bg); font-size: .92rem; }
+header .rename { flex: 1 1 12rem; min-width: 6rem; font-weight: 600; }
+#title.named { cursor: text; }
+#pin { flex: none; display: grid; place-items: center; width: 2rem; height: 2rem; padding: 0; color: var(--muted); }
+#pin[aria-pressed=true] { color: var(--accent); }
 #sessions .snippet { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; margin-top: .15rem; white-space: normal; overflow-wrap: anywhere; color: var(--muted); font-size: .8rem; line-height: 1.4; }
 #sessions mark { background: none; color: var(--accent); font-weight: 600; }
 #sessions .similar { display: inline-block; margin-top: .2rem; padding: 0 .4rem; border: 1px solid var(--line); border-radius: 6px; color: var(--muted); font-size: .72rem; }
@@ -253,7 +266,7 @@ main { z-index: 1; }
 }
 /* The conversation is spoken. Its text is only shown in the chat, which stays up to date. What
    remains is what needs a click or explains why nothing happens. */
-.stage :is(#sidebar, #menu, #title, #quiet, #project-open, #form > :not(.actions), .actions > :not(#error)) { display: none; }
+.stage :is(#sidebar, #menu, #title, #pin, header .rename, #quiet, #project-open, #form > :not(.actions), .actions > :not(#error)) { display: none; }
 .stage #form { padding-bottom: 1.5rem; }
 .stage .actions { justify-content: center; }
 .stage #error { flex: none; max-width: 100%; padding: .4rem .9rem; border-radius: 10px; background: rgb(8 14 18 / .8); }

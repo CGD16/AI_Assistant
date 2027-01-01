@@ -241,16 +241,50 @@ class SqliteStore:
             .scalar_subquery()
         )
         query = (
-            select(tasks.c.session_id, title, func.max(tasks.c.created_at), func.count())
+            select(
+                tasks.c.session_id,
+                func.coalesce(sessions.c.title, title).label("title"),
+                sessions.c.title.is_not(None).label("is_custom"),
+                sessions.c.pinned_at,
+                func.max(tasks.c.created_at).label("last_active"),
+                func.max(tasks.c.id).label("last"),
+                func.count().label("turns"),
+            )
+            .join(sessions, sessions.c.id == tasks.c.session_id)
             .group_by(tasks.c.session_id)
-            .order_by(func.max(tasks.c.id).desc())
+            .order_by(sessions.c.pinned_at.is_(None), func.max(tasks.c.id).desc())
             .limit(limit)
         )
         with self._transaction() as db:
-            return [
-                SessionInfo(i, t, datetime.fromisoformat(at), n)
-                for i, t, at, n in db.execute(query)
-            ]
+            found = sorted(db.execute(query), key=lambda row: -row.last)
+        return [
+            SessionInfo(
+                row.session_id,
+                row.title,
+                datetime.fromisoformat(row.last_active),
+                row.turns,
+                bool(row.is_custom),
+                datetime.fromisoformat(row.pinned_at) if row.pinned_at else None,
+            )
+            for row in found
+        ]
+
+    def change_session(self, session_id: int, title: str | None, pinned: bool | None) -> bool:
+        values: dict[str, Any] = {}
+        if title is not None:
+            values["title"] = title or None
+        if pinned is not None:
+            # Who pins again does not move it.
+            values["pinned_at"] = func.coalesce(sessions.c.pinned_at, _now()) if pinned else None
+        with self._transaction() as db:
+            is_known = select(sessions.c.id).where(sessions.c.id == session_id)
+            if db.execute(is_known).first() is None:
+                return False
+            if values:
+                db.execute(update(sessions).where(sessions.c.id == session_id).values(**values))
+        if title is not None:
+            self._empty_log()  # of the title before
+        return True
 
     def delete_session(self, session_id: int) -> None:
         with self._transaction() as db:

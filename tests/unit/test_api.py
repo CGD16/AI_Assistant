@@ -489,3 +489,25 @@ def test_searching_chats_needs_the_sign_in_and_names_the_place(client: TestClien
     assert chat["pieces"] == ["Wo ist mein ", "Fahrrad", "? Hallo"]
     for wrong in ({"q": "x" * 301}, {"q": "x", "mode": "alles"}):
         assert client.get("/api/search", params=wrong, headers=BEARER).status_code == 422
+
+
+def test_chats_are_renamed_and_pinned(client: TestClient):
+    assert client.patch("/api/sessions/1", json={"is_pinned": True}).status_code == 401
+    assert client.patch("/api/sessions/1", json={}, headers=BEARER).status_code == 404
+    with client.websocket_connect("/ws", headers={**BEARER, **HOST}) as socket:
+        socket.send_json({"type": "session.attach", "session_id": None})
+        socket.send_json({"type": "input.text", "text": "Hi"})
+        while socket.receive_json()["type"] != "task.finished":
+            pass
+        change = {"title": "  Mein \n Titel ", "is_pinned": True}
+        assert client.patch("/api/sessions/1", json=change, headers=BEARER).status_code == 200
+        while socket.receive_json()["type"] != "sessions.changed":
+            pass
+    (chat,) = client.get("/api/sessions", headers=BEARER).json()
+    assert (chat["title"], chat["title_is_custom"], chat["is_pinned"]) == ("Mein Titel", True, True)
+    assert chat["pinned_at"]
+    assert client.patch("/api/sessions/1", json={"title": " "}, headers=BEARER).status_code == 200
+    (chat,) = client.get("/api/sessions", headers=BEARER).json()
+    assert (chat["title"], chat["title_is_custom"], chat["is_pinned"]) == ("Hi", False, True)
+    too_long = client.patch("/api/sessions/1", json={"title": "x" * 201}, headers=BEARER)
+    assert too_long.status_code == 422

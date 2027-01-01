@@ -324,6 +324,8 @@ class TurnRef:
 @dataclass(frozen=True, slots=True)
 class SessionInfo:
     id: int
-    title: str
+    title: str  # the one of the user, otherwise the first question
     last_active: datetime
     turns: int
+    title_is_custom: bool = False
+    pinned_at: datetime | None = None

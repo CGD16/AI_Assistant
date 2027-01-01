@@ -133,7 +133,14 @@ class ConversationStore(Protocol):
         ...
 
     def sessions(self, limit: int) -> Sequence[SessionInfo]:
-        """The most recently used sessions first."""
+        """The most recently used sessions first. Pinned ones are always among them."""
+        ...
+
+    def change_session(self, session_id: int, title: str | None, pinned: bool | None) -> bool:
+        """Change what is not None, and return whether the session exists.
+
+        An empty title brings back the first question.
+        """
         ...
 
 

@@ -120,7 +120,8 @@ class RecallTools:
                 return "Keine früheren Gespräche in diesem Zeitraum."
             lines = [
                 f"[Gespräch {s.id}] zuletzt {_day(s.last_active)}, {s.turns} "
-                f"{'Frage' if s.turns == 1 else 'Fragen'}, beginnt mit: {_short(s.title, 120)}"
+                f"{'Frage' if s.turns == 1 else 'Fragen'}, "
+                f"{'heißt' if s.title_is_custom else 'beginnt mit'}: {_short(s.title, 120)}"
                 for s in found[:LISTED]
             ]
             more = "\n… und weitere. Grenze den Zeitraum ein." if len(found) > LISTED else ""

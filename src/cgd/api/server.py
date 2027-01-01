@@ -19,7 +19,7 @@ from cgd.api.auth import COOKIE, Auth
 from cgd.api.gpu import read_gpu
 from cgd.config import Settings
 from cgd.domain.errors import RequestError, SpeechError, StorageError, ToolError
-from cgd.domain.models import Fact
+from cgd.domain.models import Fact, SessionInfo
 from cgd.orchestrator.service import Orchestrator
 from cgd.policy.plugins import PLUGINS, RECALL, Plugins
 from cgd.speech.listening import NameListener
@@ -140,10 +140,17 @@ def create_app(
 
     @app.get("/api/sessions", dependencies=protected)
     async def sessions() -> list[p.SessionView]:
-        return [
-            p.SessionView(id=s.id, title=s.title, last_active=s.last_active, turns=s.turns)
-            for s in orchestrator.sessions()
-        ]
+        return [p.SessionView(**_session(s)) for s in orchestrator.sessions()]
+
+    @app.patch("/api/sessions/{session_id}", dependencies=protected)
+    async def change_session(session_id: int, change: p.SessionChange) -> dict[str, bool]:
+        """Only for the user: the assistant has no tool that leads here."""
+        with _problems():
+            try:
+                orchestrator.change(session_id, change.title, change.is_pinned)
+            except RequestError as e:
+                raise HTTPException(404, str(e)) from e
+        return {"changed": True}
 
     @app.get("/api/search", dependencies=protected)
     async def search_chats(
@@ -157,7 +164,7 @@ def create_app(
         return p.FoundChats(
             chats=[
                 p.FoundChat(
-                    **asdict(f.session), kind=f.kind, turn_id=f.turn_id, pieces=list(f.pieces)
+                    **_session(f.session), kind=f.kind, turn_id=f.turn_id, pieces=list(f.pieces)
                 )
                 for f in found
             ],
@@ -410,6 +417,10 @@ def _problems() -> Generator[None]:
         yield
     except (ToolError, StorageError) as e:
         raise HTTPException(409, str(e)) from e
+
+
+def _session(session: SessionInfo) -> dict[str, Any]:
+    return {**asdict(session), "is_pinned": session.pinned_at is not None}
 
 
 def _fact_view(fact: Fact) -> p.FactView:

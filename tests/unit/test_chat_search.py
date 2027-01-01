@@ -133,3 +133,20 @@ def test_snippets_show_what_was_found():
     assert terms_of("Was war mit „KV-Cache“ am 31.12.2026?") == ["kv-cache", "am", "31.12.2026"]
     assert terms_of("und") == ["und"]
     assert fold("ÄÖ İß😀") == "ao iß😀"
+
+
+def test_a_title_of_the_user_counts_most(desk: Desk):
+    similar = desk.chat("Mein Hund|Zum Tierarzt.")
+    renamed = desk.chat("Hallo|Hi")
+    literal = desk.chat("Mein Haustier|Schön.")
+    assert renamed not in desk.ids("haustier")
+    desk.store.change_session(renamed, "Haustier & Kosten", None)
+    assert desk.ids("haustier")[0] == renamed
+    assert desk.ids("haustier", "words") == [renamed, literal]
+    assert desk.ids("haustier", "meaning")[0] == renamed
+    found = {f.session.id: f for f in desk.find("grafikspeicher tierarzt", "meaning")}
+    assert found[renamed].turn_id == 0 and found[renamed].pieces == ()
+    assert found[similar].turn_id and not found[similar].session.title_is_custom
+    assert desk.ids("hallo", "words") == [renamed]  # the first question still counts
+    desk.store.change_session(renamed, "", None)
+    assert renamed not in desk.ids("haustier")

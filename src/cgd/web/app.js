@@ -764,36 +764,141 @@ async function api(path) {
 // Sidebar
 
 let sessions = [];
+const known = new Map(); // also older ones that only the search has shown
+let renaming = false; // then the list waits, as the field is in it
+
+const ICONS = {
+  pin: "M9 3h6l-1 6 3 3v2H7v-2l3-3zM12 14v7",
+  pencil: "M4 20l1-4L16 5l3 3L8 19z",
+};
+function icon(name, isFull) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", isFull ? "icon full" : "icon");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", ICONS[name]);
+  svg.append(path);
+  return svg;
+}
+
 async function refreshSessions() {
   const list = await api("/api/sessions");
   if (!list) return;
   sessions = list;
+  for (const s of list) remember(s);
   if ($("search-text").value.trim()) search(0); // a deleted one must not stay in the results
   else listSessions(list);
   markCurrent();
 }
 
+function remember(session) {
+  if (!session.title_is_custom) session.title = session.title.replace(/\s*\[Anhang:.*$/s, "");
+  known.set(session.id, session);
+}
+
 function listSessions(list) {
-  $("sessions").replaceChildren(...list.map((s) => {
-    s.title = s.title.replace(/\s*\[Anhang:.*$/s, "");
-    const link = el("a", "", s.title);
-    link.href = `#${s.id}`;
-    link.title = s.title;
-    link.append(el("time", "", new Date(s.last_active).toLocaleString("de-DE",
-      { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })));
-    if (s.kind) showMatch(link, s);
-    const remove = el("button", "", "×");
-    remove.type = "button";
-    remove.title = "Löschen";
-    remove.setAttribute("aria-label", `Gespräch löschen: ${s.title}`);
-    remove.addEventListener("click", (event) => {
-      event.stopPropagation();
-      askToDelete(s);
+  if (renaming) return; // the list is fetched again afterwards
+  list.forEach(remember);
+  const used = document.activeElement?.closest?.("#sessions > div");
+  const action = document.activeElement?.className;
+  const pinned = list.filter((s) => s.is_pinned)
+    .sort((a, b) => new Date(b.pinned_at) - new Date(a.pinned_at));
+  // Search results stay in the order in which they fit.
+  const isGrouped = pinned.length > 0 && !$("search-text").value.trim();
+  $("sessions").replaceChildren(...(isGrouped ? [
+    el("h2", "", "Angepinnt"), ...pinned.map(sessionRow),
+    ...(pinned.length < list.length ? [el("h2", "", "Gespräche")] : []),
+    ...list.filter((s) => !s.is_pinned).map(sessionRow),
+  ] : list.map(sessionRow)));
+  if (!used) return;
+  const row = $("sessions").querySelector(`[data-id="${used.dataset.id}"]`);
+  (action ? row?.getElementsByClassName(action)[0] : row?.querySelector("a"))?.focus({ preventScroll: true });
+}
+
+function sessionRow(s) {
+  const link = el("a", "", s.title);
+  link.href = `#${s.id}`;
+  link.title = s.title;
+  const time = el("time", "", new Date(s.last_active).toLocaleString("de-DE",
+    { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }));
+  if (s.is_pinned) {
+    time.prepend(icon("pin", true));
+    link.setAttribute("aria-description", "Angepinnt");
+  }
+  link.append(time);
+  if (s.kind) showMatch(link, s);
+  const row = el("div");
+  row.dataset.id = s.id;
+  const tools = el("span", "tools");
+  const tool = (name, label, content, action) => {
+    const button = el("button", name);
+    button.type = "button";
+    button.title = label;
+    button.setAttribute("aria-label", `${label}: ${s.title}`);
+    button.append(content);
+    button.addEventListener("click", action);
+    tools.append(button);
+  };
+  tool("pin", s.is_pinned ? "Lösen" : "Anpinnen", icon("pin", s.is_pinned), () => pin(s));
+  tool("edit", "Umbenennen", icon("pencil"), () => rename(s, link, tools));
+  tool("remove", "Löschen", "×", () => askToDelete(s));
+  tools.addEventListener("click", (event) => event.stopPropagation());
+  link.addEventListener("keydown", (event) => {
+    if (event.key === "F2") rename(s, link, tools);
+  });
+  row.append(link, tools);
+  return row;
+}
+
+async function changeSession(id, change) {
+  let problem = "Keine Verbindung zum Dienst.";
+  try {
+    const response = await fetch(`/api/sessions/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(change),
     });
-    const row = el("div");
-    row.append(link, remove);
-    return row;
-  }));
+    problem = response.ok ? "" : (await response.json()).detail;
+  } catch { /* the message above fits */ }
+  $("error").textContent = typeof problem === "string" ? problem : "Das ließ sich nicht ändern.";
+  await refreshSessions();
+}
+const pin = (session) => changeSession(session.id, { is_pinned: !session.is_pinned });
+
+/** Shows a field in place of the title. Enter or leaving it saves, Escape does not. */
+function rename(session, ...replaced) {
+  if (renaming) return;
+  renaming = true;
+  const before = session.title.slice(0, 200);
+  const field = el("input", "rename");
+  field.value = before;
+  field.maxLength = 200;
+  field.placeholder = "Leer: automatischer Titel";
+  field.autocomplete = "off";
+  field.setAttribute("aria-label", "Neuer Titel, leer für den automatischen");
+  for (const node of replaced) node.hidden = true;
+  replaced[0].after(field);
+  field.focus();
+  field.select();
+  const finish = async (isSaved, isFocused) => {
+    if (!renaming) return;
+    renaming = false;
+    const title = field.value.trim();
+    for (const node of replaced) node.hidden = false;
+    field.remove(); // also leaves the field, which is no second time to save
+    if (isSaved && title !== before) await changeSession(session.id, { title });
+    else await refreshSessions();
+    if (isFocused) $("sessions").querySelector(`[data-id="${session.id}"] a`)?.focus({ preventScroll: true });
+  };
+  field.addEventListener("click", (event) => event.stopPropagation());
+  field.addEventListener("blur", () => finish(true, false));
+  field.addEventListener("keydown", (event) => {
+    if (event.isComposing || !["Enter", "Escape"].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation(); // Escape would also close the search or stop the answer
+    finish(event.key === "Enter", replaced[0] !== $("title"));
+  });
 }
 
 function markCurrent() {
@@ -801,8 +906,23 @@ function markCurrent() {
     if (link.hash === `#${sessionId}`) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
-  $("title").textContent = sessions.find((s) => s.id === sessionId)?.title ?? "Neues Gespräch";
+  const session = known.get(sessionId);
+  $("title").textContent = session?.title ?? "Neues Gespräch";
+  $("title").title = session ? "Zum Umbenennen klicken" : "";
+  $("title").classList.toggle("named", Boolean(session));
+  $("pin").hidden = !session;
+  const label = session?.is_pinned ? "Gespräch lösen" : "Gespräch anpinnen";
+  $("pin").title = label;
+  $("pin").setAttribute("aria-label", "Gespräch anpinnen");
+  $("pin").setAttribute("aria-pressed", Boolean(session?.is_pinned));
+  $("pin").replaceChildren(icon("pin", session?.is_pinned));
 }
+$("title").addEventListener("click", () => {
+  if (known.has(sessionId)) rename(known.get(sessionId), $("title"));
+});
+$("pin").addEventListener("click", () => {
+  if (known.has(sessionId)) pin(known.get(sessionId));
+});
 
 // Searching the conversations. What was typed literally is found at once, the rest follows.
 

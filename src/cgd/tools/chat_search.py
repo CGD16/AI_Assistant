@@ -9,7 +9,7 @@ from typing import Literal
 
 from cgd.domain.errors import ModelError
 from cgd.domain.models import SessionInfo
-from cgd.domain.passages import Area, Hit
+from cgd.domain.passages import Area, Hit, of_turn
 from cgd.domain.ports import Archive, Embedder
 from cgd.tools.recall import COMMON
 
@@ -24,6 +24,7 @@ BEFORE = 45  # of them in front of the first word that was found
 MIN_LETTERS = 3  # fewer have no meaning that could be compared
 # Less likely chats are left out next to one that fits much better.
 OF_THE_BEST = 0.6
+OWN_TITLE = 1.25  # how much more a title counts that the user has given
 CONVERSATIONS = Area("conversations")
 MONTHS = (
     *("januar", "februar", "märz", "april", "mai", "juni", "juli", "august", "september"),
@@ -52,27 +53,28 @@ class ChatSearch:
     def __init__(self, archive: Archive, embedder: Embedder):
         self._archive = archive
         self._embedder = embedder
+        self._titles: dict[str, bytes] = {}  # their vectors, only as long as they are in use
 
     def find(self, query: str, mode: Mode = "hybrid") -> tuple[list[FoundChat], str]:
         """The best first, and a note if the search by meaning was not possible."""
         terms = terms_of(query)
         if not terms:
             return [], ""
-        close, note = list[Hit](), ""
+        chats = {s.id: s for s in self._archive.conversations(None, None, None, 1_000_000)}
+        meant, note = dict[int, Hit | None](), ""
         if mode != "words":
             try:
-                close = self._by_meaning(query)
+                meant = self._by_meaning(query, chats)
             except ModelError as e:
                 note = str(e)
-        chats = {s.id: s for s in self._archive.conversations(None, None, None, 1_000_000)}
         said: dict[int, Hit | None] = {}
         if mode != "meaning" or note:
             said = self._by_words(" ".join(query.split()), terms, chats)
-        meant = {hit.session_id: hit for hit in close if hit.session_id in chats}
+        named = [number for number in said if _is_named(chats[number], terms)]
         # The scores of both cannot be compared, their order can. What was typed literally counts
-        # twice, so that it stays above what is only similar.
+        # twice, so that it stays above what is only similar, and in a title of the user once more.
         scores: dict[int, float] = {}
-        for weight, ranking in ((2, said), (1, meant)):
+        for weight, ranking in ((2, said), (1, meant), (2, named)):
             for rank, number in enumerate(ranking, 1):
                 scores[number] = scores.get(number, 0) + weight / (60 + rank)
         found: list[FoundChat] = []
@@ -107,27 +109,46 @@ class ChatSearch:
         hits = {hit.session_id: hit for hit in self._archive.hits(list(best.values()))}
         whole = fold(phrase)
 
-        def order(number: int) -> tuple[bool, bool, datetime]:
+        def order(number: int) -> tuple[bool, bool, bool, datetime]:
             text = fold(" ".join(hits[number].text.split())) if number in hits else ""
             head = heads[number]
             in_title = all(fold(term) in head for term in terms)
-            return whole in head or whole in text, in_title, chats[number].last_active
+            is_whole = whole in head or whole in text
+            return _is_named(chats[number], terms), is_whole, in_title, chats[number].last_active
 
         return {number: hits.get(number) for number in sorted(left, key=order, reverse=True)}
 
-    def _by_meaning(self, query: str) -> list[Hit]:
-        """The best passage of each chat that is about the same."""
+    def _by_meaning(self, query: str, chats: dict[int, SessionInfo]) -> dict[int, Hit | None]:
+        """Chats that are about the same, each with its best passage unless only the title fits."""
         if sum(c.isalnum() for c in query) < MIN_LETTERS:
-            return []
+            return {}
         if not self._embedder.is_installed:
             raise ModelError(MISSING)
         vectors = self._archive.vectors(CONVERSATIONS, self._embedder.name)
         close = self._embedder.fitting(query, vectors)
-        least = close[0][1] * OF_THE_BEST if close else 0
-        best: dict[int, Hit] = {}
-        for hit in self._archive.hits([i for i, likeness in close if likeness >= least][:COMPARED]):
-            best.setdefault(hit.session_id, hit)
-        return list(best.values())
+        titles = {
+            number: likeness * OWN_TITLE
+            for number, likeness in self._embedder.fitting(query, self._title_vectors(chats))
+        }
+        top = max([*titles.values(), *(likeness for _, likeness in close[:1])], default=0)
+        likely = {i: likeness for i, likeness in close if likeness >= top * OF_THE_BEST}
+        scores = {number: score for number, score in titles.items() if score >= top * OF_THE_BEST}
+        best: dict[int, Hit | None] = dict.fromkeys(scores)
+        for hit in self._archive.hits(list(likely)[:COMPARED]):
+            if hit.session_id in chats and best.get(hit.session_id) is None:
+                best[hit.session_id] = hit
+                scores[hit.session_id] = max(scores.get(hit.session_id, 0), likely[hit.id])
+        return {number: best[number] for number in sorted(scores, key=lambda i: -scores[i])}
+
+    def _title_vectors(self, chats: dict[int, SessionInfo]) -> list[tuple[int, bytes]]:
+        """Of the titles that the user has given. All others are the first question anyway."""
+        titles = {number: s.title for number, s in chats.items() if s.title_is_custom}
+        known = {title: self._titles[title] for title in titles.values() if title in self._titles}
+        if new := list(dict.fromkeys(t for t in titles.values() if t not in known)):
+            texts = [of_turn(title, "Gern.")[0].text for title in new]  # as what is compared
+            known |= zip(new, self._embedder.of_passages(texts), strict=True)
+        self._titles = known
+        return [(number, known[title]) for number, title in titles.items()]
 
 
 def terms_of(query: str) -> list[str]:
@@ -161,6 +182,12 @@ def pieces_of(passage: str, terms: Sequence[str]) -> tuple[str, ...]:
     pieces[0] = ("… " if start else "") + pieces[0]
     pieces[-1] += " …" if start + SNIPPET < len(text) else ""
     return tuple(pieces)
+
+
+def _is_named(session: SessionInfo, terms: Sequence[str]) -> bool:
+    """Whether all of it is in the title that the user has given."""
+    title = fold(session.title)
+    return session.title_is_custom and all(fold(term) in title for term in terms)
 
 
 def _title(session: SessionInfo) -> str:

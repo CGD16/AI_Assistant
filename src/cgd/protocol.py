@@ -245,6 +245,16 @@ class SessionView(Wire):
     title: str
     last_active: datetime
     turns: int
+    title_is_custom: bool = False  # given by the user, otherwise the first question
+    is_pinned: bool = False
+    pinned_at: datetime | None = None
+
+
+class SessionChange(Wire):
+    """What is missing stays as it is. An empty title brings back the first question."""
+
+    title: Annotated[str | None, Field(max_length=200)] = None
+    is_pinned: bool | None = None
 
 
 class FoundChat(SessionView):

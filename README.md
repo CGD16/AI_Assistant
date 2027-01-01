@@ -319,6 +319,7 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 - [x] Remember and forget on request, with a view to change and delete everything.
 - [x] Search past conversations.
 - [x] Find chats in the sidebar by words, date or a description.
+- [x] Rename chats and pin them to the top.
 - [x] Store vectors, in SQLite instead of a separate vector database.
 - [x] Build a RAG pipeline for the user's documents.
 - [x] Add semantic retrieval.
@@ -1143,6 +1144,14 @@ Without it, CGD searches by words only. The model runs on the processor and need
 - **Not found:** the contents of scans and photos, for scans only the file name. A document counts with its first 300 passages, about 300,000 characters, and the index holds about 50,000 passages, the newest documents first.
 - The search always returns the closest passages, even if none fits. The assistant has to judge that, so check important answers in the document it names. English documents are found less reliably with German questions.
 
+### Renaming and pinning chats
+
+Point at a chat in the sidebar to see its buttons beside the date: the pin keeps it at the top under *Angepinnt*, the pencil renames it, and × deletes it. For the open chat, click its title above the conversation, or the pin next to it.
+
+- **Renaming** happens in place: Enter or a click elsewhere saves, Escape does not. An empty title brings back the automatic one, which is your first question. F2 renames the chat that has the keyboard focus.
+- **Pinned chats** are ordered by when they were pinned, the newest first. The others follow by their last use, and the list shows 100 in all.
+- Both are saved at once and are still there after a restart. In search results, pinned chats keep their pin, and words in a title of your own count more than others.
+
 ### Finding a chat in the sidebar
 
 Click the magnifying glass next to *CGD*, or press Ctrl+K. Inside the sidebar, Ctrl+F works as well. Results appear while you type:
@@ -1199,6 +1208,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Hands-free conversation mode with a face | Works |
 | Remembering and forgetting on request | Works |
 | Searching chats in the sidebar, literally and by description | Works; confirmed in daily use, quality measured with made-up chats |
+| Renaming and pinning chats | New, tested in the real page with made-up chats |
 | Searching past conversations and documents by words and meaning | New, tested with the real models on made-up conversations and documents |
 | Plugins with switches and rights | Works |
 | Operating programs with mouse and keyboard, closing them | Works; clicks confirmed on a real 4K screen at 133 %, automated tests use a stand-in for GNOME |

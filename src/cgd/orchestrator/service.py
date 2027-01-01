@@ -749,6 +749,14 @@ class Orchestrator:
     def questions(self, session_id: int) -> list[str]:
         return [turn.question for turn in self._turns_of(session_id)]
 
+    def change(self, session_id: int, title: str | None, pinned: bool | None) -> None:
+        """Rename or pin a session, as the user wants. What is None stays as it is."""
+        if title is not None:
+            title = " ".join(title.split())
+        if not self._store.change_session(session_id, title, pinned):
+            raise RequestError("Dieses Gespräch gibt es nicht mehr.")
+        self._sessions_changed()
+
     def delete(self, session_id: int) -> None:
         """Remove a session for good. Files that were created or changed stay as they are."""
         turns = self._turns_of(session_id)

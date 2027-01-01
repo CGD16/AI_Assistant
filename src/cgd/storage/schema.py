@@ -18,6 +18,8 @@ sessions = Table(
     metadata,
     Column("id", Integer, primary_key=True),
     Column("created_at", Text, nullable=False),
+    Column("title", Text),  # given by the user; empty: the first question is the title
+    Column("pinned_at", Text),
     sqlite_autoincrement=True,
 )
 

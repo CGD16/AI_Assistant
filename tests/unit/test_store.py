@@ -168,3 +168,26 @@ def test_deleted_session_leaves_no_traces(tmp_path: Path):
     assert [s.id for s in store.sessions(10)] == [2] and store.turns(2)[0].steps
     assert store.begin_turn(None, "neu", Profile.CHAT, datetime.now(UTC)).session_id == 3
     store.close()
+
+
+def test_titles_and_pins_stay_after_a_restart(tmp_path: Path):
+    store = SqliteStore(tmp_path)
+    ids = [
+        store.begin_turn(None, text, Profile.CHAT, datetime.now(UTC)).session_id
+        for text in ("eins", "zwei", "drei")
+    ]
+    assert store.change_session(ids[0], "Mein Titel", True)
+    assert not store.change_session(99, "x", True)
+    first = store.sessions(10)[-1].pinned_at
+    assert first and store.change_session(ids[0], None, True)  # again: stays where it is
+    store.close()
+    store = SqliteStore(tmp_path)
+    found = store.sessions(10)
+    assert [(s.title, s.title_is_custom) for s in found] == [
+        *(("drei", False), ("zwei", False), ("Mein Titel", True)),
+    ]
+    assert found[-1].pinned_at == first
+    assert [s.id for s in store.sessions(2)] == [ids[2], ids[0]]  # pinned ones are never left out
+    store.change_session(ids[0], "", False)
+    assert (store.sessions(10)[-1].title, store.sessions(10)[-1].pinned_at) == ("eins", None)
+    store.close()
