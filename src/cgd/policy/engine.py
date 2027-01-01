@@ -4,6 +4,7 @@ from cgd.domain.grants import Grant
 from cgd.domain.memory import asks_to_remember
 from cgd.domain.models import Action, Decision, Exposure, Risk
 from cgd.domain.orders import orders_store
+from cgd.domain.schedule import asks_to_schedule
 from cgd.domain.web_apps import ADDRESSES
 from cgd.policy.commands import USUAL_HOSTS, is_final, needs_a_look, only_looks
 from cgd.policy.control import control, turned_off
@@ -55,6 +56,19 @@ ADDRESS = (
     "Der Betreiber der Seite sieht sie."
 )
 
+NOT_ALONE = (
+    "Eine geplante Aufgabe darf nichts Weiteres planen und nichts am Gedächtnis ändern. Das geht "
+    "nur, wenn der Nutzer selbst darum bittet."
+)
+UNATTENDED = (
+    "Das gehört zu einer geplanten Aufgabe, bei der vielleicht niemand zusieht. Allein darf CGD "
+    "nur nachsehen, öffnen und neue Dateien anlegen."
+)
+SCHEDULED_UNASKED = (
+    "Darum hast du in deiner Nachricht nicht ausdrücklich gebeten. Soll das zur genannten Zeit von "
+    "selbst passieren?"
+)
+
 
 class AssistantPolicy:
     """Implements the `Policy` port. Whatever no rule mentions is refused.
@@ -77,6 +91,8 @@ class AssistantPolicy:
 
     def decide(self, action: Action, exposure: Exposure) -> Decision:
         decision = self._decide(action, exposure)
+        if exposure.is_unattended:
+            decision = _alone(action, decision)
         project = exposure.grant.project if exposure.grant else None
         is_inside = project is not None and all(w.is_relative_to(project) for w in action.writes)
         if decision.outcome == "allow" and len(action.writes) > MANY_FILES and not is_inside:
@@ -99,6 +115,7 @@ class AssistantPolicy:
         # Nothing may hide behind something harmless, so every action is of exactly one kind.
         kinds = (
             action.remembers or action.forgets,
+            action.schedules,
             action.query,
             action.url,
             action.command,
@@ -127,6 +144,8 @@ class AssistantPolicy:
         if action.recalls:
             allowed = action.risk is Risk.READ and not action.app
             return Decision("allow") if allowed else NOT_ENABLED
+        if action.schedules:
+            return NOT_ENABLED if action.app else _schedule(action, exposure)
         if action.remembers or action.forgets:
             return NOT_ENABLED if action.app else _memory(action, exposure)
         if action.url and action.app and action.risk is Risk.REVERSIBLE:
@@ -231,6 +250,37 @@ def _plugins(action: Action) -> list[str]:
     if action.app:
         needed.append("browser" if action.url else action.plugin or "apps")
     return needed
+
+
+def _alone(action: Action, decision: Decision) -> Decision:
+    """What a scheduled task may do without the user: look, open, and create new files.
+
+    Everything else waits for an approval, also what the order itself would cover in a chat.
+    """
+    if action.remembers or action.forgets or (action.schedules and action.risk is not Risk.READ):
+        return Decision("deny", NOT_ALONE)
+    changes = bool(action.writes) and not action.creates
+    closes = action.control is not None and action.control.kind == "close"
+    if decision.outcome == "allow" and (decision.sends or changes or closes):
+        is_critical = decision.is_critical or decision.sends
+        return replace(
+            decision, outcome="ask", reason=UNATTENDED, grantable=False, is_critical=is_critical
+        )
+    return decision
+
+
+def _schedule(action: Action, exposure: Exposure) -> Decision:
+    """A page could try to plan something for a time at which nobody is watching."""
+    if action.risk is Risk.READ:
+        return Decision("allow")
+    if action.risk is not Risk.REVERSIBLE:
+        return NOT_ENABLED
+    if exposure.sensitive:
+        return Decision("deny", "Solange sensible Daten freigegeben sind, wird nichts geplant.")
+    # The second to last one may be the request, and the last one the answer to a question.
+    if any(map(asks_to_schedule, exposure.questions[-2:])):
+        return Decision("allow")
+    return Decision("ask", SCHEDULED_UNASKED, grantable=False)
 
 
 def _memory(action: Action, exposure: Exposure) -> Decision:

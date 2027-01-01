@@ -4,7 +4,7 @@ import sqlite3
 from collections.abc import Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time
 from pathlib import Path
 from typing import IO, Any
 
@@ -44,12 +44,14 @@ from cgd.domain.models import (
     TurnRef,
 )
 from cgd.domain.passages import TURN_LABELS, Area, Hit, Passage, of_turn
+from cgd.domain.schedule import Rule, Scheduled
 from cgd.storage.schema import (
     documents,
     facts,
     groups,
     messages,
     passages,
+    scheduled,
     sessions,
     summaries,
     tasks,
@@ -58,7 +60,8 @@ from cgd.storage.schema import (
 
 
 class SqliteStore:
-    """`ConversationStore`, `Memory` and `Archive` in one SQLite file, for one process at a time."""
+    """`ConversationStore`, `Memory`, `Archive` and `Timetable` in one SQLite file, for one process
+    at a time."""
 
     def __init__(self, data_dir: Path):
         self._path = data_dir / "cgd.db"
@@ -376,6 +379,39 @@ class SqliteStore:
             db.execute(delete(facts).where(facts.c.id == fact_id))
         self._empty_log()
 
+    # Reminders and scheduled tasks
+
+    def scheduled(self) -> Sequence[Scheduled]:
+        with self._transaction() as db:
+            found = [_scheduled(row) for row in db.execute(select(scheduled))]
+        never = datetime.max.replace(tzinfo=UTC)
+        return sorted(found, key=lambda entry: (entry.next_at or never, entry.id))
+
+    def save_scheduled(self, entry: Scheduled) -> Scheduled:
+        values = {
+            "kind": entry.kind,
+            "text": entry.text,
+            "at": entry.rule.at.isoformat(),
+            "day": entry.rule.day.isoformat() if entry.rule.day else None,
+            "weekdays": json.dumps(entry.rule.weekdays),
+            "month_day": entry.rule.month_day,
+            "next_at": _iso(entry.next_at) if entry.next_at else None,
+            "is_paused": entry.is_paused,
+            "told_at": _iso(entry.told_at) if entry.told_at else None,
+            "is_missed": entry.is_missed,
+            "session_id": entry.session_id,
+        }
+        with self._transaction() as db:
+            if not entry.id:
+                return replace(entry, id=_insert(db, scheduled, **values))
+            db.execute(update(scheduled).where(scheduled.c.id == entry.id).values(**values))
+        return entry
+
+    def delete_scheduled(self, number: int) -> None:
+        with self._transaction() as db:
+            db.execute(delete(scheduled).where(scheduled.c.id == number))
+        self._empty_log()
+
     # Searching
 
     def conversations(
@@ -567,6 +603,19 @@ _FACTS = select(
 def _fact(row: Any) -> Fact:
     created_at = datetime.fromisoformat(row.created_at)
     return Fact(row.id, row.text, row.source, row.session_id, created_at)
+
+
+def _scheduled(row: Any) -> Scheduled:
+    def moment(text: str | None) -> datetime | None:
+        return datetime.fromisoformat(text) if text else None
+
+    day = date.fromisoformat(row.day) if row.day else None
+    weekdays = tuple(json.loads(row.weekdays))
+    rule = Rule(time.fromisoformat(row.at), day, weekdays, row.month_day)
+    return Scheduled(
+        row.id, row.kind, row.text, rule, moment(row.next_at), row.is_paused,
+        moment(row.told_at), row.is_missed, row.session_id,
+    )  # fmt: skip
 
 
 def _step(row: Any) -> Step:

@@ -23,6 +23,7 @@ from cgd.tools.memory import MemoryTools
 from cgd.tools.recall import RecallTools
 from cgd.tools.registry import ToolRegistry
 from cgd.tools.sandbox import Sandbox
+from cgd.tools.schedule import ScheduleTools
 from cgd.tools.system import RunCommand, SystemTools
 from cgd.tools.web import WebTools
 
@@ -45,6 +46,7 @@ class Bench:
             SystemTools(scope),
             ControlTools(FakeDesktop(), plugins, ActionLog(root / "log"), 3),
             RecallTools(store, FakeEmbedder(is_installed=False), scope),
+            ScheduleTools(store),
         )
         self.policy = AssistantPolicy(scope, plugins)
         self.undo_data = ""

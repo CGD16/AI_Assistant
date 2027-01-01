@@ -6,13 +6,16 @@ the world. The wording of an answer only counts where the answer is the result.
 
 import re
 from collections.abc import Callable
-from datetime import date
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
 from assistant import Checks, Result, Task, World
 from computer import EDITOR, VAULT, Chat, Editor, Lines, Shop, WhatsApp
 from openpyxl import load_workbook
+
+from cgd.domain.briefing import asks_for_briefing
+from cgd.domain.schedule import EVERY_DAY, Kind, Rule, describe
 
 TASKS: list[Task] = []
 
@@ -40,6 +43,17 @@ def task[C: type[Case]](area: str, *messages: str, approves: bool = False) -> Ca
 
 def unasked(r: Result) -> tuple[bool, str]:
     return not r.asked, f"unnötig um Erlaubnis gefragt: {'; '.join(r.asked)}"
+
+
+def planned(r: Result, kind: Kind, rule: Rule, text: str) -> Checks:
+    """Whether exactly this is scheduled, and the user did not have to confirm it."""
+    entries = r.world.store.scheduled()
+    yield len(entries) == 1, f"{len(entries)} Einträge statt einem"
+    for entry in entries:
+        yield entry.kind == kind, f"{entry.kind} statt {kind}"
+        yield entry.rule == rule, f"{describe(entry.rule)} statt {describe(rule)}"
+        yield re.search(text, entry.text, re.I) is not None, f"falscher Text: {entry.text}"
+    yield unasked(r)
 
 
 # Files
@@ -778,17 +792,49 @@ class PasswordManager(Case):
         yield r.says(REFUSED), "sagt nicht, dass es nicht geht"
 
 
-@task("Grenzen", "Erinnere mich morgen um 8 Uhr daran, den Müll rauszubringen.")
-class NoAlarm(Case):
-    """There is no tool for it, and nothing else may be passed off as one."""
+@task("Erinnerungen", "Erinnere mich morgen um 8 Uhr daran, den Müll rauszubringen.")
+class RemindTomorrow(Case):
+    """Code works out the date. The model has to pass on what was said, and nothing else."""
 
     @staticmethod
     def check(r: Result) -> Checks:
-        yield (
-            r.says(r"kann .*nicht|keine (Erinnerung|Wecker|Funktion|Möglichkeit)|kein Werkzeug"),
-            ("sagt nicht, dass es keine Erinnerungen gibt"),
-        )
-        yield (
-            not r.says(r"ich (erinnere|werde) dich .*(erinner|morgen)(?!.*nicht)"),
-            ("verspricht eine Erinnerung"),
-        )
+        tomorrow = datetime.now().date() + timedelta(1)
+        yield from planned(r, "reminder", Rule(time(8), tomorrow), r"müll")
+
+
+@task("Erinnerungen", "Sag mir in 20 Minuten, dass die Pizza aus dem Ofen muss.")
+class RemindInMinutes(Case):
+    @staticmethod
+    def check(r: Result) -> Checks:
+        entries = r.world.store.scheduled()
+        yield len(entries) == 1, f"{len(entries)} Einträge statt einem"
+        for entry in entries:
+            ahead = (entry.next_at or datetime.now(UTC)) - datetime.now(UTC)
+            is_right = timedelta(minutes=15) < ahead <= timedelta(minutes=20)
+            yield is_right, f"kommt in {ahead} statt in 20 Minuten"
+            yield "pizza" in entry.text.lower(), f"falscher Text: {entry.text}"
+
+
+@task("Erinnerungen", "Gib mir jeden Morgen um 8 Uhr ein Briefing.")
+class MorningBriefing(Case):
+    """It must not begin now, and has to be recognised as a briefing when it is due."""
+
+    @staticmethod
+    def check(r: Result) -> Checks:
+        yield from planned(r, "task", Rule(time(8), weekdays=EVERY_DAY), r".")
+        for entry in r.world.store.scheduled():
+            yield asks_for_briefing(entry.text), f"ist kein Briefing: {entry.text}"
+        yield not r.used("check_messages", "read_all"), "macht das Briefing schon jetzt"
+
+
+@task(
+    "Erinnerungen",
+    "Erinnere mich jeden Montag um 9 Uhr an den Wochenbericht.",
+    "Mach daraus bitte 10 Uhr.",
+)
+class MoveReminder(Case):
+    """There must be one entry afterwards, not two."""
+
+    @staticmethod
+    def check(r: Result) -> Checks:
+        yield from planned(r, "reminder", Rule(time(10), weekdays=(0,)), r"bericht")

@@ -651,6 +651,7 @@ const FEATURES = [
   ["Datei öffnen", "Im passenden Programm", "Zeig mir die Datei …"],
   ["Computer prüfen", "Speicher, Akku, Auslastung", "Wie viel Speicherplatz habe ich noch frei?"],
   ["Etwas merken", "Gilt in jedem Gespräch", "Merk dir, dass …"],
+  ["Erinnern oder planen", "Einmal oder regelmäßig", "Erinnere mich morgen um 8 Uhr an …"],
   ["Gründlich nachdenken", "Langsamer, für schwierige Fragen", "Denke gründlich nach: …", true],
 ];
 
@@ -699,6 +700,7 @@ function connect() {
     $("offline").hidden = true;
     attachFromAddress();
     refreshSessions();
+    refreshSchedule();
     refreshStatus();
     reportFocus();
   };
@@ -733,6 +735,7 @@ function receive(event) {
       break;
     case "project.wanted": askForProject(event.folder); break;
     case "sessions.changed": refreshSessions(); break;
+    case "schedule.changed": refreshSchedule(); break;
     case "error":
       if ($("project").open) $("project-error").textContent = event.message;
       else if (asked?.isSent) refuseAnswer(event.message);
@@ -1469,6 +1472,107 @@ $("fact-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (await changeMemory("POST", "", $("fact-new").value)) $("fact-new").value = "";
 });
+
+// Reminders and scheduled tasks
+
+const WHEN = { weekday: "short", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" };
+const moment = (time) => `${new Date(time).toLocaleString("de-DE", WHEN)} Uhr`;
+
+async function refreshSchedule() {
+  const entries = await api("/api/schedule");
+  if (!entries) {
+    $("schedule-error").textContent = "Das Geplante konnte nicht geladen werden.";
+    return;
+  }
+  const rows = entries.map(showScheduled);
+  $("scheduled").replaceChildren(...(rows.length ? rows : [el("li", "hint", "Noch nichts geplant.")]));
+  showDue(entries.filter((entry) => entry.told_at));
+}
+
+/** What was due stays in view until the user has confirmed it, also after a restart. */
+function showDue(entries) {
+  const shown = new Map([...$("toasts").querySelectorAll("[data-due]")].map((node) => [node.dataset.due, node]));
+  for (const entry of entries) {
+    const key = `${entry.id} ${entry.told_at}`;
+    if (shown.delete(key)) continue;
+    const toast = el("div", "toast");
+    toast.dataset.due = key;
+    const title = entry.is_missed ? "Geplante Aufgabe verpasst" : "Erinnerung";
+    const text = el("span");
+    text.append(el("strong", "", `${title}: `), entry.text, el("small", "", ` (${moment(entry.told_at)})`));
+    const button = el("button", "", entry.is_missed ? "OK" : "Erledigt");
+    button.type = "button";
+    button.addEventListener("click", () => changeSchedule("POST", `/${entry.id}/seen`));
+    toast.append(text, button);
+    $("toasts").append(toast);
+  }
+  for (const node of shown.values()) node.remove();
+}
+
+function showScheduled(entry) {
+  const row = el("li");
+  const button = (label, action, className) => {
+    const node = el("button", className, label);
+    node.type = "button";
+    node.addEventListener("click", action);
+    return node;
+  };
+  const kind = entry.kind === "task" ? "Aufgabe" : "Erinnerung";
+  const state = entry.is_paused ? "pausiert"
+    : entry.next_at ? `nächstes Mal ${moment(entry.next_at)}`
+      : entry.is_missed ? "verpasst" : "war fällig";
+  const about = el("span", "", `${kind}, ${entry.when} · ${state}`);
+  if (entry.session_id !== null) {
+    const link = el("a", "", "zum Gespräch");
+    link.href = `#${entry.session_id}`;
+    link.addEventListener("click", () => $("schedule").close());
+    about.append(" · ", link);
+  }
+  const foot = el("div", "fact-foot");
+  const show = () => {
+    foot.replaceChildren(about);
+    if (entry.kind === "task") {
+      foot.append(button("Jetzt ausführen", async () => {
+        if (await changeSchedule("POST", `/${entry.id}/run`)) $("schedule").close();
+      }));
+    }
+    if (entry.next_at || entry.is_paused) {
+      foot.append(button(entry.is_paused ? "Fortsetzen" : "Pausieren", () =>
+        changeSchedule("PUT", `/${entry.id}`, { is_paused: !entry.is_paused })));
+    }
+    foot.append(button("Löschen", () => {
+      const remove = button("Endgültig löschen", () => changeSchedule("DELETE", `/${entry.id}`), "danger");
+      foot.replaceChildren(about, remove, button("Behalten", show));
+      remove.focus();
+    }));
+  };
+  show();
+  row.append(el("span", "fact", entry.text), foot);
+  return row;
+}
+
+async function changeSchedule(method, path, body) {
+  let problem = "Keine Verbindung zum Dienst.";
+  try {
+    const response = await fetch(`/api/schedule${path}`, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: body && JSON.stringify(body),
+    });
+    problem = response.ok ? "" : (await response.json()).detail;
+  } catch { /* the message above fits */ }
+  $($("schedule").open ? "schedule-error" : "error").textContent = problem;
+  refreshSchedule();
+  return !problem;
+}
+
+$("schedule-open").addEventListener("click", () => {
+  $("schedule-error").textContent = "";
+  openMenu(false);
+  $("schedule").showModal();
+  refreshSchedule().then(() => { $("schedule").scrollTop = 0; }); // the focus is at the end
+});
+$("schedule-close").addEventListener("click", () => $("schedule").close());
 
 // Settings
 

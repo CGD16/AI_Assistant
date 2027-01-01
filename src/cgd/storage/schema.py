@@ -148,3 +148,25 @@ passages = Table(
     Index("ix_passages_model", "model"),
     sqlite_autoincrement=True,
 )
+
+# Reminders and tasks that are due at a certain time. `next_at` is calculated from the rule, whose
+# time is the one of the user's clock.
+scheduled = Table(
+    "scheduled",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("kind", Text, nullable=False),
+    Column("text", Text, nullable=False),
+    Column("at", Text, nullable=False),
+    Column("day", Text),
+    Column("weekdays", Text, nullable=False),
+    Column("month_day", Integer, nullable=False),
+    Column("next_at", Text),
+    Column("is_paused", Boolean, nullable=False),
+    Column("told_at", Text),
+    Column("is_missed", Boolean, nullable=False),
+    Column("session_id", Integer, ForeignKey("sessions.id", ondelete="SET NULL")),
+    CheckConstraint("kind IN ('reminder', 'task')", name="known_kind"),
+    Index("ix_scheduled_session", "session_id"),
+    sqlite_autoincrement=True,
+)

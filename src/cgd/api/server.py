@@ -18,11 +18,13 @@ from cgd import protocol as p
 from cgd.api import preferences
 from cgd.api.auth import COOKIE, Auth
 from cgd.api.gpu import read_gpu
+from cgd.api.scheduler import Scheduler
 from cgd.api.trash import Trash
 from cgd.config import Settings
 from cgd.domain import telemetry
 from cgd.domain.errors import RequestError, SpeechError, StorageError, ToolError
 from cgd.domain.models import Fact, SessionChange, SessionInfo
+from cgd.domain.schedule import Scheduled, describe
 from cgd.orchestrator.service import Orchestrator
 from cgd.policy.plugins import PLUGINS, RECALL, Plugins
 from cgd.speech.listening import NameListener
@@ -35,6 +37,7 @@ from cgd.tools.chat_search import ChatSearch, Mode
 from cgd.tools.control import ControlTools, show_windows
 from cgd.tools.library import Library
 from cgd.tools.memory import MemoryTools
+from cgd.tools.schedule import ScheduleTools
 
 log = logging.getLogger(__name__)
 
@@ -69,6 +72,8 @@ def create_app(
     prepare_model: Callable[[], Coroutine[Any, Any, None]] | None = None,
     library: Library | None = None,
     chats: ChatSearch | None = None,
+    schedule: ScheduleTools | None = None,
+    scheduler: Scheduler | None = None,
 ) -> FastAPI:
     preferences_file = settings.data_dir / "preferences.json"
     trash = Trash(orchestrator, attachments, UNDO_SECONDS)
@@ -79,10 +84,14 @@ def create_app(
         if library:
             library.start()
         trash.start()
+        if scheduler:
+            scheduler.start()
         yield
         if loading:
             loading.cancel()
         trash.close()
+        if scheduler:
+            await scheduler.aclose()
         await orchestrator.aclose()
         await asyncio.to_thread(control.close)
         if library:
@@ -253,6 +262,9 @@ def create_app(
         with _problems():
             memory.delete(number)
         return {"deleted": True}
+
+    if schedule:
+        _add_schedule(app, schedule, scheduler, protected, only_user)
 
     def plugins_view() -> p.PluginsView:
         states = plugins.states()
@@ -461,6 +473,62 @@ def create_app(
 
     app.mount("/static", StaticFiles(packages=[("cgd", "web")]))
     return app
+
+
+def _add_schedule(
+    app: FastAPI,
+    schedule: ScheduleTools,
+    scheduler: Scheduler | None,
+    protected: list[Any],
+    only_user: list[Any],
+) -> None:
+    """New entries are made in a conversation, where the user says what is wanted and when."""
+
+    @app.get("/api/schedule", dependencies=protected)
+    async def entries() -> list[p.ScheduledView]:
+        return list(map(_scheduled_view, schedule.entries()))
+
+    @app.put("/api/schedule/{number}", dependencies=only_user)
+    async def pause(number: int, switch: p.PauseSwitch) -> dict[str, bool]:
+        with _problems():
+            schedule.pause(number, switch.is_paused)
+        return {"changed": True}
+
+    @app.delete("/api/schedule/{number}", dependencies=only_user)
+    async def delete(number: int) -> dict[str, bool]:
+        with _problems():
+            schedule.delete(number)
+        return {"deleted": True}
+
+    @app.post("/api/schedule/{number}/seen", dependencies=only_user)
+    async def seen(number: int) -> dict[str, bool]:
+        with _problems():
+            schedule.seen(number)
+        return {"changed": True}
+
+    @app.post("/api/schedule/{number}/run", dependencies=only_user)
+    async def run(number: int) -> dict[str, bool]:
+        if scheduler is None:
+            raise HTTPException(409, "Geplante Aufgaben laufen gerade nicht.")
+        try:
+            scheduler.run_now(number)
+        except (RequestError, ToolError, StorageError) as e:
+            raise HTTPException(409, str(e)) from e
+        return {"started": True}
+
+
+def _scheduled_view(entry: Scheduled) -> p.ScheduledView:
+    return p.ScheduledView(
+        id=entry.id,
+        kind=entry.kind,
+        text=entry.text,
+        when=describe(entry.rule),
+        next_at=entry.next_at,
+        is_paused=entry.is_paused,
+        told_at=entry.told_at,
+        is_missed=entry.is_missed,
+        session_id=entry.session_id,
+    )
 
 
 @contextmanager

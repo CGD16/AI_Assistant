@@ -157,6 +157,7 @@ class Action:
     app: Path | None = None  # desktop application to start, outside the sandbox
     remembers: str = ""  # text added to the memory
     forgets: str = ""  # text deleted from the memory
+    schedules: str = ""  # what is to happen later, or no longer; reading: "list"
     creates: bool = False  # everything written is new, and nothing that exists is touched
     replaces: bool = False  # the content of an existing file
     command: str = ""  # shell command that runs with the user's real folders
@@ -217,6 +218,7 @@ class Exposure:
     sensitive: bool = False  # the model knows something that only the grant has opened
     is_unsure: bool = False  # the last input had no confirmed effect, and nobody has looked since
     sent: int = 0  # messages in this answer; an order to send covers only so many
+    is_unattended: bool = False  # a scheduled task, so nobody may be watching
 
 
 @dataclass(frozen=True, slots=True)

@@ -40,6 +40,7 @@
   </div>
   <button id="new" type="button">Neues Gespräch</button>
   <button id="memory-open" type="button">Gedächtnis</button>
+  <button id="schedule-open" type="button">Geplant</button>
   <button id="settings-open" type="button">Einstellungen</button>
   <nav id="sessions" aria-label="Gespräche"></nav>
   <dl id="status">
@@ -133,6 +134,14 @@
   </section>
   <p id="settings-error" role="alert"></p>
   <div class="step-actions"><button id="settings-close" type="button">Schließen</button></div>
+</dialog>
+<dialog id="schedule" aria-labelledby="schedule-heading">
+  <h2 id="schedule-heading">Erinnerungen und geplante Aufgaben</h2>
+  <p>Neues planst du im Gespräch, zum Beispiel mit „Erinnere mich morgen um 8 Uhr an den Müll“ oder „Gib mir jeden Morgen um 8 Uhr ein Briefing“.</p>
+  <ul id="scheduled"></ul>
+  <p id="schedule-error" role="alert"></p>
+  <p class="hint">Pünktlich kommt etwas nur, wenn CGD läuft. Sonst holt CGD es beim nächsten Start nach, Aufgaben bis zu 12 Stunden später. Ohne dich darf eine Aufgabe nur nachsehen, öffnen und neue Dateien anlegen. Für alles andere wartet sie auf deine Freigabe.</p>
+  <div class="step-actions"><button id="schedule-close" type="button" autofocus>Schließen</button></div>
 </dialog>
 <dialog id="memory" aria-labelledby="memory-heading">
   <h2 id="memory-heading">Gedächtnis</h2>

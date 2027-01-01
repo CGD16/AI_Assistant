@@ -271,6 +271,16 @@ flowchart LR
 - **Preference learning.** Dismissals and mutes adjust per-source weights. The change is visible and reversible; no opaque model is trained.
 - **Recurring task recognition.** Count similar completed tasks by tool sequence and time pattern. After three similar occurrences, *suggest* a schedule; never create one silently.
 
+**Implemented so far** (`domain/schedule.py`, `tools/schedule.py`, `api/scheduler.py`, table `scheduled`): reminders and scheduled tasks. Event sources, scores, budget and digest do not exist yet.
+
+- **Rules.** A `Rule` is a time of the clock on the wall plus one day, weekdays or a day of the month. `next_after` calculates the next time in UTC, so a change to summer time moves nothing: a time that is left out comes an hour later, one that exists twice counts once. The model only passes on what was said, such as `tomorrow` or `in_minutes`.
+- **No duplicates, nothing lost.** `next_at` is stored. It moves on when a reminder is told or a task has begun, before the model works, so a crash does not repeat it. `told_at` stays until the user confirms it, so the page shows it after a restart as well.
+- **The clock** is asked every 10 seconds instead of sleeping until the next time, because the timer of the event loop stands still while the computer sleeps.
+- **Misfire policy.** Reminders are told once, with the latest time they were due. Tasks begin up to 12 hours late. After that, a single one is reported as missed, and a regular one is skipped.
+- **Presence.** `tools/presence.py` asks GNOME for the lock and for the time since the last input. A task may bring windows to the front, and what the user types at that moment would end up there. If GNOME does not answer, the task begins; Human Override still applies.
+- **The scheduler is one more client** of the orchestrator. It learns from the same events that an approval is needed or an answer is complete. Notifications go through `notify-send`, replace each other within one task, and never contain results.
+- **A fresh context.** `submit(..., unattended=True)` leaves out earlier answers of the conversation, which the model could repeat as if they were new, and ends the grants of the session.
+
 **Boundary between proactive and autonomous.** This is enforced in code, not by prompt:
 
 | Allowed without asking | Requires a standing grant | Never |
@@ -278,6 +288,8 @@ flowchart LR
 | Observe configured sources, compute, notify, prepare a draft | A specific action, on a specific target, within a specific schedule, with an expiry date | Creating its own grants, widening scope, starting tasks that start further background tasks |
 
 A background job has its own principal (`job:<id>`) and starts with read-only permissions. If it needs more, it stops in `WAITING_APPROVAL` and notifies you.
+
+Of this, `Exposure.is_unattended` is implemented: `_alone` in `policy/engine.py` turns everything that would be allowed in a chat into a question if it sends, closes, or changes something that exists, and refuses planning and remembering. Standing grants do not exist yet, so such a task needs the user every time. Planning itself is an action of its own kind (`Action.schedules`). It is allowed if one of the last two messages asks for it, otherwise the user is asked, because a page could order something for a time at which nobody is watching.
 
 ## 5. Internal module architecture
 

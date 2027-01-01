@@ -42,6 +42,8 @@ from cgd.tools.launching import OpenApps
 from cgd.tools.memory import UNDO, Forget, MemoryTools, Remember
 from cgd.tools.recall import RecallTools, SearchConversations, SearchDocuments
 from cgd.tools.sandbox import RunCode, Sandbox
+from cgd.tools.schedule import UNDO as UNDO_SCHEDULE
+from cgd.tools.schedule import ListScheduled, Schedule, ScheduleTools, Unschedule
 from cgd.tools.system import RunCommand, SystemStatus, SystemTools
 from cgd.tools.web import FetchUrl, WebSearch, WebTools
 
@@ -70,6 +72,9 @@ TOOLS: Mapping[str, type[Arguments]] = {
         OpenUrl,
         Remember,
         Forget,
+        Schedule,
+        ListScheduled,
+        Unschedule,
         *STEPS,
     )
 }
@@ -96,6 +101,7 @@ class ToolRegistry:
         system: SystemTools,
         control: ControlTools,
         recall: RecallTools,
+        schedule: ScheduleTools,
     ):
         self._files = files
         self._web = web
@@ -105,6 +111,7 @@ class ToolRegistry:
         self._system = system
         self._control = control
         self._recall = recall
+        self._schedule = schedule
         # The order is fixed: the tool list is part of the cached beginning of every prompt.
         self._schemas = tuple(
             ToolSchema(name, cleandoc(kind.__doc__ or ""), _parameters(kind))
@@ -143,6 +150,8 @@ class ToolRegistry:
             return self._web.prepare(call, arguments)
         if isinstance(arguments, Remember | Forget):
             return self._memory.prepare(call, arguments)
+        if isinstance(arguments, Schedule | ListScheduled | Unschedule):
+            return self._schedule.prepare(call, arguments)
         if isinstance(arguments, SearchConversations | SearchDocuments):
             return self._recall.prepare(call, arguments)
         if isinstance(arguments, STEPS):
@@ -215,6 +224,8 @@ class ToolRegistry:
             return self._web.execute(action, arguments)
         if isinstance(arguments, Remember | Forget):
             return self._memory.execute(action, arguments, save_undo)
+        if isinstance(arguments, Schedule | ListScheduled | Unschedule):
+            return self._schedule.execute(arguments, save_undo)
         if isinstance(arguments, SearchConversations | SearchDocuments):
             return self._recall.execute(action, arguments)
         with _os_errors():
@@ -245,12 +256,14 @@ class ToolRegistry:
     def undo(self, data: str, grant: Grant | None = None) -> str:
         if data.startswith(UNDO):
             return self._memory.undo(data)
+        if data.startswith(UNDO_SCHEDULE):
+            return self._schedule.undo(data)
         with _os_errors():
             return self._files.opened(grant).undo(data)
 
     def forget(self, data: str) -> None:
-        if data.startswith(UNDO):
-            return  # nothing was kept, and what is remembered outlives the conversation
+        if data.startswith((UNDO, UNDO_SCHEDULE)):
+            return  # nothing was kept, and what was changed outlives the conversation
         with _os_errors():
             self._files.forget(data)
 

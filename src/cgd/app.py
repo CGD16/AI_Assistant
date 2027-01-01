@@ -19,6 +19,7 @@ import uvicorn
 from pydantic import ValidationError
 
 from cgd.api.auth import Auth, load_or_create_token
+from cgd.api.scheduler import Scheduler
 from cgd.api.server import create_app
 from cgd.clients.connection import Service, ServiceError
 from cgd.clients.terminal import Terminal
@@ -46,9 +47,12 @@ from cgd.tools.files import FileTools
 from cgd.tools.gnome import Gnome
 from cgd.tools.library import Library
 from cgd.tools.memory import MemoryTools
+from cgd.tools.notify import notify
+from cgd.tools.presence import presence
 from cgd.tools.recall import RecallTools
 from cgd.tools.registry import ToolRegistry
 from cgd.tools.sandbox import Sandbox
+from cgd.tools.schedule import ScheduleTools
 from cgd.tools.system import SystemTools
 from cgd.tools.web import WebTools
 
@@ -126,6 +130,7 @@ def _serve(
             settings.read_dirs, settings.write_dir, settings.data_dir, settings.write_dirs
         )
         memory = MemoryTools(store)
+        schedule = ScheduleTools(store)
         plugins = Plugins(settings.data_dir / "plugins.json")
         actions = ActionLog(settings.data_dir / "actions.jsonl")
         control = ControlTools(
@@ -152,6 +157,7 @@ def _serve(
                 SystemTools(scope),
                 control,
                 RecallTools(store, embedder, scope),
+                schedule,
             ),
             AssistantPolicy(scope, plugins),
             store,
@@ -174,6 +180,8 @@ def _serve(
             model.prepare,
             library,
             ChatSearch(store, embedder),
+            schedule,
+            Scheduler(orchestrator, schedule, actions, notify, presence),
         )
         server = uvicorn.Server(
             uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=3)

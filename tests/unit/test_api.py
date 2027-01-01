@@ -15,6 +15,7 @@ from starlette.websockets import WebSocketDisconnect
 from cgd import protocol as p
 from cgd.api import server
 from cgd.api.auth import Auth, load_or_create_token
+from cgd.api.scheduler import Scheduler
 from cgd.api.server import create_app
 from cgd.api.trash import Trash
 from cgd.config import Settings
@@ -42,6 +43,7 @@ from cgd.tools.memory import MemoryTools
 from cgd.tools.recall import RecallTools
 from cgd.tools.registry import ToolRegistry
 from cgd.tools.sandbox import Sandbox
+from cgd.tools.schedule import Schedule, ScheduleTools
 from cgd.tools.system import SystemTools
 from cgd.tools.web import WebTools
 
@@ -58,6 +60,10 @@ class FakeSpeech(SpeechRecognizer):
 
     def transcribe(self, recording: bytes, hint: str = "") -> str:
         return f"{len(recording)} Bytes"
+
+
+def silent(title: str, text: str, replaces: int = 0) -> int:
+    return 0
 
 
 class FakeVoice(SpeechSynthesizer):
@@ -87,6 +93,7 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         SystemTools(scope),
         control,
         RecallTools(store, FakeEmbedder(is_installed=False), scope),
+        schedule := ScheduleTools(store),
     )
     orchestrator = Orchestrator(
         model,
@@ -120,8 +127,11 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         actions,
         prepare,
         chats=ChatSearch(store, FakeEmbedder(is_installed=False)),
+        schedule=schedule,
+        scheduler=Scheduler(orchestrator, schedule, actions, silent, lambda: "free"),
     )
     app.state.prepared = prepared
+    app.state.schedule = schedule
     app.state.control = control
     with TestClient(app, base_url=ORIGIN) as client:
         yield client
@@ -613,3 +623,27 @@ def test_deleted_chats_are_removed_after_a_moment_at_the_end_and_after_a_crash()
         assert gone.count(3) == 1
 
     asyncio.run(scenario())
+
+
+def test_scheduled_entries_are_shown_and_changed_only_by_the_user(client: TestClient):
+    assert client.get("/api/schedule").status_code == 401
+    schedule = cast(ScheduleTools, cast(FastAPI, client.app).state.schedule)
+    undo: list[str] = []
+    for kind in ("reminder", "task"):
+        given = {"kind": kind, "text": kind, "time": "08:00", "repeat": "daily"}
+        wanted = Schedule.model_validate(given)
+        schedule.execute(wanted, undo.append)
+    entries = client.get("/api/schedule", headers=BEARER).json()
+    assert [(e["kind"], e["when"]) for e in entries] == [
+        ("reminder", "täglich um 08:00 Uhr"),
+        ("task", "täglich um 08:00 Uhr"),
+    ]
+    paused = client.put("/api/schedule/1", json={"is_paused": True}, headers=BEARER)
+    assert paused.status_code == 200 and schedule.entry(1).is_paused
+    assert client.post("/api/schedule/1/run", headers=BEARER).status_code == 409  # no task
+    assert client.post("/api/schedule/2/run", headers=BEARER).status_code == 200
+    assert client.delete("/api/schedule/1", headers=BEARER).status_code == 200
+    assert client.delete("/api/schedule/1", headers=BEARER).status_code == 409
+    control: ControlTools = client.app.state.control  # type: ignore[attr-defined]
+    control._last_use = time.monotonic()  # pyright: ignore[reportPrivateUsage]
+    assert client.delete("/api/schedule/2", headers=BEARER).status_code == 409  # CGD's own click

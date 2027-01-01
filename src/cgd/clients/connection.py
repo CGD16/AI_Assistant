@@ -49,6 +49,10 @@ class Service:
     def delete_fact(self, number: int) -> None:
         self._request("DELETE", f"/api/memory/{number}")
 
+    def scheduled(self) -> list[p.ScheduledView]:
+        data = self._request("GET", "/api/schedule").json()
+        return [p.ScheduledView.model_validate(entry) for entry in data]
+
     def status(self) -> p.Status:
         return p.Status.model_validate(self._request("GET", "/api/status").json())
 

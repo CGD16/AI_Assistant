@@ -36,6 +36,7 @@ from cgd.tools.memory import MemoryTools
 from cgd.tools.recall import RecallTools
 from cgd.tools.registry import ToolRegistry
 from cgd.tools.sandbox import Sandbox
+from cgd.tools.schedule import ScheduleTools
 from cgd.tools.system import SystemTools
 
 LIMIT_SECONDS = 240  # for one message; a task that takes longer has failed
@@ -207,6 +208,7 @@ async def _attempt(
         SystemTools(scope),
         ControlTools(world.computer, plugins, log, settings.control_pause_s),
         RecallTools(store, embedder, scope),
+        ScheduleTools(store),
     )
     result = Result(world)
     gateway = ModelGateway(_Overheard(model, result.seen), settings)

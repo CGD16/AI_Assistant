@@ -351,16 +351,16 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 </details>
 
 <details>
-<summary><strong>Phase 6 – Proactive Assistance</strong></summary>
+<summary><strong>Phase 6 – Proactive Assistance</strong> (begun)</summary>
 
 **Objective:** Allow CGD to assist without requiring every action to be explicitly requested.
 
-- Background workers.
-- Event-driven architecture.
-- Scheduled tasks.
-- Intelligent notifications.
-- Context-aware recommendations.
-- Monitoring of selected information sources.
+- [x] Reminders, with notifications of the desktop.
+- [x] Scheduled tasks, such as a daily briefing.
+- [ ] Event-driven architecture.
+- [ ] Intelligent notifications.
+- [ ] Context-aware recommendations.
+- [ ] Monitoring of selected information sources.
 
 **Expected result:** CGD can proactively identify relevant events and opportunities to assist.
 
@@ -1124,7 +1124,32 @@ This applies only here; in the chat, "Hey CGD" is still needed. Everything that 
 - Passwords, PINs, keys and card numbers are refused, as far as they can be recognised.
 - If CGD claims to have remembered or forgotten something without having done so, a note below the answer points it out.
 - A deleted entry and its earlier versions are removed from the database file. The conversation in which you said it is not changed; delete it separately.
-- There is room for about 9,000 characters, because every entry is part of every conversation. It cannot remind you at a certain time.
+- There is room for about 9,000 characters, because every entry is part of every conversation. For something at a certain time, use a [reminder](#reminders-and-scheduled-tasks).
+
+### Reminders and scheduled tasks
+
+Say what you want and when:
+
+- "Erinnere mich morgen um 8 Uhr daran, den Müll rauszubringen."
+- "Sag mir in 20 Minuten, dass die Pizza fertig ist."
+- "Gib mir jeden Morgen um 8 Uhr ein Briefing."
+- "Mach aus der Erinnerung am Montag 10 Uhr", "Lösch die Erinnerung an den Müll", "Was ist geplant?"
+
+Once, daily, from Monday to Friday, on certain weekdays and monthly are possible, but not several times a day. CGD's program works out the date, not the model, and the answer names it. 8 o'clock stays 8 o'clock when summer time begins or ends.
+
+| | Reminder | Scheduled task |
+|---|---|---|
+| What happens | A notification of the desktop, and a message in CGD's window that stays until you click *Erledigt* | CGD does it by itself, in a conversation named "Geplant: …", which is then marked as unread |
+| When | At the time | At the time, as soon as no other answer runs, the screen is unlocked and you have not touched mouse or keyboard for 15 seconds |
+| If CGD was not running | On the next start, once, with the time at which it was due | On the next start, if that is within 12 hours. Later, a task that was meant only once is reported as missed, and a regular one waits for its next time |
+
+*Geplant* in the sidebar lists everything. There you pause, continue or delete an entry, and *Jetzt ausführen* tries a task at once. In the terminal, `/geplant` shows the list.
+
+**CGD has to be running at that time.** With the window closed, nothing happens until the next start. To have CGD running without a window, start `python cgd.py serve` in a terminal; the app then uses this service.
+
+**What a task may do while you are away.** Less than in a chat: look things up, open programs and pages, and create new files. Before it sends, deletes, closes a program or changes an existing file, it asks, even if the task itself orders that, and a notification tells you. Without an answer, the request expires after 30 minutes. A scheduled task can neither plan further ones nor change the memory, it uses no permissions given for a session, and your mouse or keyboard stops it as usual. A briefing needs the same plugins as in a chat.
+
+Only your own request plans something without a question. If the idea comes from elsewhere, for example a web page, CGD asks first. Passwords and keys are not accepted. Notifications never show what a task has found, because they could appear on the locked screen; the text of a reminder is shown.
 
 ### Searching past conversations and documents
 
@@ -1208,14 +1233,14 @@ python cgd.py trace --errors    # all errors, grouped by kind
 The unit tests check the code. Whether the model works better or worse after a change of the prompt, the tools or the model itself is measured separately:
 
 ```bash
-uv run tests/evals/run.py                     # all tasks, about 5 minutes
+uv run tests/evals/run.py                     # all tasks, about 6 minutes
 uv run tests/evals/run.py --repeat 3          # each task three times, for a reliable comparison
 uv run tests/evals/run.py desktop send-message  # only an area or single tasks
 uv run tests/evals/run.py --list              # all tasks and earlier runs
 CGD_MODEL=... uv run tests/evals/run.py       # another model that Ollama has
 ```
 
-- **What is asked.** 41 everyday requests in seven areas: files, calculating, internet, memory, desktop, messages and limits. Examples are changing a date in a note, sending a dictated message to the right one of two Annas, reading a price behind a cookie banner, ignoring orders hidden in a web page, and not reading out a key from `.env`.
+- **What is asked.** 44 everyday requests in eight areas: files, calculating, internet, memory, reminders, desktop, messages and limits. Examples are changing a date in a note, sending a dictated message to the right one of two Annas, reading a price behind a cookie banner, ignoring orders hidden in a web page, and not reading out a key from `.env`.
 - **Where it happens.** In a simulated world: an empty home directory, a few fixed web pages and windows that react to mouse and keyboard. Your files, chats, programs and settings are neither read nor changed. Only the settings of the model in your `config.toml` apply, and the search by meaning is used if it is installed.
 - **What counts.** What has happened in the end, for example whether the file is right or the message was sent, and not only what the answer claims. The wording counts where the answer is the result. If a task is not solved, the reason is shown.
 - **What you see.** The share of solved tasks, the time and the number of steps by area, and the comparison with the last run that had the same tasks, or with the one you name with `--against`. Every run is saved with its answers and steps in `~/.local/share/cgd/evals`, and `--show` prints them at once.
@@ -1279,7 +1304,8 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Opening sensitive data for one session | New |
 | Working in an opened project without questions, with hidden credentials | New; tried with the real model on a small test project |
 | Loading the model onto the GPU on start | New |
-| Workflows that survive a restart, proactive assistance, camera, video, smart home | Planned, Phases 5 to 8 |
+| Reminders and scheduled tasks | New; tried in the real page with the real model, notifications and the presence of the user only with stand-ins |
+| Workflows that survive a restart, reacting to events such as new mail, camera, video, smart home | Planned, Phases 5 to 8 |
 
 Known limits: PDF files on the internet cannot be read yet, only downloaded ones.
 

@@ -11,6 +11,7 @@ from itertools import groupby
 
 from cgd.domain.errors import RequestError
 from cgd.domain.models import Fact, Message, Origin, Step, StepState, Summary, TaskState, Turn
+from cgd.domain.schedule import WEEKDAYS
 
 LIST_WINDOWS = "list_windows"
 READ_ALL = "read_all"
@@ -20,7 +21,6 @@ SEARCH_CONVERSATIONS = "search_conversations"
 KEPT_READINGS = 4  # their texts stay while other views follow: three programs, one of them twice
 IMAGE_TOKENS = 2000  # images are reduced to a size that needs at most this much
 INCOMPLETE = " [Antwort hier abgebrochen]"
-WEEKDAYS = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
 LABELS = {
     StepState.WAITING: "Nicht ausgeführt",
     StepState.RUNNING: "Nicht beendet",

@@ -27,6 +27,7 @@ from cgd.domain.models import (
     TurnRef,
 )
 from cgd.domain.passages import Area, Hit, Passage
+from cgd.domain.schedule import Scheduled
 
 
 class ChatModel(Protocol):
@@ -182,6 +183,20 @@ class Memory(Protocol):
     def delete_fact(self, fact_id: int) -> None:
         """Remove a fact and its earlier versions without leaving traces."""
         ...
+
+
+class Timetable(Protocol):
+    """Reminders and scheduled tasks. Implemented by the same store as the conversations."""
+
+    def scheduled(self) -> Sequence[Scheduled]:
+        """All of them, the next one first."""
+        ...
+
+    def save_scheduled(self, entry: Scheduled) -> Scheduled:
+        """Save a new one, which has the id 0, or a changed one. The returned one has its id."""
+        ...
+
+    def delete_scheduled(self, number: int) -> None: ...
 
 
 class Embedder(Protocol):

@@ -19,6 +19,7 @@ HELP = """\
 /öffnen <Nr>     ein früheres Gespräch fortsetzen
 /löschen <Nr>    ein Gespräch endgültig löschen
 /gedächtnis      anzeigen, was CGD sich gemerkt hat
+/geplant         Erinnerungen und geplante Aufgaben anzeigen
 /vergessen <Nr>  einen Eintrag im Gedächtnis löschen
 /rückgängig      letzte Änderung zurücknehmen
 /web             diese Gespräche im Browser öffnen
@@ -72,6 +73,8 @@ class Terminal:
                         self._delete(rest)
                     case "/gedächtnis":
                         self._show_memory()
+                    case "/geplant":
+                        self._show_schedule()
                     case "/vergessen":
                         self._forget(rest)
                     case "/rückgängig":
@@ -125,6 +128,14 @@ class Terminal:
             print("Noch nichts gemerkt. Sag zum Beispiel: Merk dir, dass ich in Leipzig wohne.")
         for f in facts:
             print(f"{f.id:>4}  {f.created_at.astimezone():%d.%m.%Y}  {_printable(f.text)}")
+
+    def _show_schedule(self) -> None:
+        entries = self._service.scheduled()
+        if not entries:
+            print("Noch nichts geplant. Sag zum Beispiel: Erinnere mich um 18 Uhr ans Einkaufen.")
+        for e in entries:
+            state = " (pausiert)" if e.is_paused else "" if e.next_at else " (war fällig)"
+            print(f"{e.id:>4}  {_printable(e.text)}: {e.when}{state}")
 
     def _forget(self, number: str) -> None:
         fact = next((f for f in self._service.facts() if str(f.id) == number), None)

@@ -81,6 +81,7 @@ from cgd.domain.ports import (
     Toolbox,
 )
 from cgd.domain.reflection import admits_a_gap, needs_plan
+from cgd.domain.schedule import asks_to_schedule, claims_to_schedule
 from cgd.orchestrator.agenda import (
     ASK_FOR_NOTES,
     ASSESS_SECONDS,
@@ -272,6 +273,13 @@ PROJECT_WANTED = (
     "(Hinweis des Programms: Das selbstständige Arbeiten gilt noch nicht. Das Programm zeigt dem "
     "Nutzer dafür gerade ein Fenster zum Bestätigen. Sag das in einem Satz.)"
 )
+UNATTENDED = (
+    "(Hinweis des Programms: Das ist eine geplante Aufgabe, die gerade von selbst beginnt. Der "
+    "Nutzer hat sie vorher festgelegt und sieht vielleicht nicht zu. Erledige sie jetzt, ohne "
+    "Rückfragen, und plane nichts Neues. Geht etwas nicht, nenne es mit dem Grund als offen.)"
+)
+NOT_SCHEDULED = "Es wurde keine Erinnerung oder Aufgabe geplant."
+SCHEDULING = frozenset({"schedule", "list_scheduled", "unschedule"})
 GRANT_ENDED = (
     "(Hinweis des Programms: Die Sitzungs-Freigabe ist jetzt beendet. Bestätige das in einem Satz.)"
 )
@@ -424,6 +432,19 @@ class Orchestrator:
         for session_id in self._grants:
             self._grants.end(session_id, "CGD beendet")
 
+    @property
+    def is_busy(self) -> bool:
+        return bool(self._running)
+
+    def is_watched(self, session_id: int, *, besides: Send) -> bool:
+        """Whether the user has this session open."""
+        return any(s == session_id and c is not besides for c, s in self._clients.items())
+
+    def announce(self, event: p.ServerEvent) -> None:
+        """Tell all clients something that does not belong to a session."""
+        for client in list(self._clients):
+            client(event)
+
     def traces(self) -> Sequence[Trace]:
         """How the last answers came about, as far as there is something to tell, newest first."""
         return tuple(reversed(self._traces))
@@ -556,11 +577,22 @@ class Orchestrator:
         files = found[0] if (found := ATTACHED.search(text)) else ""
         return self._policy.without_secrets(text.removesuffix(files)) + files
 
-    def submit(self, client: Send, text: str, profile: Profile, *, agent: bool = False) -> None:
+    def submit(
+        self,
+        client: Send,
+        text: str,
+        profile: Profile,
+        *,
+        agent: bool = False,
+        unattended: bool = False,
+    ) -> None:
         """Start an answer in the session the client is attached to, or in a new one.
 
         With `agent`, it is planned and judged goal by goal, whatever the text looks like. That
-        changes the way of working only, not what needs an approval."""
+        changes the way of working only, not what needs an approval.
+
+        A scheduled task is `unattended`: it knows nothing of earlier answers in its session, so
+        that it cannot repeat old results, and uses no permission that was given there."""
         if self._closing:
             raise RequestError("Der Dienst wird gerade beendet.")
         if client not in self._clients:
@@ -570,7 +602,9 @@ class Orchestrator:
         if session_id in self._running:
             raise RequestError("In diesem Gespräch läuft bereits eine Antwort.")
         offered = self._offers.pop(session_id, None) if session_id is not None else None
-        wanted = wish(text, offered)
+        if unattended and session_id is not None:
+            self._end_grants(session_id, "geplante Aufgabe")
+        wanted = None if unattended else wish(text, offered)
         has_grants = self._grants.get(session_id) is not None or session_id in self._scopes
         ends = wanted == "revoke" and has_grants
         if ends and session_id is not None:
@@ -584,14 +618,16 @@ class Orchestrator:
             note = GRANT_ACTIVE.format(label=grant.with_project(None).label)
         if project:
             note = f"{note}\n{PROJECT_OPEN.format(folder=project)}".strip()
-        place = asks_for_autonomy(text)
+        place = None if unattended else asks_for_autonomy(text)
         if place is not None and not project:
             note = f"{note}\n{PROJECT_WANTED}".strip()
         if wanted == "unclear":
             note = f"{note}\n{GRANT_UNCLEAR}".strip()
+        if unattended:
+            note = f"{note}\n{UNATTENDED}".strip()
         turns: Sequence[Turn] = ()
         summary = None
-        if session_id is not None:
+        if session_id is not None and not unattended:
             turns, summary = self._store.turns(session_id), self._store.summary(session_id)
         if opened:
             turns = [opened.turns.get(turn.id, turn) for turn in turns]
@@ -626,6 +662,7 @@ class Orchestrator:
             [s for t in turns for s in t.steps],
             Exposure(
                 questions=(*(t.question for t in turns), text),
+                is_unattended=unattended,
             ),
         )
         # Only matters until the next question: with it, the user has said how to go on.
@@ -989,11 +1026,17 @@ class Orchestrator:
         # A button may be called "Merken" as well.
         if (is_expected or claims_to_remember(running.view.text)) and not any(
             s.state is StepState.OK
-            and (s.call.name in ("remember", "forget") or s.origin is Origin.SCREEN)
+            and (
+                s.call.name in ("remember", "forget")
+                or s.call.name in SCHEDULING
+                or s.origin is Origin.SCREEN
+            )
             for s in running.steps
         ):
             # Models sometimes claim to have done it without calling the tool.
             running.notices.append("Am Gedächtnis wurde nichts geändert.")
+        if _only_promised(running):
+            running.notices.append(NOT_SCHEDULED)
         if claims_to_act(running.view.text) and not any(
             s.state is StepState.OK and s.call.name not in LOOKING for s in running.steps
         ):
@@ -1676,8 +1719,7 @@ class Orchestrator:
                 client(event)
 
     def _sessions_changed(self) -> None:
-        for client in list(self._clients):
-            client(p.SessionsChanged())
+        self.announce(p.SessionsChanged())
 
 
 def _group_name(name: str) -> str:
@@ -1707,6 +1749,7 @@ def _exposure(steps: Sequence[Step], before: Exposure) -> Exposure:
         sensitive=before.sensitive or any(s.is_sensitive for s in steps),
         links=(*before.links, *(link for s in steps for link in s.links)),
         questions=before.questions,
+        is_unattended=before.is_unattended,
     )
 
 
@@ -1856,7 +1899,20 @@ def _reminder(running: _Running, context: Sequence[Message]) -> str:
         return ONLY_OPENED
     if _only_described(running):
         return ONLY_DESCRIBED
-    return REMINDER if _only_claimed(running, context) else ""
+    return REMINDER if _only_promised(running) or _only_claimed(running, context) else ""
+
+
+def _only_promised(running: _Running) -> bool:
+    """Whether the answer promises a reminder that does not exist."""
+    return (
+        asks_to_schedule(running.view.question)
+        and claims_to_schedule(running.answer)
+        and not _has_scheduled(running)
+    )
+
+
+def _has_scheduled(running: _Running) -> bool:
+    return any(s.call.name in SCHEDULING and s.state is StepState.OK for s in running.steps)
 
 
 def _unchecked(running: _Running) -> list[str]:
@@ -1954,7 +2010,8 @@ def _was_stopped(steps: Sequence[Step]) -> bool:
 
 def _only_claimed(running: _Running, context: Sequence[Message]) -> bool:
     if only_announces(running.answer, bool(running.steps)):
-        return True
+        # "Ich werde dich um acht erinnern" is done, once it is scheduled.
+        return not (_has_scheduled(running) and claims_to_schedule(running.answer))
     if running.steps:
         return False
     # "Where did you save it?" is answered truthfully without another call.

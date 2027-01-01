@@ -216,6 +216,12 @@ class SessionsChanged(Wire):
     type: Literal["sessions.changed"] = "sessions.changed"
 
 
+class ScheduleChanged(Wire):
+    """A reminder is due, or something about the scheduled entries has changed."""
+
+    type: Literal["schedule.changed"] = "schedule.changed"
+
+
 class ErrorEvent(Wire):
     type: Literal["error"] = "error"
     message: str
@@ -231,6 +237,7 @@ ServerEvent = Annotated[
     | SessionsChanged
     | GrantChanged
     | ProjectWanted
+    | ScheduleChanged
     | ErrorEvent,
     Field(discriminator="type"),
 ]
@@ -314,6 +321,24 @@ class FactView(Wire):
     source: Literal["chat", "manual"]
     session_id: int | None
     created_at: datetime
+
+
+class ScheduledView(Wire):
+    """A reminder or a scheduled task."""
+
+    id: int
+    kind: Literal["reminder", "task"]
+    text: str
+    when: str  # the rule in words
+    next_at: datetime | None
+    is_paused: bool
+    told_at: datetime | None  # was due then, and waits for the user to confirm it
+    is_missed: bool
+    session_id: int | None  # with the results
+
+
+class PauseSwitch(Wire):
+    is_paused: bool
 
 
 class GpuView(Wire):
