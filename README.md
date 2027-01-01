@@ -1190,7 +1190,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Reaching and maximizing windows of every program in several ways | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
 | Putting away popups and cookie banners | New, tested with a stand-in for GNOME, and with the real model on simulated banners |
 | Briefing from calendar and WhatsApp, without marking messages as read | New, tested with a stand-in for GNOME, and with the real model on a simulated calendar and WhatsApp, not yet on the real pages |
-| Sending dictated messages in messengers without a question | New, covered by automated tests, not yet tried in a real messenger |
+| Sending dictated messages in messengers without a question | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
 | Going on with the mouse if a shortcut has no effect | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
 | Starting several applications at once, switching between their tabs | New, tested with a stand-in for GNOME and a simulated browser, and with the real model on simulated pages, not yet in a real browser |
 | Quick settings, settings of GNOME, media keys and own shortcuts | New, tested with a simulated desktop and the real model; only reading the values was tried on a real GNOME |
