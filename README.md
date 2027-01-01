@@ -1338,7 +1338,8 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Working in an opened project without questions, with hidden credentials | New; tried with the real model on a small test project |
 | Loading the model onto the GPU on start | New |
 | Reminders and scheduled tasks | New; tried in the real page with the real model, notifications and the presence of the user only with stand-ins |
-| Running in the background after login | New; tried as a service of systemd with a separate data folder, not yet across a real login |
+| Running in the background after login | Works; confirmed in daily use |
+| Restarting the service in the background with *Neu starten* in the settings | Works; confirmed in daily use |
 | Workflows that survive a restart, reacting to events such as new mail, camera, video, smart home | Planned, Phases 5 to 8 |
 
 Known limits: PDF files on the internet cannot be read yet, only downloaded ones.
