@@ -356,10 +356,14 @@ def create_app(
             preferences.save(preferences_file, changed)
         return changed
 
+    def in_background() -> bool:
+        return autostart is not None and autostart.is_this
+
     def autostart_view() -> p.AutostartView:
         is_possible = autostart is not None and autostart.is_possible
         is_on = is_possible and autostart is not None and autostart.is_on
-        return p.AutostartView(is_possible=is_possible, is_on=is_on)
+        can_restart = is_on and in_background()
+        return p.AutostartView(is_possible=is_possible, is_on=is_on, can_restart=can_restart)
 
     @app.get("/api/autostart", dependencies=protected)
     async def get_autostart() -> p.AutostartView:
@@ -372,6 +376,17 @@ def create_app(
         with _problems():
             await asyncio.to_thread(autostart.turn_on if switch.is_on else autostart.turn_off)
         return await asyncio.to_thread(autostart_view)
+
+    @app.post("/api/autostart/restart", dependencies=only_user)
+    async def restart() -> dict[str, bool]:
+        """Load the current version. The page connects again by itself."""
+        if autostart is None or not await asyncio.to_thread(in_background):
+            raise HTTPException(409, "CGD läuft gerade nicht im Hintergrund.")
+        if orchestrator.is_busy:
+            raise HTTPException(409, "Bitte warte, bis die laufende Antwort fertig ist.")
+        with _problems():
+            await asyncio.to_thread(autostart.restart)
+        return {"restarts": True}
 
     @app.post("/api/files", dependencies=protected)
     async def add_file(request: Request, name: str) -> dict[str, str]:

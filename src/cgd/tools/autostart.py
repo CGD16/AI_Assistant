@@ -66,6 +66,12 @@ class Autostart:
     def is_on(self) -> bool:
         return self._file.is_file() and self._ask("is-enabled", UNIT)[0]
 
+    @property
+    def is_this(self) -> bool:
+        """Whether this very process is the service in the background."""
+        is_known, process = self._ask("show", "--property=MainPID", "--value", UNIT)
+        return is_known and process == str(os.getpid())
+
     def turn_on(self) -> None:
         """Also starts it. If another service is running, it waits until that one ends."""
         try:
@@ -80,8 +86,7 @@ class Autostart:
         """Also ends it, unless this is the very process that the user is talking to."""
         if not self._file.is_file():
             return
-        is_own = self._ask("show", "--property=MainPID", "--value", UNIT)[1] == str(os.getpid())
-        self._do("disable", *([] if is_own else ["--now"]), UNIT)
+        self._do("disable", *([] if self.is_this else ["--now"]), UNIT)
         try:
             self._file.unlink()
         except OSError as e:
@@ -92,7 +97,8 @@ class Autostart:
         """After an update, as the old version would go on otherwise."""
         if not self.is_on:
             raise ToolError("Der Autostart ist ausgeschaltet.")
-        self._do("restart", UNIT)
+        # Whoever waits for its own end would wait in vain.
+        self._do("restart", *(["--no-block"] if self.is_this else []), UNIT)
 
     def _do(self, *arguments: str) -> None:
         is_done, text = self._ask(*arguments)

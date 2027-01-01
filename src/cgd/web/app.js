@@ -696,6 +696,7 @@ window.addEventListener("blur", reportFocus);
 function connect() {
   socket = new WebSocket(`ws://${location.host}/ws`);
   socket.onopen = () => {
+    if (restartTimer) return void reloadPage();
     retryDelay = 500;
     $("offline").hidden = true;
     attachFromAddress();
@@ -1600,6 +1601,34 @@ $("settings-open").addEventListener("click", () => openSettings());
 function showAutostart(state) {
   $("background").hidden = !state?.is_possible;
   $("autostart").checked = Boolean(state?.is_on);
+  $("restart-row").hidden = !state?.can_restart;
+}
+
+// The service ends and comes back, and with it the newest version of this page.
+const RESTART_MS = 30_000;
+let restartTimer = null;
+function showRestart(isRunning, problem = "") {
+  clearTimeout(restartTimer);
+  restartTimer = null;
+  $("restart").disabled = isRunning;
+  $("restart").textContent = isRunning ? "Startet neu …" : "Neu starten";
+  $("settings-error").textContent = problem;
+}
+
+$("restart").addEventListener("click", async () => {
+  showRestart(true);
+  restartTimer = setTimeout(() => showRestart(false,
+    "CGD ist noch nicht wieder da. „journalctl --user -u cgd“ im Terminal zeigt den Grund."), RESTART_MS);
+  try {
+    const response = await fetch("/api/autostart/restart", { method: "POST" });
+    if (!response.ok) showRestart(false, (await response.json()).detail);
+  } catch { /* it may have ended before it could answer */ }
+});
+
+const DRAFT = "draft";
+function reloadPage() {
+  sessionStorage.setItem(DRAFT, $("input").value);
+  location.reload();
 }
 
 $("autostart").addEventListener("change", async () => {
@@ -2136,5 +2165,8 @@ document.addEventListener("keyup", (event) => {
   if (event.key === "F9" && keyDownAt && Date.now() - keyDownAt > 600 && recording) stopRecording(true);
 });
 
+const draft = sessionStorage.getItem(DRAFT); // written before a restart
+sessionStorage.removeItem(DRAFT);
+if (draft) setInput(draft);
 updateControls();
 connect();

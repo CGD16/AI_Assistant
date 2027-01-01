@@ -62,6 +62,16 @@ def test_does_not_end_the_service_that_the_user_is_talking_to(tmp_path: Path):
     assert f"disable {UNIT}" in systemd.calls and not autostart.is_on
 
 
+def test_restarts_itself_without_waiting_for_its_own_end(tmp_path: Path):
+    systemd = Systemd()
+    autostart = Autostart(tmp_path, systemd)
+    autostart.turn_on()
+    assert not autostart.is_this
+    systemd.main_process = os.getpid()
+    autostart.restart()
+    assert autostart.is_this and systemd.calls[-1] == f"restart --no-block {UNIT}"
+
+
 def test_problems_are_told(tmp_path: Path):
     systemd = Systemd()
     systemd.refuses = "enable"

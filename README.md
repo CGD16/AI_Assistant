@@ -521,7 +521,7 @@ CGD can start after login and run without a window, so that [reminders and sched
 |---|---|
 | `python cgd.py autostart on` | Turns it on, and starts CGD in the background at once |
 | `python cgd.py autostart off` | Turns it off, and ends CGD in the background at once |
-| `python cgd.py autostart restart` | Loads the current version, after every update or change of the code |
+| `python cgd.py autostart restart` | Loads the current version, after every update or change of the code. *Neu starten* below the switch does the same |
 | `python cgd.py autostart` | Shows whether it is on |
 
 What changes:
@@ -533,7 +533,7 @@ What changes:
 
 What to keep in mind:
 
-- **After every update or change of the code**, run `python cgd.py autostart restart`. Otherwise the old version goes on. The same applies wherever this README says to restart CGD.
+- **After every update or change of the code**, click *Neu starten* or run `python cgd.py autostart restart`. Otherwise the old version goes on. The same applies wherever this README says to restart CGD. The button only appears while CGD runs in the background. While an answer is running, it does nothing and says so. The window connects again by itself, with the same conversation and the text you were writing; files added to it have to be added again.
 - **Before the first scheduled briefing**, click *Geplant → Jetzt ausführen* once. GNOME may ask again whether CGD may see and operate the screen, because the service is a different program to it. At 8 in the morning, the briefing would be stuck there.
 - **The switch in the app** turns it off for the next login. If CGD is running in the background, it goes on until you log out.
 - Settings belong in `~/.config/cgd/config.toml`, because environment variables of a terminal do not apply to the service.

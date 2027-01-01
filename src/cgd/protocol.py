@@ -342,6 +342,7 @@ class AutostartView(Wire):
 
     is_possible: bool
     is_on: bool
+    can_restart: bool  # the page is connected to the service in the background
 
 
 class PauseSwitch(Wire):

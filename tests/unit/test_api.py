@@ -1,4 +1,5 @@
 import asyncio
+import os
 import stat
 import threading
 import time
@@ -131,10 +132,11 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         chats=ChatSearch(store, FakeEmbedder(is_installed=False)),
         schedule=schedule,
         scheduler=Scheduler(orchestrator, schedule, actions, silent, lambda: "free"),
-        autostart=Autostart(tmp_path / "systemd", Systemd()),
+        autostart=Autostart(tmp_path / "systemd", systemd := Systemd()),
     )
     app.state.prepared = prepared
     app.state.schedule = schedule
+    app.state.systemd = systemd
     app.state.control = control
     with TestClient(app, base_url=ORIGIN) as client:
         yield client
@@ -660,8 +662,28 @@ def test_autostart_is_switched_only_by_the_user(
     assert client.get("/api/autostart", headers=BEARER).json()["is_on"] is False
     for is_on in (True, False):
         changed = client.put("/api/autostart", json={"is_on": is_on}, headers=BEARER)
-        assert changed.json() == {"is_possible": True, "is_on": is_on}
+        assert changed.json() == {"is_possible": True, "is_on": is_on, "can_restart": False}
     control = cast(ControlTools, cast(FastAPI, client.app).state.control)
     control._last_use = time.monotonic()  # pyright: ignore[reportPrivateUsage]
     own = client.put("/api/autostart", json={"is_on": True}, headers=BEARER)
     assert own.status_code == 409  # CGD could have clicked there itself
+
+
+def test_restart_only_in_the_background_and_without_cutting_off_an_answer(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(Autostart, "is_possible", True)
+    state = cast(FastAPI, client.app).state
+    systemd = cast(Systemd, state.systemd)
+    path = "/api/autostart/restart"
+    client.put("/api/autostart", json={"is_on": True}, headers=BEARER)
+    assert client.post(path).status_code == 401
+    assert client.post(path, headers=BEARER).status_code == 409  # belongs to a window
+    systemd.main_process = os.getpid()
+    assert client.get("/api/autostart", headers=BEARER).json()["can_restart"] is True
+    with monkeypatch.context() as busy:
+        busy.setattr(Orchestrator, "is_busy", True)
+        assert "Antwort" in client.post(path, headers=BEARER).json()["detail"]
+    assert not any(call.startswith("restart") for call in systemd.calls)
+    assert client.post(path, headers=BEARER).status_code == 200
+    assert systemd.calls[-1].startswith("restart --no-block")
