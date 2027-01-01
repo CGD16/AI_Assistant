@@ -50,6 +50,7 @@ packages = ["src/cgd"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests/evals"]
 addopts = "-m 'not gpu and not network and not memory'"
 markers = [
     "gpu: needs a running Ollama server with the configured model",
@@ -69,7 +70,7 @@ typeCheckingMode = "strict"
 venvPath = "."
 venv = ".venv"
 # Not the project folder itself, where cgd.py would be found instead of the package.
-executionEnvironments = [{ root = "src" }, { root = "tests", extraPaths = ["src"] }]
+executionEnvironments = [{ root = "src" }, { root = "tests", extraPaths = ["src", "tests/evals"] }]
 
 [tool.importlinter]
 root_package = "cgd"

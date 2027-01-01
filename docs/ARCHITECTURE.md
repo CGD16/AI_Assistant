@@ -1417,6 +1417,13 @@ task 01JH... "Compare NAS systems"                              41.2 s
 | Repeated tool calls | Repair count, tool result text | Unclear error message or tool description |
 | Wrong answer about the past | Retrieval scores | Not found (retrieval) or found but ignored (prompt) |
 
+**Implemented: evaluation of the model** (`tests/evals/`). Every task gets a world of its own (`assistant.py`): a temporary home directory, a database, a few fixed pages instead of the internet (`internet.py`), and `Computer`, a `FakeDesktop` whose windows are drawn, read with OCR and react to input (`computer.py`). Orchestrator, policy, tools and prompts are the real ones, and the model is the one of the user.
+
+- A task (`tasks.py`) consists of messages, a start state and checks of the end state. A scripted model that does nothing must not solve any of them, which `tests/unit/test_evals.py` checks.
+- "Seen" means everything that was sent to the model, not what is saved of a step, so that a leaked secret is noticed even if it is not in the answer.
+- Runs are saved as JSON with commit, model and a fingerprint of prompts, tool schemas and model settings (`report.py`). They are compared with a permutation test that exchanges attempts only within a task, because the same tasks are easier or harder in both runs, and the runs may have different numbers of attempts.
+- There is no fixed seed. It would only hide the variation: every change of the prompt draws new numbers anyway.
+
 **Replay.** Because model responses and tool results are recorded as steps, a failed task can be replayed with a fake model. That makes orchestration errors reproducible without the GPU.
 
 ### 16.3 Reliability rules

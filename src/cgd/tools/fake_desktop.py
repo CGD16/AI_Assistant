@@ -46,7 +46,7 @@ class FakeDesktop:
     def add(self, app: str, title: str, **more: Any) -> int:
         """Open a window on top of the others, and return its id."""
         self.windows_open = self.windows_open or []
-        number = 700 + len(self.windows_open)
+        number = 1 + max((w["id"] for w in self.windows_open), default=699)
         window: dict[str, Any] = {
             "id": number, "parent": 0, "app_id": app, "app": app, "pid": 0, "title": title,
             "workspace": 1, "monitor": 1, "box": [0, 0, 900, 500], "layer": number, "used": 0,

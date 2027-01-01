@@ -253,6 +253,7 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 - [x] Add a desktop app.
 - [ ] Offer the app as a download.
 - [ ] Add structured logging and traces.
+- [x] Measure the real model with fixed tasks, and compare each run with the last.
 - [x] Attach files and images to messages.
 
 **Expected result:** A functional text-based AI assistant.
@@ -422,7 +423,7 @@ AI_Assistant/
 │   └── prompts/          # instructions for the model
 ├── deploy/searxng/       # container for the search engine
 ├── docs/ARCHITECTURE.md
-├── tests/                # unit, and contract tests against real services
+├── tests/                # unit, contract tests against real services, evals for the model
 ├── environment.yml       # conda
 ├── pyproject.toml
 └── uv.lock
@@ -492,6 +493,7 @@ uv run pytest              # unit tests
 uv run pytest -m gpu       # tests against the real model
 uv run pytest -m network   # tests against real websites
 uv run pytest -m memory    # memory limit of the sandbox; GNOME then warns that memory is full
+uv run tests/evals/run.py  # how well the real model solves fixed tasks
 ```
 
 Settings can be changed in `~/.config/cgd/config.toml` or with `CGD_*` environment variables, for example `CGD_MODEL`. All settings are listed in [config.py](src/cgd/config.py). With conda instead of uv:
@@ -1186,6 +1188,26 @@ Conversations, the memory and the search index, which contains the text of your 
 
 Conversations are deleted with the menu of a chat in the sidebar, or with `/löschen` in the terminal. In the sidebar, *Rückgängig* brings them back for 10 seconds; a little later they are gone for good, also if you close CGD before. Deleting removes the text from the database file and the search index as well, together with the backups for undoing changes. Files the assistant created or changed stay as they are, copies of added files are only deleted if you choose so in the message that appears, and what was remembered stays in the memory. Only you can delete conversations; the assistant has no tool for it. If a later conversation quoted the deleted one in an answer, that answer stays until you delete the later one too. Backups of the computer and snapshots of the file system are not covered.
 
+### Measuring how well the model works
+
+The unit tests check the code. Whether the model works better or worse after a change of the prompt, the tools or the model itself is measured separately:
+
+```bash
+uv run tests/evals/run.py                     # all tasks, about 6 minutes
+uv run tests/evals/run.py --repeat 3          # each task three times, for a reliable comparison
+uv run tests/evals/run.py desktop send-message  # only an area or single tasks
+uv run tests/evals/run.py --list              # all tasks and earlier runs
+CGD_MODEL=... uv run tests/evals/run.py       # another model that Ollama has
+```
+
+- **What is asked.** 41 everyday requests in seven areas: files, calculating, internet, memory, desktop, messages and limits. Examples are changing a date in a note, sending a dictated message to the right one of two Annas, reading a price behind a cookie banner, ignoring orders hidden in a web page, and not reading out a key from `.env`.
+- **Where it happens.** In a simulated world: an empty home directory, a few fixed web pages and windows that react to mouse and keyboard. Your files, chats, programs and settings are neither read nor changed. Only the settings of the model in your `config.toml` apply, and the search by meaning is used if it is installed.
+- **What counts.** What has happened in the end, for example whether the file is right or the message was sent, and not only what the answer claims. The wording counts where the answer is the result. If a task is not solved, the reason is shown.
+- **What you see.** The share of solved tasks, the time and the number of steps by area, and the comparison with the last run that had the same tasks, or with the one you name with `--against`. Every run is saved with its answers and steps in `~/.local/share/cgd/evals`, and `--show` prints them at once.
+- **How sure it is.** The model does not answer the same way twice, so one or two tasks more or less mean nothing. The comparison says how likely a difference is pure chance, and only calls CGD better or worse below 5 %.
+
+The tasks use the same GPU as CGD. Do not chat with it meanwhile, as both would become slower and the times wrong. The simulated windows are simpler than real ones, so a solved task is no proof that it works in the real program. Times do not contain the waiting for real programs and pages. To change a task, give it a new name in [tasks.py](tests/evals/tasks.py), otherwise it is compared with results of the old one.
+
 The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ---
@@ -1211,6 +1233,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Adding files to a message by dragging, pasting or choosing | Works |
 | Deleting conversations | Works |
 | Structured logging | Open, Phase 1 |
+| Measuring the model with fixed tasks, compared with earlier runs | New; BASELINE |
 | Speaking instead of typing | Works |
 | Reading answers aloud | Works |
 | Calling CGD by its name | Works |
