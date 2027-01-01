@@ -252,7 +252,7 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 - [x] Add a web interface.
 - [x] Add a desktop app.
 - [ ] Offer the app as a download.
-- [ ] Add structured logging and traces.
+- [x] Add structured logging and traces.
 - [x] Measure the real model with fixed tasks, and compare each run with the last.
 - [x] Attach files and images to messages.
 
@@ -489,6 +489,7 @@ Other commands:
 ```bash
 uv run cgd web             # chat in the browser, http://localhost:8765
 uv run cgd                 # chat in the terminal, /hilfe lists the commands
+uv run cgd trace           # how the last answers came about, and what failed
 uv run pytest              # unit tests
 uv run pytest -m gpu       # tests against the real model
 uv run pytest -m network   # tests against real websites
@@ -1188,6 +1189,20 @@ Conversations, the memory and the search index, which contains the text of your 
 
 Conversations are deleted with the menu of a chat in the sidebar, or with `/löschen` in the terminal. In the sidebar, *Rückgängig* brings them back for 10 seconds; a little later they are gone for good, also if you close CGD before. Deleting removes the text from the database file and the search index as well, together with the backups for undoing changes. Files the assistant created or changed stay as they are, copies of added files are only deleted if you choose so in the message that appears, and what was remembered stays in the memory. Only you can delete conversations; the assistant has no tool for it. If a later conversation quoted the deleted one in an answer, that answer stays until you delete the later one too. Backups of the computer and snapshots of the file system are not covered.
 
+### Finding out what went wrong
+
+CGD writes a log while it runs. It shows where the time went and which step failed:
+
+```bash
+python cgd.py trace             # the last answers, with number, duration and errors
+python cgd.py trace 42          # every step of answer 42
+python cgd.py trace --errors    # all errors, grouped by kind
+```
+
+- **What is recorded.** Each request to the model with its time, tokens and waiting for the GPU, each tool with duration, result and error code, what needed your approval and how long that took, dictated recordings, and errors with the lines of code they come from.
+- **What is not.** Your questions, answers, file contents, names of files, addresses and what was typed. Only numbers, fixed names and error codes are saved, and of every other text only its length. Messages of errors are left out too, as they can quote a file.
+- **Where.** In `~/.local/share/cgd/logs/cgd.jsonl`, one JSON object per line. Only you can read the files, the assistant cannot. At most five files of 2 MB are kept, then the oldest one is deleted. The entries stay when you delete a conversation, but do not tell what it was about.
+
 ### Measuring how well the model works
 
 The unit tests check the code. Whether the model works better or worse after a change of the prompt, the tools or the model itself is measured separately:
@@ -1232,7 +1247,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | App as a download | Open, for now started with `python cgd.py` |
 | Adding files to a message by dragging, pasting or choosing | Works |
 | Deleting conversations | Works |
-| Structured logging | Open, Phase 1 |
+| Structured log and `trace` command | New, tried with the real model |
 | Measuring the model with fixed tasks, compared with earlier runs | New, tried with the real model |
 | Speaking instead of typing | Works |
 | Reading answers aloud | Works |

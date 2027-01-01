@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Generator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, replace
@@ -19,6 +20,7 @@ from cgd.api.auth import COOKIE, Auth
 from cgd.api.gpu import read_gpu
 from cgd.api.trash import Trash
 from cgd.config import Settings
+from cgd.domain import telemetry
 from cgd.domain.errors import RequestError, SpeechError, StorageError, ToolError
 from cgd.domain.models import Fact, SessionChange, SessionInfo
 from cgd.orchestrator.service import Orchestrator
@@ -364,8 +366,16 @@ def create_app(
             recording += chunk
             if len(recording) > (MAX_SECONDS + 1) * SAMPLE_RATE * 2:
                 raise HTTPException(413, "Die Aufnahme ist zu lang.")
+        start = time.monotonic()
         try:
-            return {"text": await asyncio.to_thread(speech.transcribe, bytes(recording))}
+            text = await asyncio.to_thread(speech.transcribe, bytes(recording))
+            telemetry.note(
+                "speech.heard",
+                seconds=time.monotonic() - start,
+                audio_s=len(recording) / SAMPLE_RATE / 2,
+                chars=len(text),
+            )
+            return {"text": text}
         except SpeechError as e:
             raise HTTPException(409, str(e)) from e
 

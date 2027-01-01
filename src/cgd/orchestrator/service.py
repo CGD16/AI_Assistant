@@ -14,6 +14,7 @@ from typing import Any, Literal
 
 from cgd import protocol as p
 from cgd.config import Settings
+from cgd.domain import telemetry
 from cgd.domain.approvals import spoken_answer
 from cgd.domain.briefing import asks_for_briefing, in_next_week, instructions, names_one_of
 from cgd.domain.claims import (
@@ -351,6 +352,7 @@ class _Running:
     condensed: set[int] = field(default_factory=set[int])  # steps whose results were shortened
     start: float = field(default_factory=time.monotonic)
     first_text_s: float | None = None
+    waited_s: float = 0  # for answers of the user
     stats: p.Stats | None = None
     finished: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task[None] | None = None
@@ -857,6 +859,16 @@ class Orchestrator:
         A larger task is a loop of its own around that: plan, execute, judge every round, and go
         on until no goal is open. `question` is the one it began with, also after "weiter".
         """
+        # Everything that is started from here on belongs to this answer.
+        telemetry.current_task.set(running.ref.turn_id)
+        telemetry.note(
+            "task.start",
+            session=running.ref.session_id,
+            profile=profile,
+            messages=len(context),
+            context_tokens=cost(context),
+            is_agent=running.is_agent,
+        )
         trace = Trace(running.ref.session_id, datetime.now(UTC), running.view.question)
         running.trace = trace
         known = context  # the plan is no evidence
@@ -1080,7 +1092,7 @@ class Orchestrator:
             work = asyncio.to_thread(self._toolbox.execute, action, _no_undo, _never)
             output = await asyncio.wait_for(work, READ_TIMEOUT_S)
         except (ToolError, StorageError, TimeoutError) as e:
-            log.info("A new file could not be read back: %s", type(e).__name__)
+            telemetry.note("read_back.failed", level=logging.WARNING, error=e)
             return False
         return bool(output.images) or is_same(content, output.text)
 
@@ -1142,7 +1154,7 @@ class Orchestrator:
                     if isinstance(event, TextDelta):
                         text += event.text
         except (ModelError, TimeoutError) as e:
-            log.info("An internal question was not answered: %s", type(e).__name__)
+            telemetry.note("internal_question.failed", level=logging.WARNING, error=e)
             text = ""
         return text, time.monotonic() - start
 
@@ -1206,10 +1218,28 @@ class Orchestrator:
 
     async def _run_step(self, running: _Running, step: Step) -> Step:
         """Validate, authorise and execute one call. Every outcome becomes a result."""
-        step = await self._try_step(running, step, is_first=True)
-        if step.code == FOCUS_UNKNOWN and step.state is StepState.RUNNING:
-            # The program is open, but does not tell. Knowing that, it is judged once more.
-            step = await self._try_step(running, replace(step, code=""), is_first=False)
+        start, waited = time.monotonic(), running.waited_s
+        # The model can also ask for something that does not exist, with any text as its name.
+        is_known = any(schema.name == step.call.name for schema in self._toolbox.schemas)
+        tool = step.call.name if is_known else "unknown"
+        state = "cancelled"
+        try:
+            step = await self._try_step(running, step, is_first=True)
+            if step.code == FOCUS_UNKNOWN and step.state is StepState.RUNNING:
+                # The program is open, but does not tell. Knowing that, it is judged once more.
+                step = await self._try_step(running, replace(step, code=""), is_first=False)
+            state = step.state.value
+        finally:
+            waited = running.waited_s - waited
+            telemetry.note(
+                "tool",
+                tool=tool,
+                state=state,
+                code=step.code or None,
+                seconds=time.monotonic() - start - waited,
+                waited_s=waited or None,
+                result_chars=len(step.result),
+            )
         if step.state is StepState.INTERRUPTED:
             # The situation has changed, so an old "no" does not answer the next question.
             running.refused.clear()
@@ -1252,6 +1282,14 @@ class Orchestrator:
             exposure = replace(exposure, grant=grant, sent=running.sent)
             exposure = replace(exposure, is_unsure=_is_unsure(running.steps))
             decision = self._policy.decide(action, exposure)
+            if decision.outcome != "allow":
+                telemetry.note(
+                    "policy",
+                    tool=call.name,
+                    outcome=decision.outcome,
+                    risk=action.risk.name.lower(),
+                    plugin=decision.plugin or None,
+                )
             if decision.is_sensitive:
                 step = replace(step, is_sensitive=True)
                 action = replace(action, is_sensitive=True)
@@ -1294,7 +1332,15 @@ class Orchestrator:
                 asked_at=time.monotonic(),
             )
             step = self._put_step(running, step, StepState.WAITING)
+            asked = time.monotonic()
             answer = await self._ask(running, step)
+            running.waited_s += time.monotonic() - asked
+            telemetry.note(
+                "approval",
+                tool=call.name,
+                decision="expired" if answer.is_expired else answer.decision,
+                seconds=time.monotonic() - asked,
+            )
             if answer.decision == "deny":
                 if not answer.is_expired:
                     running.refused.add(key)
@@ -1503,11 +1549,11 @@ class Orchestrator:
         self._publish(running.ref.session_id, event)
 
     def _finish(self, running: _Running, task: asyncio.Task[None]) -> None:
-        state = TaskState.COMPLETED
+        state, failure = TaskState.COMPLETED, ""
         if task.cancelled():
             state = TaskState.CANCELLED
         elif error := task.exception():
-            state = TaskState.FAILED
+            state, failure = TaskState.FAILED, type(error).__name__
             if isinstance(error, (ModelError, StorageError)):
                 running.notices.append(str(error))
             else:
@@ -1519,6 +1565,19 @@ class Orchestrator:
         if state is not TaskState.CANCELLED or not running.is_held:
             self._release(running)
         text = running.view.text
+        telemetry.note(
+            "task.end",
+            task=running.ref.turn_id,
+            level=logging.WARNING if failure else logging.INFO,
+            state=state,
+            failure=failure or None,
+            seconds=time.monotonic() - running.start,
+            first_text_s=running.first_text_s,
+            waited_s=running.waited_s or None,
+            steps=len(running.steps),
+            notices=len(running.notices),
+            answer_chars=len(text),
+        )
         knows = _knows_secrets(running)
         if running.trace and running.trace.entries and not knows:
             self._traces.append(running.trace)

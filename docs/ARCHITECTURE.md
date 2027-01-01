@@ -985,7 +985,7 @@ Versions are the current PyPI releases on 2026-12-28 **[S]**. Commit the `uv.loc
 | API | FastAPI 0.169 | WebSocket, REST | Typed, asynchronous, familiar | – | Litestar | Minimal | Low | Phase 1 |
 | Schemas | Pydantic 2.14, pydantic-settings | Validation, configuration, tool schemas | One definition for all three | – | msgspec | Minimal | Low | Phase 1 |
 | Storage | SQLite (WAL), SQLAlchemy Core 2.1, Alembic | All state | No server, simple backup | One writer at a time | PostgreSQL | Disk | Low | Phase 1 |
-| Logging | structlog | JSON logs | Context binding | – | stdlib | Minimal | Low | Phase 1 |
+| Logging | stdlib `logging` | JSON logs | No dependency | Context by hand | structlog | Minimal | Low | Phase 1 |
 | Sandbox | bubblewrap + `systemd-run --user` | Isolation, resource limits | Installed; no daemon | Profiles need care | Podman | Minimal | Medium | Phase 2 |
 | Web reading | httpx, trafilatura | Fetch, extract | No browser needed for most pages | No JavaScript | Playwright | Minimal | Low | Phase 2 |
 | Search | SearXNG (self-hosted) behind a port | Web search | No API key | Engines may block it | A paid search API | Container | Medium | Phase 2 |
@@ -1416,6 +1416,13 @@ task 01JH... "Compare NAS systems"                              41.2 s
 | Long pause, idle GPU | `gpu.wait`, tool span | Lock held or slow tool |
 | Repeated tool calls | Repair count, tool result text | Unclear error message or tool description |
 | Wrong answer about the past | Retrieval scores | Not found (retrieval) or found but ignored (prompt) |
+
+**Implemented: log and traces** (`domain/telemetry.py`, `storage/log_file.py`, `storage/trace.py`). It is simpler than the design above in these points:
+
+- `telemetry.note(event, **fields)` uses `logging` of the standard library, so there is no structlog. A context variable carries the number of the answer into tasks and threads.
+- Only JSON lines in `<data_dir>/logs`, which the assistant may not read, and nothing in SQLite. There are single events with a duration instead of nested spans.
+- Privacy does not depend on the caller: the formatter lets through numbers and names that look like identifiers. Of other texts it saves the length, of errors the kind, the code and the places.
+- Recorded are the events `service.*`, `model.loaded`, `task.start`, `model`, `policy` (unless it allows), `approval`, `tool`, `task.end`, `speech.heard` and every warning. GPU temperature, scores of the search and the steps of reading aloud are still missing, as is full prompt capture.
 
 **Implemented: evaluation of the model** (`tests/evals/`). Every task gets a world of its own (`assistant.py`): a temporary home directory, a database, a few fixed pages instead of the internet (`internet.py`), and `Computer`, a `FakeDesktop` whose windows are drawn, read with OCR and react to input (`computer.py`). Orchestrator, policy, tools and prompts are the real ones, and the model is the one of the user.
 

@@ -148,6 +148,7 @@ def verdict(old: Run, new: Run) -> str:
         lines.append(f"CGD arbeitet messbar {word} (Zufall: {100 * found.chance:.0f} %).")
     else:
         lines.append(
-            f"Das kann Zufall sein ({100 * found.chance:.0f} %). Genauer wird es mit --repeat 3."
+            f"Das kann Zufall sein ({100 * found.chance:.0f} %). Genauer wird es mit mehr "
+            "Versuchen, zum Beispiel --repeat 5."
         )
     return "\n".join(lines)

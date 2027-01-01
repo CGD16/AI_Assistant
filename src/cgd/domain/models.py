@@ -77,6 +77,8 @@ class Finished:
     prompt_tokens: int
     output_tokens: int
     tokens_per_second: float
+    load_s: float = 0  # until the model was in memory
+    read_s: float = 0  # until it had read what it did not know yet
 
 
 ModelEvent = TextDelta | ThinkingDelta | ThinkingStopped | ToolCallRequested | Finished

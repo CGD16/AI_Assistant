@@ -23,6 +23,7 @@ from cgd.api.server import create_app
 from cgd.clients.connection import Service, ServiceError
 from cgd.clients.terminal import Terminal
 from cgd.config import USER_CONFIG, Settings
+from cgd.domain import telemetry
 from cgd.domain.errors import ModelError, SpeechError, StorageError
 from cgd.llm.embedding import LocalEmbedder
 from cgd.llm.gateway import ModelGateway
@@ -33,6 +34,8 @@ from cgd.policy.files import FileScope, display, outermost
 from cgd.policy.plugins import RECALL, Plugins
 from cgd.speech.recognition import SpeechRecognizer
 from cgd.speech.synthesis import SpeechSynthesizer
+from cgd.storage import trace
+from cgd.storage.log_file import entries, logging_to
 from cgd.storage.store import SqliteStore
 from cgd.tools.action_log import ActionLog
 from cgd.tools.attachments import Attachments
@@ -105,6 +108,13 @@ def serve(
 ) -> None:
     """Run the service until it is interrupted."""
     listener = _listen(settings.port)
+    with logging_to(settings.data_dir / "logs"):
+        _serve(settings, listener, open_browser=open_browser, stop_with_parent=stop_with_parent)
+
+
+def _serve(
+    settings: Settings, listener: socket.socket, *, open_browser: bool, stop_with_parent: bool
+) -> None:
     store = SqliteStore(settings.data_dir)
     try:
         model = OllamaModel(settings)
@@ -176,7 +186,11 @@ def serve(
             _browse(url)
         if stop_with_parent:
             threading.Thread(target=_stop_at_end_of_input, args=(server,), daemon=True).start()
+        telemetry.note(
+            "service.start", model=settings.model, context_tokens=settings.context_tokens
+        )
         server.run(sockets=[listener])
+        telemetry.note("service.stop")
     except KeyboardInterrupt:
         pass
     finally:
@@ -250,6 +264,15 @@ def _running_service(settings: Settings) -> Generator[Service]:
             process.kill()
 
 
+def _show_trace(settings: Settings, number: int | None, *, only_errors: bool) -> None:
+    """Works with and without the service, as it only reads the log file."""
+    found = entries(settings.data_dir / "logs")
+    if only_errors:
+        print(trace.errors(found))
+    else:
+        print(trace.overview(found) if number is None else trace.details(found, number))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="cgd", description="Dein persönlicher Assistent")
     commands = parser.add_subparsers(dest="command", metavar="")
@@ -258,10 +281,16 @@ def main() -> None:
     commands.add_parser("web", help="Weboberfläche starten und im Browser öffnen")
     commands.add_parser("get-speech", help="Modelle für Spracheingabe und Vorlesen laden")
     commands.add_parser("get-search", help="Modell für die Suche nach Bedeutung laden")
+    traces = commands.add_parser("trace", help="zeigen, wie die letzten Antworten abliefen")
+    traces.add_argument("number", nargs="?", type=int, help="Nummer einer Antwort")
+    traces.add_argument("--errors", action="store_true", help="alle Fehler, nach Art")
     background = commands.add_parser("serve", help="nur den Dienst starten")
     background.add_argument("--stop-with-parent", action="store_true", help=argparse.SUPPRESS)
     arguments = parser.parse_args()
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    for handler in logging.getLogger().handlers:
+        # Notes are only for the log file.
+        handler.addFilter(lambda record: record.name != telemetry.log.name)
 
     try:
         settings = Settings()
@@ -281,6 +310,8 @@ def main() -> None:
                     _browse(service.login_url())
                 else:
                     serve(settings, open_browser=True)
+            case "trace":
+                _show_trace(settings, arguments.number, only_errors=arguments.errors)
             case "get-speech":
                 install_speech(settings)
             case "get-search":

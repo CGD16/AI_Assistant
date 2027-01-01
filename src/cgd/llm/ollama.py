@@ -2,12 +2,14 @@ import asyncio
 import base64
 import json
 import logging
+import time
 from collections.abc import AsyncGenerator
 from typing import Any
 
 import httpx
 
 from cgd.config import Settings
+from cgd.domain import telemetry
 from cgd.domain.errors import ModelError, ModelNotFound, ModelTimeout, ModelUnavailable
 from cgd.domain.models import (
     ChatRequest,
@@ -87,6 +89,7 @@ class OllamaModel:
 
         If it ended up on the processor, it is loaded once more: by now, the memory may be free.
         """
+        start = time.monotonic()
         try:
             await self._load(keep_alive=-1)
             share = await self.gpu_share()
@@ -96,6 +99,8 @@ class OllamaModel:
                 share = await self.gpu_share()
             if share is not None and share < WHOLE:
                 log.warning("Only %.0f %% of the model is on the GPU.", share * 100)
+            seconds = time.monotonic() - start
+            telemetry.note("model.loaded", model=self._settings.model, gpu=share, seconds=seconds)
         except (httpx.HTTPError, ModelError) as e:
             log.warning("The model was not loaded in advance: %s", e)
 
@@ -194,6 +199,8 @@ def _events(chunk: dict[str, Any]) -> list[ModelEvent]:
                 prompt_tokens=chunk.get("prompt_eval_count", 0),
                 output_tokens=tokens,
                 tokens_per_second=tokens / seconds if seconds else 0,
+                load_s=chunk.get("load_duration", 0) / 1e9,
+                read_s=chunk.get("prompt_eval_duration", 0) / 1e9,
             )
         )
     return events
