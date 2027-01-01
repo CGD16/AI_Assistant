@@ -85,7 +85,7 @@ CONTENTS = re.compile(
     re.IGNORECASE,
 )
 # Afterwards, a program is only open.
-OPENING = frozenset({"open_app", "open_apps", "switch_to_app", "focus_window"})
+OPENING = frozenset({"open_app", "open_apps", "open_settings", "switch_to_app", "focus_window"})
 
 
 # "GNOME lässt das nicht zu" is only an answer after everything was tried.
@@ -95,17 +95,33 @@ _CANNOT = (
     r"|can.?not|can.t|prevents?|restrict\w*)"
 )
 BLAMES = re.compile(
-    rf"\bsystem-?\s?(?:be|ein)schränkung|\b{_SYSTEM}\b[^.!?\n]{{0,120}}\b{_CANNOT}\b|\b{_CANNOT}\b[^.!?\n]{{0,120}}\b{_SYSTEM}\b",
+    r"\bsystemkonfiguration"
+    r"|\b(?:keinen?|nicht)\b[^.!?\n]{0,80}\b(?:system|geräte)?-?einstellung(?:en)?\b"
+    r"|\b(?:system|geräte)?-?einstellung(?:en)?\b[^.!?\n]{0,80}\b(?:nicht|keinen?)\b"
+    rf"|\bsystem-?\s?(?:be|ein)schränkung|\b{_SYSTEM}\b[^.!?\n]{{0,120}}\b{_CANNOT}\b|\b{_CANNOT}\b[^.!?\n]{{0,120}}\b{_SYSTEM}\b",
     re.IGNORECASE,
 )
 WINDOW_ORDER = re.compile(
     r"maximier|minimier|vollbild|full\s?screen|maximi[sz]e|vordergrund|nach vorn|bildschirmfüllend"
-    r"|\b(?:wechsle|wechsel|switch|hol|hole|bring|zeig|zeige)\b|\bfenster\b",
+    r"|\b(?:wechsle|wechsel|switch|hol|hole|bring|zeig|zeige)\b|\bfenster\b"
+    r"|lautstärke|lauter|leiser|stumm|helligkeit|heller|dunkler|wlan|wi-?fi|bluetooth|nachtlicht"
+    r"|nicht stören|energie|dark\s?mode|dunkelmodus|auflösung|skalierung|einstellung|setting"
+    r"|tastenkürzel|shortcut|volume|brightness|systempanel",
     re.IGNORECASE,
 )
 ASKS_WHY = re.compile(r"^\W*(?:warum|wieso|weshalb|was|wie|why|what|how)\b", re.IGNORECASE)
 REACHING = frozenset(
-    {"maximize_window", "arrange_windows", "switch_to_app", "focus_window", "open_app"}
+    {
+        "maximize_window",
+        "arrange_windows",
+        "switch_to_app",
+        "focus_window",
+        "open_app",
+        "open_settings",
+        "press_keys",
+        "click",
+        "drag",
+    }
 )
 
 

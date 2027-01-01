@@ -4,6 +4,7 @@ import re
 from dataclasses import replace
 
 from cgd.domain.briefing import only_reads_messages
+from cgd.domain.desktop_settings import PANEL, SYSTEM
 from cgd.domain.forbidden import MENTIONED
 from cgd.domain.grants import Grant
 from cgd.domain.models import Action, Control, Decision, Exposure
@@ -104,6 +105,50 @@ SYSTEM_KEYS = re.compile(r"(?:.*\+)?super(?:\+.*)?|ctrl\+alt\+.*|alt\+f[1238]|.*
 HARMLESS_SYSTEM_KEYS = frozenset(
     {"super+tab", "shift+super+tab", "super+up", "super+down", "super+left", "super+right"}
 )
+# What GNOME may do for a shortcut, by its own names. Everything else there ends the session, runs
+# a command, takes a picture of the screen or starts a program that is not known here.
+CALM = re.compile(
+    r"""
+    own | toggle-(?!on-all).* | (?:un)?maximize.* | minimize | raise.* | lower | show-desktop
+    | (?:switch|cycle|move)-(?:to-workspace|to-monitor|windows|applications|group|panels
+        |input-source).*
+    | begin-(?:move|resize) | activate-window-menu | close
+    | shift-overview.* | focus-active-notification | (?:screen|keyboard)-brightness.*
+    | rotate-video-lock | volume-.* | mic-mute | play(?:back-.*)? | pause | stop | next | previous
+    | magnifier.* | screenreader | on-screen-keyboard | (?:in|de)crease-text-size
+    | toggle-contrast | touchpad-.* | rfkill.* | battery-status | control-center | calculator
+    """,
+    re.VERBOSE,
+)
+ENDS = re.compile(
+    r"logout|shutdown|reboot|suspend|hibernate|power|screensaver|panel-run-dialog"
+    r"|switch-to-session.*"
+)
+# In the quick settings and the settings, these end the session or stop all work.
+SESSION = re.compile(
+    r"aus-?schalten|herunterfahren|neu\s?start|abmelden|bereitschaft|ruhezustand|\bsperren\b"
+    r"|benutzer\s+wechseln|power\s*off|shut\s*down|restart|log\s*out|suspend|hibernate"
+    r"|screen\s*lock|\block\b|switch\s+user",
+    re.IGNORECASE,
+)
+# In the settings, switches are harmless, but not what opens the computer to others, concerns
+# accounts, or cannot be taken back.
+OPENS_UP = re.compile(
+    r"""
+    remote\s+(?:login|desktop|control) | secure\s+shell | \bssh\b | fernzugriff | fernsteuer
+    | (?:desktop|file|media|screen)\s+sharing | (?:bildschirm|datei|medien)freigabe
+    | auto(?:matic|matische\ |-)?\s?(?:login|anmeldung) | administrator | systemverwalter
+    | passwor[dt] | fingerprint | fingerabdruck | sperrbildschirm | bildschirmsperre
+    | (?:automatic\s+)?screen\s+lock | device\s+security | (?:add|remove)\s+user
+    | benutzer\s+(?:hinzufügen|entfernen)
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
+FINAL_SETTINGS = re.compile(
+    r"lösch|entfern|zurücksetzen|vergessen|formatier|leeren|entsperr|install|delete|\bremove\b"
+    r"|\breset\b|\bforget\b|erase|\bempty\b|unlock|clear\s+history",
+    re.IGNORECASE,
+)
 # Programs that pass on what is typed to others.
 SENDING = frozenset({"browser", "mail", "calendar", "apps"})
 
@@ -175,7 +220,7 @@ def control(action: Action, wanted: Control, exposure: Exposure, plugins: Plugin
 
 def _touches_messages(wanted: Control, plugin: str, request: str) -> bool:
     """Whether an input could open or change a chat, although the user only asks what is new."""
-    if wanted.kind not in ("click", "keys", "text"):
+    if wanted.kind not in ("click", "keys", "text") or wanted.app in (SYSTEM, PANEL):
         return False
     is_untold = not wanted.window and plugin in ("", "browser")  # any page could be in front
     if not (is_untold or MESSENGERS.search(f"{wanted.app or wanted.assumed} {wanted.window}")):
@@ -233,6 +278,10 @@ def _final(action: Action, wanted: Control, exposure: Exposure) -> Decision | No
             return _ask_once("Damit geht verloren, was noch nicht gespeichert ist oder noch läuft.")
         if enters or (wanted.kind == "keys" and wanted.text not in SAFE_IN_QUESTION):
             return Decision("deny", UNSAVED)
+    if wanted.runs:
+        return _ask_once(f"Dieses Tastenkürzel führt einen Befehl aus: {wanted.runs}")
+    if wanted.app == PANEL or wanted.is_settings:
+        return _in_settings(wanted, request)
     if action.plugin == "terminal" and wanted.kind != "click":
         return _in_terminal(wanted, exposure)
     if wanted.kind == "text":
@@ -287,10 +336,35 @@ def _final(action: Action, wanted: Control, exposure: Exposure) -> Decision | No
     return None
 
 
+def _in_settings(wanted: Control, request: str) -> Decision | None:
+    """Sound, network, display and the like are everyday matters, and can be set back."""
+    if wanted.becomes_command:
+        said = f" {' '.join(request.casefold().split())} "
+        text = " ".join(wanted.text.casefold().split())
+        is_said = len(text) > 2 and re.search(rf"(?<!\w){re.escape(text)}(?!\w)", said)
+        if not is_said or is_final(wanted.text) or looks_final(wanted.text):
+            return _ask_once(
+                "Der Text kann zum Befehl eines Tastenkürzels werden. Er läuft dann bei jedem "
+                "Druck auf die Tasten, mit allen deinen Rechten."
+            )
+    if wanted.kind != "click":
+        return None
+    text = f"{wanted.text}\n{wanted.beside}"
+    if SESSION.search(wanted.text):
+        return _ask_once("Das beendet die Sitzung oder sperrt den Bildschirm.")
+    if wanted.is_settings and OPENS_UP.search(text):
+        return _ask_once("Das betrifft Konten, die Sperre oder den Zugriff von außen.")
+    if FINAL_SETTINGS.search(wanted.text):
+        return _ask_once("Dieser Klick könnte etwas auslösen, das sich nicht zurücknehmen lässt.")
+    return None
+
+
 def _in_terminal(wanted: Control, exposure: Exposure) -> Decision | None:
     """There, an input can run as a command, with all rights of the user."""
     if wanted.kind == "keys" and wanted.text in HARMLESS_IN_TERMINAL:
         return None
+    if wanted.kind == "keys" and CALM.fullmatch(wanted.triggers):
+        return None  # GNOME takes these before the terminal sees them
     if wanted.kind == "keys" and wanted.text in CLOSES - {"ctrl+q"}:
         return None  # for the window, not for what runs in it
     if wanted.kind == "text" and MENTIONED.search(wanted.text):
@@ -330,8 +404,15 @@ def refusal(wanted: Control, grant: Grant | None = None) -> str | None:
         )
     if wanted.kind == "keys":
         keys = wanted.text
-        if SYSTEM_KEYS.fullmatch(keys) and keys not in HARMLESS_SYSTEM_KEYS:
-            return f"{keys} ist gesperrt, weil es Programme startet oder die Sitzung beendet."
+        is_known = wanted.records or wanted.runs or CALM.fullmatch(wanted.triggers)
+        is_closed = SYSTEM_KEYS.fullmatch(keys) and keys not in HARMLESS_SYSTEM_KEYS
+        if ENDS.fullmatch(wanted.triggers) or (is_closed and not is_known):
+            return (
+                f"{keys} ist gesperrt, weil es die Sitzung beendet, Befehle oder unbekannte "
+                "Programme startet. Für Programme nimm open_app, für Einstellungen open_settings."
+            )
+    if wanted.kind == "text" and wanted.app == PANEL:
+        return "Im Systempanel gibt es nichts einzutippen. Zugangsdaten gibt der Nutzer selbst ein."
     return None
 
 

@@ -130,6 +130,12 @@ class Control:
     asks_to_save: bool = False  # the program shows a question about something unsaved
     is_drag: bool = False  # something is moved with the mouse
     loses: bool = False  # the click could answer it so that something is lost
+    triggers: str = ""  # what GNOME does for the keys, by its own name; "own": known to the user
+    runs: str = ""  # the command that the keys start, if the user has not seen it yet
+    is_settings: bool = False  # the program is the settings of GNOME
+    beside: str = ""  # texts in the same row as what is clicked there
+    becomes_command: bool = False  # the text could be the command of a shortcut
+    records: bool = False  # the settings are waiting for the keys of a new shortcut
     windows: tuple[tuple[str, str], ...] = ()  # program and title of several that are arranged
 
 

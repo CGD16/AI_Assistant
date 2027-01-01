@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -20,12 +21,23 @@ from PIL import Image
 from pydantic import AliasChoices, Field
 
 from cgd.domain.briefing import only_reads_messages
+from cgd.domain.desktop_settings import (
+    PAGES,
+    PANEL,
+    SETTINGS,
+    SHORTCUTS,
+    SYSTEM,
+    records_keys,
+    shows_panel,
+    takes_command,
+)
 from cgd.domain.errors import Interrupted, ToolError
 from cgd.domain.grants import Grant
 from cgd.domain.models import Action, Control, Origin, Risk, ToolCall, ToolOutput
 from cgd.domain.overlays import Kind
 from cgd.domain.unsaved import Question, loses, question_in
 from cgd.domain.web_apps import KNOWN, WebApp, named
+from cgd.policy.commands import is_final, looks_final
 from cgd.policy.control import CLOSES, is_own, refusal
 from cgd.policy.plugins import CONTROL, Plugins
 from cgd.policy.secrets import is_secret_text, without_secrets
@@ -45,6 +57,14 @@ from cgd.tools.desktop import (
     start,
     usual_browser,
 )
+from cgd.tools.device_state import (
+    BRIGHTNESS,
+    MICROPHONE,
+    OF_KEY,
+    VOLUME,
+    changes,
+    measured,
+)
 from cgd.tools.effects import (
     Attempts,
     Fingerprint,
@@ -55,6 +75,7 @@ from cgd.tools.effects import (
     is_other_screen,
 )
 from cgd.tools.gnome import Steering
+from cgd.tools.keys import KEYS, MEDIA, MODIFIERS, canonical
 from cgd.tools.launching import (
     LAUNCH_SECONDS,
     Launch,
@@ -67,6 +88,7 @@ from cgd.tools.overlays import Overlay, is_there, would_consent
 from cgd.tools.overlays import find as find_overlay
 from cgd.tools.reading import Collection, is_expander, moved, says
 from cgd.tools.screen import Item, View, can_be_found, decode, differs, has_changed, letters, read
+from cgd.tools.shortcuts import PANEL_KEYS, USUAL_PANEL_KEYS, shortcuts
 from cgd.tools.tabs import (
     OFFICE,
     RETITLED,
@@ -171,6 +193,17 @@ BY_MOUSE = (
     "Symbol oder den Knopf und klicke es an (click, auch mit double oder button right für das "
     "Kontextmenü, oder drag). Höchstens zwei Versuche, dann ein anderer Weg."
 )
+SHOWN_MEDIA = {
+    "volumeup": "Lauter", "volumedown": "Leiser", "mute": "Ton stumm", "micmute": "Mikrofon stumm",
+    "brightnessup": "Heller", "brightnessdown": "Dunkler", "playpause": "Wiedergabe/Pause",
+    "stop": "Wiedergabe stoppen", "next": "Nächster Titel", "previous": "Voriger Titel",
+    "keyboardbrightnessup": "Tastatur heller", "keyboardbrightnessdown": "Tastatur dunkler",
+}  # fmt: skip
+# The quick settings, measured like windows from the upper right corner of the screen.
+PANEL_SIZE = 520, 760
+PANEL_SECONDS = 2.5
+MEASURE_SECONDS = 1.2  # until a changed value can be read
+ROW_EDGE = 12  # pixels that a switch may stand above or below the text of its row
 SAME_SPOT = 4  # pixels that a button may move while the pointer goes there
 ROTATIONS = 4  # windows that are visited with the switcher of GNOME, at most
 ROTATE_SECONDS = 0.6
@@ -211,22 +244,6 @@ TITLE = 70  # characters of a title that are shown
 WINDOWS_AT_ONCE = 6
 IDLE_SECONDS = 120  # afterwards, the remote control is ended
 OWN_CLICK_SECONDS = 2.0  # so long, a click in the window of CGD could be its own
-
-MODIFIERS = {"ctrl": 0xFFE3, "alt": 0xFFE9, "shift": 0xFFE1, "super": 0xFFEB}
-KEYS = {
-    "enter": 0xFF0D, "tab": 0xFF09, "escape": 0xFF1B, "backspace": 0xFF08, "delete": 0xFFFF,
-    "space": 0x20, "left": 0xFF51, "up": 0xFF52, "right": 0xFF53, "down": 0xFF54,
-    "home": 0xFF50, "end": 0xFF57, "pageup": 0xFF55, "pagedown": 0xFF56, "insert": 0xFF63,
-    "plus": 0x2B, "minus": 0x2D, **{f"f{n}": 0xFFBD + n for n in range(1, 13)},
-}  # fmt: skip
-OTHER_NAMES = {
-    "strg": "ctrl", "control": "ctrl", "umschalt": "shift", "win": "super", "meta": "super",
-    "cmd": "super", "eingabe": "enter", "return": "enter", "esc": "escape", "entf": "delete",
-    "del": "delete", "rücktaste": "backspace", "leertaste": "space", "pos1": "home",
-    "ende": "end", "bildauf": "pageup", "bildab": "pagedown", "page_up": "pageup",
-    "page_down": "pagedown", "pgup": "pageup", "pgdn": "pagedown", "links": "left",
-    "rechts": "right", "hoch": "up", "runter": "down", "tabulator": "tab", "einfg": "insert",
-}  # fmt: skip
 
 
 APP = Field(
@@ -348,18 +365,18 @@ class Drag(Target):
     to_target: Annotated[
         str,
         Field(
-            min_length=1,
             max_length=200,
-            description="Text where it ends, exactly as in the list; with to_x, to_y what is there",
+            description="Text where it ends, exactly as in the list; not needed with to_x, to_y",
         ),
-    ]
+    ] = ""
     to_x: Annotated[int | None, Field(ge=0, le=1000)] = None
     to_y: Annotated[int | None, Field(ge=0, le=1000)] = None
 
     @property
     def end(self) -> Target:
         x, y = self.to_x, self.to_y
-        return Target(view=self.view, target=self.to_target, goal=self.goal, x=x, y=y)
+        name = self.to_target.strip() or "Ziel"
+        return Target(view=self.view, target=name, goal=self.goal, x=x, y=y)
 
 
 class Scroll(InWindow):
@@ -402,11 +419,28 @@ class CheckMessages(Arguments):
     """
 
 
+class OpenSettings(Arguments):
+    """Open the quick settings or a page of the GNOME settings, and show it.
+
+    "quick" is the system panel at the top right: volume, microphone, brightness, Wi-Fi,
+    Bluetooth, power mode, night light, dark style, do not disturb. "shortcuts" lists all keyboard
+    shortcuts, where they can be changed and added. Then go on with click, drag and press_keys.
+    """
+
+    page: Literal[
+        "quick", "sound", "display", "network", "wifi", "bluetooth", "power", "keyboard",
+        "shortcuts", "mouse", "appearance", "notifications", "date_time", "default_apps",
+        "accessibility", "multitasking", "language", "search", "printers", "color", "privacy",
+        "system",
+    ]  # fmt: skip
+
+
 class PressKeys(InWindow):
     """Press a key or a shortcut in an application, such as "ctrl+t", "ctrl+s", "tab", "escape".
 
     Useful: ctrl+n new document, ctrl+t new tab, ctrl+l address bar, ctrl+s save, ctrl+c copy,
-    ctrl+v paste.
+    ctrl+v paste. Without app, also for the whole computer: volumeup, volumedown, mute, micmute,
+    brightnessup, brightnessdown, playpause, next, previous. The result says the measured value.
     """
 
     keys: Annotated[str, Field(min_length=1, max_length=40)]
@@ -485,12 +519,13 @@ Steps = (
     | ArrangeWindows
     | MaximizeWindow
     | WindowButton
+    | OpenSettings
     | OpenApp
 )
 STEPS = (
     LookAtScreen, Click, Drag, Scroll, ReadAll, PressKeys, TypeText, EnterPassword, SwitchToApp,
     CloseApp, ListWindows, FocusWindow, ArrangeWindows, MaximizeWindow,
-    WindowButton, CheckMessages,
+    WindowButton, CheckMessages, OpenSettings,
 )  # fmt: skip
 
 
@@ -503,6 +538,15 @@ class Front(NamedTuple):
     is_password: bool = False  # the cursor is in a password field
     window_id: int = 0
     workspace: int = 0
+
+
+class _Meaning(NamedTuple):
+    """What a shortcut does outside of the program in front."""
+
+    triggers: str
+    name: str = ""
+    runs: str = ""
+    is_global: bool = False
 
 
 class Spot(NamedTuple):
@@ -620,6 +664,8 @@ class ControlTools:
         self._last_app: App | None = None  # the program that was seen or operated last
         self._tabs: dict[str, str] = {}  # programs whose open tab the model knows, with its title
         self._opened = set[str]()  # programs that were opened for the request of this turn
+        self._has_panel = False  # the quick settings are open, and CGD has opened them
+        self._commands = set[str]()  # of shortcuts, which the user has seen or said
         self._launched = set[str]()  # programs started in this turn that may still be loading
         # Web applications with a tab that may be hidden, with their browser, from left to right.
         self._known_tabs: dict[str, str] = {}
@@ -686,6 +732,14 @@ class ControlTools:
                         wanted = self._meant(wanted, window or self._window_of(app))
                 more = {"tab": ", neuer Tab", "window": ", neues Fenster"}.get(arguments.new, "")
                 title = f"Programm öffnen: {app.name}{more}"
+                return Action(call, Risk.REVERSIBLE, title, control=wanted, plugin=app.plugin)
+            case OpenSettings():
+                if arguments.page == "quick":
+                    wanted = Control("switch", PANEL)
+                    return Action(call, Risk.REVERSIBLE, "Systempanel öffnen", control=wanted)
+                app = _settings()
+                title = f"Einstellungen öffnen: {arguments.page}"
+                wanted = Control("switch", app.name)
                 return Action(call, Risk.REVERSIBLE, title, control=wanted, plugin=app.plugin)
             case ListWindows():
                 title = "Offene Fenster auflisten"
@@ -833,6 +887,14 @@ class ControlTools:
         | EnterPassword,
     ) -> Action:
         kind, title, text, detail = self._describe(arguments)
+        meaning = None
+        if isinstance(arguments, PressKeys) and self._plugins.is_on(CONTROL):
+            meaning = None if self._records() else self._meaning(text)
+        if isinstance(arguments, PressKeys) and (text in MEDIA or (meaning and meaning.is_global)):
+            runs, triggers = (meaning.runs, meaning.triggers) if meaning else ("", "")
+            title += f" ({meaning.name})" if meaning and meaning.name else ""
+            wanted = Control("keys", SYSTEM, text=text, runs=runs, triggers=triggers)
+            return Action(call, Risk.REVERSIBLE, title, control=wanted)
         is_entry = consents = could_lose = False
         asks = self._asks if self._view else ""
         if isinstance(arguments, Target) and self._plugins.is_on(CONTROL):
@@ -872,14 +934,24 @@ class ControlTools:
         place = self._place(app, window, plugin, workspace) if app else ""
         if name := place or (target.name if target else ""):
             title += f" in {name}"
+        program = target or identify(app, 0)
+        is_settings = program is not None and program.id == SETTINGS
+        records = is_settings and isinstance(arguments, PressKeys) and self._records()
+        if records and (bound := shortcuts().get(text)) and not bound.command:
+            meaning = _Meaning(bound.action)
         wanted = Control(
             kind,
             app,
             window,
             text,
             is_password,
+            triggers=meaning.triggers if meaning else "",
+            is_settings=is_settings,
+            beside=self._beside(arguments) if is_settings else "",
+            becomes_command=is_settings and self._becomes_command(arguments, app),
+            records=records,
             enters=isinstance(arguments, TypeText) and arguments.then_press == "enter",
-            stays_local=bool(app) and _stays_local(target or identify(app, 0)),
+            stays_local=bool(app) and _stays_local(program),
             assumed=self._chosen.name if self._chosen and not app else "",
             window_id=window_id,
             place=place,
@@ -914,7 +986,7 @@ class ControlTools:
                 if not self._plugins.is_on(CONTROL):
                     return "click", "Ziehen mit der Maus", "", ""
                 labels = [self._spot(part).label for part in (arguments, arguments.end)]
-                names = [arguments.target, arguments.to_target]
+                names = [arguments.target, arguments.end.target]
                 begin, end = (without_secrets(a or b) for a, b in zip(labels, names, strict=True))
                 goal = without_secrets(arguments.goal)
                 title = f"Ziehen von „{begin}“ nach „{end}“ für „{goal}“"
@@ -946,10 +1018,62 @@ class ControlTools:
             case _:
                 return "look", "Bildschirm ansehen", "", ""
 
+    def _meaning(self, keys: str) -> "_Meaning | None":
+        """What GNOME does for a shortcut, whatever is in front."""
+        if "+" not in keys or (found := shortcuts().get(keys)) is None:
+            return None
+        if not found.command:
+            return _Meaning(found.action, is_global=found.action == PANEL_KEYS)
+        command = found.command.strip()
+        is_known = command in self._commands and not (is_final(command) or looks_final(command))
+        name = without_secrets(found.action)[:60]
+        if is_known or _only_opens(command):
+            return _Meaning("own", name=name, is_global=True)
+        return _Meaning("", name=name, runs=without_secrets(command)[:300], is_global=True)
+
+    def _records(self) -> bool:
+        """Whether the settings are in front and wait for the keys of a new shortcut."""
+        if self._view is None or not records_keys(i.text for i in self._view.items):
+            return False
+        app = identify(self._asking, 0)
+        return app is not None and app.id == SETTINGS
+
+    def _becomes_command(self, arguments: Steps, app: str) -> bool:
+        if not isinstance(arguments, TypeText) or not self._plugins.is_on(CONTROL):
+            return False
+        if self._view is None or self._asking != app:
+            raise ToolError(
+                "Noch nicht eingegeben: Sieh zuerst mit look_at_screen nach, was die Einstellungen "
+                "gerade zeigen und wohin der Text geht.",
+                "LOOK_FIRST",
+            )
+        return _can_run(arguments.text) and takes_command(i.text for i in self._view.items)
+
+    def _beside(self, arguments: Steps) -> str:
+        """Which row a switch without a text belongs to."""
+        if not isinstance(arguments, Target) or self._view is None:
+            return ""
+        spot = self._spot(arguments)
+        if spot.label:
+            return ""
+        return "\n".join(
+            i.text
+            for i in self._view.items
+            if i.top - ROW_EDGE <= spot.y <= i.bottom + ROW_EDGE and i.centre[0] < spot.x
+        )
+
     def _focus(self) -> Front:
         if self._own_focus:
             return Front(OWN, OWN)  # what was chosen comes back after an approval
         found = self._steering.focus()
+        if self._has_panel:
+            # Questions of the system also belong to the shell, but these are not the panel.
+            if found["app"] == "gnome-shell" and (
+                found["is_password"] or self._inventory().is_complete
+            ):
+                self._has_panel = False
+            else:
+                return Front(PANEL, "Schnelleinstellungen")
         if not found["app"]:
             return Front(plugin=self._chosen.plugin if self._chosen else "")
         app = None if found.get("is_desktop") else self._app(found)
@@ -1104,7 +1228,7 @@ class ControlTools:
 
     def _hit(self, windows: Inventory, x: int, y: int) -> Window | None:
         """The window at a place of the picture. It need not be the one in front."""
-        if self._view is None:
+        if self._view is None or self._has_panel:  # which lies above all windows
             return None
         width, height = self._view.size
         return windows.at((x + 0.5) / width, (y + 0.5) / height)
@@ -1295,6 +1419,7 @@ class ControlTools:
     def _begin_turn(self, action: Action) -> None:
         """What counts for one answer only begins anew."""
         if action.turn_id != self._current_turn:
+            self._has_panel = False  # the user may have closed it
             self._futile.clear()
             self._minimized.clear()
             self._searches.clear()
@@ -1401,6 +1526,7 @@ class ControlTools:
             return self._go_back(before, output) if before else output
         except Interrupted:
             self._turn = None
+            self._has_panel = False
             self._view = None  # the user has probably changed something
             raise
         finally:
@@ -1410,6 +1536,14 @@ class ControlTools:
         self, action: Action, wanted: Control, arguments: Steps | ShowTab, can_paste: bool
     ) -> ToolOutput:
         """In the front, input, check. An error says which of these steps has failed."""
+        if isinstance(arguments, PressKeys) and wanted.app == SYSTEM:
+            return self._press_system(action, wanted, arguments)
+        if isinstance(arguments, OpenSettings) and arguments.page == "quick":
+            return self._show_panel("")
+        if self._has_panel and wanted.app != PANEL:
+            self._close_panel()
+        if isinstance(arguments, OpenSettings):
+            return self._open_settings(arguments.page)
         if isinstance(arguments, ShowTab):
             return self._show_tab(arguments, wanted)
         if isinstance(arguments, ArrangeWindows):
@@ -1539,12 +1673,18 @@ class ControlTools:
             with _step("Prüfen, wohin die Eingabe geht"):
                 self._check_place(action, wanted, arguments, app, is_named=is_named)
             self._goals.append(arguments.goal)
+        is_measured = wanted.is_settings or wanted.app == PANEL
+        values = measured() if is_measured and not isinstance(arguments, Scroll) else None
+        if wanted.becomes_command and isinstance(arguments, TypeText):
+            self._commands.add(arguments.text.strip())
         front_before = self._focus()
         title, view_before = front_before.title, self._view
         is_known = self._asking == front_before.app  # whether that view shows the same program
         with _step(f"Eingabe in {app.name}" if app else "Eingabe"):
             self._play(events)
+        slide: tuple[Spot, Spot] | None = None
         if isinstance(arguments, Drag):  # what matters is where it was let go
+            slide = self._spot(arguments), self._spot(arguments.end)
             spot = self._spot(arguments.end)._replace(is_entry=False)
         has_effect = self._reacts(before, arguments, spot) or self._focus().title != title
         earlier = {letters(i.text) for i in self._view.items} if self._view else set[str]()
@@ -1555,6 +1695,13 @@ class ControlTools:
         now = self._print
         if self._view is None or now is None:  # what is there now is confidential
             return replace(output, text=f"{action.title}: ausgeführt.{output.text}")
+        told: list[str] = []
+        if values is not None:
+            after = measured()
+            if slide and self._fine_tune(arguments, slide, values, after, front_before):
+                output, after = self._look(""), measured()
+            told = changes(values, after)
+        has_effect = has_effect or bool(told)
         is_same = seen is not None and now.is_like(seen)
         is_futile = not has_effect or (spot is not None and spot.is_entry and is_same)
         if is_futile:
@@ -1564,6 +1711,13 @@ class ControlTools:
         if seen and (is_futile or (spot and is_same)):
             self._attempts.add(wanted.kind, goal, place, seen, is_clear=is_futile)
         effect, is_failed = self._effect(arguments, spot, is_futile=is_futile, is_same=is_same)
+        if told:
+            effect, is_failed = f"erledigt. Übernommen und gemessen: {'; '.join(told)}.", False
+        elif values is not None and not is_futile:
+            effect += (
+                " Ein messbarer Wert hat sich dabei nicht geändert. Beim Blättern ist das normal; "
+                "sollte es etwas umstellen, prüfe Regler, Schalter oder Anzeige am Bild."
+            )
         code = "NO_STATE_CHANGE" if is_futile else ""
         if spot and spot.is_entry and not is_same and not self._shows(spot.label):
             # Something has opened, but nothing there says that it is what was meant.
@@ -1620,6 +1774,8 @@ class ControlTools:
         The view has just been made, and the click goes through all the checks of any other.
         """
         keys, front = wanted.text, self._focus()
+        if self._has_panel:
+            return None
         name = front.app or wanted.assumed
         if front.plugin == "terminal" or self._asks or not name or is_own(name, front.title):
             return None
@@ -3428,6 +3584,210 @@ class ControlTools:
             same = 0 if differs(before, now) else same + 1
             before = now
 
+    # Settings of the computer
+
+    def _press_system(self, action: Action, wanted: Control, arguments: PressKeys) -> ToolOutput:
+        """Keys that GNOME takes itself, whatever is in front. The real value is read afterwards."""
+        keys = wanted.text
+        if wanted.triggers == PANEL_KEYS:
+            return self._show_panel("")
+        if self._tries["system", keys] >= MOUSE_TRIES:
+            raise ToolError(
+                f"Nicht ausgeführt: {shown(keys)} blieb schon {MOUSE_TRIES}-mal ohne messbare "
+                "Wirkung. Nimm open_settings mit click oder drag, oder sag dem Nutzer, was "
+                "gemessen wurde.",
+                "REPEAT_BLOCKED",
+            )
+        name = OF_KEY.get(keys, "")
+        before, picture = measured(name) if name else {}, self._picture()[0]
+        problem = ""
+        try:
+            with _step(shown(keys)):
+                self._play(
+                    [e for _ in range(arguments.times) for e in (*_pressed(keys), ["wait", 60])]
+                )
+        except Interrupted:
+            raise
+        except ToolError as e:
+            problem = f" {e}"
+        told: list[str] = []
+        if not problem and before.get(name):
+
+            def has_new_value() -> bool:
+                told[:] = changes(before, measured(name))
+                return bool(told)
+
+            wait_until(has_new_value, MEASURE_SECONDS, self._stops)
+        elif not problem and (wanted.triggers == "own" or wanted.runs):
+            # A program needs a moment until its window is there.
+            wait_until(lambda: differs(picture, self._picture()[0]), SWITCH_SECONDS, self._stops)
+        elif not problem:
+            _sleep(SETTLE_SECONDS, self._stops)
+        if told:
+            return ToolOutput(f"{action.title}: erledigt. Gemessen: {told[0]}.")
+        value = before.get(name, "")
+        ends = (keys.endswith("up"), "100 %"), (keys.endswith("down"), "0 %")
+        if not problem and any(is_way and value == end for is_way, end in ends):
+            return ToolOutput(
+                f"{action.title}: {name} steht schon bei {value}, mehr geht so nicht."
+            )
+        if not problem and not value and differs(picture, self._picture()[0]):
+            return self._look(
+                f"{action.title}: ausgeführt, der Bildschirm hat sich geändert. Messen lässt sich "
+                "das nicht: Prüfe es am Bild."
+            )
+        self._tries["system", keys] += 1
+        state = f"{name} ist unverändert {value}." if value else ""
+        if name and not value:
+            state = f"{name} ist auf diesem Computer nicht messbar."
+        text = f"{action.title}: ohne messbare Wirkung.{problem} {state} [NO_STATE_CHANGE]"
+        if name in (VOLUME, MICROPHONE, BRIGHTNESS):
+            output = self._show_panel(
+                f"{text} Deshalb jetzt mit der Maus: Zieh den Regler (drag mit x, y und to_x, "
+                "to_y) oder klicke den Schalter an. Ist hier keiner, nimm open_settings mit sound "
+                "oder display.\n"
+            )
+            return replace(output, code=output.code or "NO_STATE_CHANGE")
+        return replace(self._look(text), code="NO_STATE_CHANGE")
+
+    def _fine_tune(
+        self,
+        arguments: Steps,
+        slide: tuple[Spot, Spot],
+        before: Mapping[str, str],
+        now: Mapping[str, str],
+        front: Front,
+    ) -> bool:
+        """Bring a slider to the percentage that is wanted, by the values that were measured.
+
+        Returns whether it was moved again. A place that is read off a picture is never exact.
+        """
+        goal = (
+            re.search(r"(?<!\d)(\d{1,3})\s*(?:%|prozent|percent)", arguments.goal, re.I)
+            if (isinstance(arguments, Drag))
+            else None
+        )
+        names = [n for n in now if before.get(n) != now[n] and _percent(now[n]) is not None]
+        if goal is None or len(names) != 1 or self._view is None or int(goal[1]) > 150:
+            return False
+        name, wanted, was_moved = names[0], int(goal[1]), False
+        (x0, y, *_), (x1, *_) = slide
+        old, new = _percent(before.get(name, "")), _percent(now[name])
+        for _ in range(MOUSE_TRIES):
+            if old is None or new is None or abs(new - wanted) <= 1 or old == new:
+                break
+            x2 = round(x1 + (wanted - new) * (x1 - x0) / (new - old))
+            image, _found = self._picture()
+            if not 0 < x2 < image.width or self._focus()[:2] != front[:2] or self._stops():
+                break
+            a, b, height = x1 / image.width, x2 / image.width, y / image.height
+            self._play(
+                [
+                    ["move", a, height],
+                    ["wait", 80],
+                    ["button", LEFT, 1],
+                    ["wait", 80],
+                    ["move", b, height],
+                    ["wait", 80],
+                    ["button", LEFT, 0],
+                ]
+            )
+            was_moved = True
+            _sleep(SETTLE_SECONDS, self._stops)
+            x0, x1, old, new = x1, x2, new, _percent(measured().get(name, ""))
+        return was_moved
+
+    def _show_panel(self, done: str) -> ToolOutput:
+        """Open the quick settings. Only what is then read on them counts as open."""
+        if reason := refusal(Control("look", self._focus().app)):
+            raise ToolError(reason)
+        with _step("Systempanel öffnen"):
+            how = self._open_panel()
+        self._has_panel = True
+        output = self._look(f"{done}{how}")
+        if not self._has_panel:
+            return replace(output, code="PANEL_FAILED", is_failed=True)
+        return output
+
+    def _panel_is_open(self) -> bool:
+        image, found = self._picture()
+        left, bottom = _corner(found, image)
+        items = read(image.crop((left, 0, image.width, bottom)), self._grant).items
+        return shows_panel(i.text for i in items)
+
+    def _open_panel(self) -> str:
+        if self._panel_is_open():
+            return "Das Systempanel ist offen."
+        self._view = self._print = None
+        known = (k for k, s in shortcuts().items() if s.action == PANEL_KEYS)
+        keys = next(known, USUAL_PANEL_KEYS)
+        self._play(_pressed(keys))
+        if wait_until(self._panel_is_open, PANEL_SECONDS, self._stops):
+            return f"Das Systempanel ist offen, geöffnet mit {shown(keys)}."
+        tried = shown(keys)
+        found = self._inventory()
+        if found.region and found.is_complete and found.mode == "normal":
+            _, top, width, height = found.region
+            x, y = 1 - 24 / width, 12 / height
+            # Only if there is a bar. Otherwise, the button that closes a window could be there.
+            if found.work_area[1] > top + 12 and found.at(x, y) is None:
+                tried += ", Klick oben rechts in der Leiste"
+                button = [["button", LEFT, 1], ["wait", 40], ["button", LEFT, 0]]
+                self._play([["move", x, y], ["wait", 80], *button])
+                if wait_until(self._panel_is_open, PANEL_SECONDS, self._stops):
+                    return "Das Systempanel ist offen, geöffnet mit einem Klick in der Leiste."
+        raise ToolError(
+            f"Das Systempanel ist nicht zu erkennen. Versucht: {tried}. Nimm stattdessen "
+            "open_settings mit der passenden Seite, zum Beispiel sound oder wifi.",
+            "PANEL_FAILED",
+        )
+
+    def _close_panel(self) -> None:
+        """An open menu in it takes the first Escape."""
+        for _ in range(2):
+            self._play(_pressed("escape"))
+            _sleep(SETTLE_SECONDS, self._stops)
+            if not self._panel_is_open():
+                break
+        self._has_panel = False
+
+    def _open_settings(self, page: str) -> ToolOutput:
+        app = _settings()
+        name = f"gnome-{PAGES[page]}-panel"
+        entry = next((a for a in installed(name) if a.id == name), None)
+        with _step("Einstellungen öffnen"):
+            start(entry or app)  # an open window goes to the page
+            if not self._comes_up(app, START_SECONDS):
+                self._bring_up(app)
+        self._wait_until_still()
+        done = f"Einstellungen geöffnet, Seite {page}."
+        if entry is None:
+            done = (
+                f"Einstellungen geöffnet. Die Seite {page} gibt es nicht einzeln: Wähle sie dort."
+            )
+        output = self._look(done)
+        if page != "shortcuts":
+            return output
+        for _ in range(MOUSE_TRIES):
+            view, front = self._view, self._focus()
+            if view is None:
+                return output
+            row = next((i for i in view.items if SHORTCUTS.search(i.text)), None)
+            if row is None or not self._click_item(front, view, row):
+                break
+            self._wait_until_still()
+            output = self._look("Einstellungen geöffnet, Liste der Tastenkürzel.")
+            if not self._sees(SHORTCUTS):
+                return output
+        hint = (
+            "Scrolle zu „View and Customize Shortcuts“ oder „Tastenkürzel anzeigen“ und klicke es "
+            "an."
+        )
+        return replace(output, text=f"{hint}\n{output.text}")
+
+    def _sees(self, what: re.Pattern[str]) -> bool:
+        return self._view is not None and any(what.search(i.text) for i in self._view.items)
+
     # Several programs at once
 
     def prepare_launch(self, call: ToolCall, arguments: OpenApps) -> Action:
@@ -3848,9 +4208,14 @@ class ControlTools:
             return ToolOutput(f"{done}\n{reason}", Origin.SCREEN)
         image, found = self._picture()
         view = read(image, self._grant)
+        if self._has_panel and not shows_panel(_at_corner(view.items, found, image)):
+            self._has_panel = False
+            app, window, plugin, _, window_id, workspace = self._focus()
+            if reason := self._hidden(app, window, plugin):
+                return ToolOutput(f"{done}\n{reason}", Origin.SCREEN)
         if self._focus()[:2] != (app, window):
             return ToolOutput(f"{done}\nDas Fenster wechselt gerade. Sieh neu hin.", Origin.SCREEN)
-        if note := self._tidy(view, found):
+        if not self._has_panel and (note := self._tidy(view, found)):
             done = f"{done}\n{note}"
             app, window, plugin, _, window_id, workspace = self._focus()
             if reason := self._hidden(app, window, plugin):
@@ -4119,6 +4484,45 @@ def _names(text: str, app: str) -> Literal["", "part", "exact"]:
     return "part" if is_cut or is_alike else ""
 
 
+def _settings() -> App:
+    if app := next((a for a in installed() if a.id == SETTINGS), None):
+        return app
+    raise ToolError("Die Einstellungen von GNOME sind nicht installiert.", "WINDOW_MISSING")
+
+
+def _only_opens(command: str) -> bool:
+    """Whether it is nothing but the name of a program that CGD may open itself."""
+    found = [a for a in installed() if command in (a.command, a.id)]
+    return bool(found) and not any(
+        "PackageManager" in a.kinds or refusal(Control("switch", a.name)) for a in found
+    )
+
+
+def _percent(value: str) -> int | None:
+    found = re.match(r"(\d{1,3}) %", value)
+    return int(found[1]) if found else None
+
+
+def _can_run(text: str) -> bool:
+    """Whether a shell would find something to start. The name of a shortcut usually is none."""
+    words = text.split()
+    is_plain = all(re.fullmatch(r"[\w.,:!?()&-]+", word) for word in words) and "&&" not in text
+    return bool(words) and (not is_plain or shutil.which(words[0]) is not None)
+
+
+def _corner(found: Inventory, image: Image.Image) -> tuple[int, int]:
+    """Left and lower edge of where the quick settings open."""
+    scale = found.scale(image.width)
+    return max(0, image.width - round(PANEL_SIZE[0] * scale)), min(
+        image.height, round(PANEL_SIZE[1] * scale)
+    )
+
+
+def _at_corner(items: Sequence[Item], found: Inventory, image: Image.Image) -> list[str]:
+    left, bottom = _corner(found, image)
+    return [i.text for i in items if i.left >= left and i.top <= bottom]
+
+
 def _moves(arguments: PressKeys) -> bool:
     """Whether something must change on the screen if the keys arrive."""
     return canonical(arguments.keys) in MOVING_KEYS
@@ -4192,19 +4596,9 @@ def _same_title(now: str, before: str) -> bool:
     return MARKS.sub("", now) == MARKS.sub("", before)
 
 
-def canonical(keys: str) -> str:
-    """The same writing for the same keys: "Strg + T" becomes "ctrl+t"."""
-    parts = [part.strip().lower() for part in re.split(r"\s*\+\s*", keys.strip()) if part.strip()]
-    parts = [OTHER_NAMES.get(part.replace(" ", ""), part.replace(" ", "")) for part in parts]
-    modifiers = [name for name in MODIFIERS if name in parts]
-    rest = [part for part in parts if part not in MODIFIERS]
-    if len(rest) > 1 or not parts or any(p not in KEYS and len(p) != 1 for p in rest):
-        raise ToolError(f"Diese Tasten gibt es nicht: {keys}. Beispiele: ctrl+t, alt+tab, enter")
-    return "+".join([*modifiers, *rest])
-
-
 def shown(keys: str) -> str:
     german = {
+        **SHOWN_MEDIA,
         "ctrl": "Strg", "shift": "Umschalt", "enter": "Eingabe", "delete": "Entf",
         "space": "Leertaste", "escape": "Esc", "home": "Pos1", "end": "Ende",
     }  # fmt: skip

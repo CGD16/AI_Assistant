@@ -34,6 +34,7 @@ CONTROLS = frozenset(
         "look_at_screen", "click", "scroll", "read_all", "press_keys", "type_text",
         "enter_password", "switch_to_app", "close_app", "list_windows", "focus_window",
         "arrange_windows", "maximize_window", "window_button", "drag", "check_messages",
+        "open_settings",
     }
 )  # fmt: skip
 # Then the result is only a remark of the program.

@@ -282,6 +282,7 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 - [x] Reach and maximize windows of every program, with several ways one after the other.
 - [x] Put away popups and cookie banners, with the necessary cookies only.
 - [x] Go on with the mouse if a shortcut has no effect, and drag with it.
+- [x] Operate the quick settings and the settings of GNOME, and measure what has changed.
 - [x] Sum up calendar and unread messages when asked what is new, without opening a chat.
 - [x] Start up to three applications at the same time, and find their tabs again.
 - [x] Use the buttons in title bars, and close windows without a question but without losing changes.
@@ -584,7 +585,7 @@ Say what you want in everyday language. CGD chooses the tools, a file name, a fi
 - Python, JSON, TOML and shell files with syntax errors are not saved; the assistant has to correct them first. Libraries that a Python program needs but that are missing are pointed out. Whether a program does what you want is not guaranteed.
 - Word, OpenDocument and PDF files need LibreOffice. They can be created, but not changed afterwards.
 - If the model claims to have done something without doing it, it is told to really do it. If that does not help, a note below the answer says so.
-- It cannot install software, change system settings, or empty the trash.
+- It cannot install software or empty the trash. Settings of the computer are changed [in the panel and the settings of GNOME](#settings-of-the-computer), not by commands.
 
 ### Asking what is new
 
@@ -909,6 +910,26 @@ Mouse and keyboard work in every application, not only in browsers: mail program
 - **Summaries need the opened text.** If a click on an entry opens something in which most of its words are missing, for example because the text was misread, the click counts as not confirmed, and CGD has to compare sender, subject and date first. If the last step failed, the answer carries a notice that it may only be based on the overview. Texts that were hard to recognise are marked for the model, so that it can say that it is not sure.
 - **Gaps:** a video or an animation can look like an effect, so repeating ends later there. Whether a text is a button is only guessed from its wording and from whether it lights up, so a control that does neither can be refused. Entries of a list are recognised by the date or time in their row.
 
+#### Settings of the computer
+
+CGD can change everyday settings: volume, microphone, brightness, Wi-Fi, Bluetooth, power mode, night light, dark style, do not disturb, display, sound devices, keyboard, mouse, notifications, default applications and more. It needs mouse and keyboard control; the pages of the settings also need the plugin *Andere Programme*, which is on at first.
+
+| You say | What happens |
+|---|---|
+| "Mach lauter", "Ton aus" | CGD presses the media key and reads the volume before and after. |
+| "Lautstärke auf 30 Prozent" | It uses the keys, or drags the slider and corrects it by the measured value, twice at most. |
+| "Schalte WLAN aus" | It opens the quick settings at the top right and clicks the switch. |
+| "Stell die Skalierung um" | It opens the page of the settings directly. |
+| "Leg ein Kürzel für … an" | It opens *View and Customize Shortcuts*, adds the shortcut, checks that GNOME has it, and can use it from then on. |
+
+- **Measured, not guessed.** CGD reads the real values from the system: volume, microphone, Wi-Fi, Bluetooth, power mode, brightness, most settings of GNOME and all shortcuts. The answer names the old and the new value. For others, such as the resolution, only the picture counts.
+- **Keys have many names.** `XF86AudioRaiseVolume`, "volume up" and "lauter" are the same. If a key is unknown or has no effect, CGD goes on with the mouse in the panel.
+- **It asks before** ending or locking the session, removing or resetting something, and before what concerns accounts, passwords, the screen lock or access from outside, such as *Remote Login*.
+- **Shortcuts can start commands.** When CGD enters a command that you have not named yourself, it shows it once. The same applies before it presses a shortcut of yours that starts more than a program.
+- Keys that end or lock the session, switch to a console or open the command dialog stay blocked, whatever they are set to.
+- You enter passwords yourself, for example for a Wi-Fi network. Dialogs of the system stay closed to CGD.
+- The quick settings are recognised by their German or English texts, and CGD has to open them itself.
+
 #### If a shortcut has no effect
 
 CGD goes on with the mouse, in every application and without asking again.
@@ -996,7 +1017,7 @@ GNOME sometimes reports activity although nobody has touched anything. After a s
 |---|---|
 | At once | looking, scrolling, listing, switching, arranging, minimizing, maximizing and closing windows, clicks, dragging, shortcuts, typing, putting away [popups and cookie banners](#popups-and-cookie-banners) |
 | Asks | only what is listed under [When CGD asks](#when-cgd-asks) |
-| Never | its own window, password managers, keyrings, banking and ID windows, dialogs of the system, shortcuts that start commands or end the session |
+| Never | its own window, password managers, keyrings, banking and ID windows, dialogs of the system, shortcuts that end the session |
 
 - **Closing** works like the close button, see [above](#closing-windows-and-programs).
 - **Passwords, keys, bank and card details** are neither typed nor read out by the assistant, unless you [open them for the session](#opening-sensitive-data-for-one-session). On the screen, it blacks out what it recognises as such before the model sees the picture. If a login needs a password, you type it into the approval card. It goes straight into the password field, for this one time, and neither the model nor any file gets to see it.
@@ -1161,6 +1182,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Briefing from calendar and WhatsApp, without marking messages as read | New, tested with a stand-in for GNOME, and with the real model on a simulated calendar and WhatsApp, not yet on the real pages |
 | Going on with the mouse if a shortcut has no effect | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
 | Starting several applications at once, switching between their tabs | New, tested with a stand-in for GNOME and a simulated browser, and with the real model on simulated pages, not yet in a real browser |
+| Quick settings, settings of GNOME, media keys and own shortcuts | New, tested with a simulated desktop and the real model; only reading the values was tried on a real GNOME |
 | Dragging with the mouse within a window | New, tested with a stand-in for GNOME, and with the real model on simulated windows |
 | Buttons in title bars, clicking windows to the front, closing without a question | New, tested with a stand-in for GNOME, the real symbols of GNOME, and the real model on simulated windows |
 | Using open windows again, starting programs through the search of GNOME | New, tested with a stand-in for GNOME |

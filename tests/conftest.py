@@ -4,6 +4,7 @@ import pytest
 
 from cgd import config
 from cgd.tools import control
+from cgd.tools import shortcuts as own
 from cgd.tools.window_keys import USUAL, Shortcut
 
 
@@ -14,12 +15,18 @@ def no_real_programs(monkeypatch: pytest.MonkeyPatch) -> None:
     def usual(name: Shortcut, known: tuple[str, ...]) -> str:
         return USUAL[name]
 
+    def unmeasured(name: str = "") -> dict[str, str]:
+        return {}
+
     real = control._output  # pyright: ignore
 
     def output(*command: str) -> str:
         return "" if command[0] == "busctl" else real(*command)
 
     monkeypatch.setattr(control, "shortcut_for", usual)
+    bound = {"super+s": own.Shortcut("toggle-quick-settings")}
+    monkeypatch.setattr(control, "shortcuts", lambda: bound)
+    monkeypatch.setattr(control, "measured", unmeasured)
     monkeypatch.setattr(control, "_output", output)  # pyright: ignore
 
 

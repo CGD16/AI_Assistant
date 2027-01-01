@@ -170,7 +170,9 @@ ONLY_DESCRIBED = (
 ONLY_BLAMED = (
     "(Automatischer Hinweis: Das hast du noch gar nicht versucht. Ob GNOME etwas zulässt, zeigt "
     "nur der Versuch: maximize_window vergrößert und switch_to_app holt jedes Programm nach vorn, "
-    "auch ohne Fensterliste. Rufe jetzt das passende Werkzeug mit dem Namen des Programms auf.)"
+    "auch ohne Fensterliste. open_settings öffnet das Systempanel und jede Einstellungsseite, "
+    "und press_keys kennt volumeup, mute und brightnessdown. Rufe jetzt "
+    "das passende Werkzeug mit dem Namen des Programms auf.)"
 )
 ONLY_GUESSED = (
     "(Automatischer Hinweis: Die Ursache in deiner Antwort ist nur geraten. Schreib die Antwort "
