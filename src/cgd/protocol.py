@@ -128,6 +128,7 @@ class StepView(Wire):
 
 
 class TurnView(Wire):
+    id: int
     question: str
     steps: list[StepView]
     answer: str
@@ -244,6 +245,19 @@ class SessionView(Wire):
     title: str
     last_active: datetime
     turns: int
+
+
+class FoundChat(SessionView):
+    """A conversation that the user has searched for."""
+
+    kind: Literal["words", "meaning", "both"]
+    turn_id: int  # where it was found; 0: only in title or date
+    pieces: list[str]  # of a snippet; every second one is what was looked for
+
+
+class FoundChats(Wire):
+    chats: list[FoundChat]
+    note: str = ""
 
 
 class FactText(Wire):

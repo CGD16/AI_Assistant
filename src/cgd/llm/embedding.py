@@ -2,6 +2,7 @@
 
 import os
 import threading
+from collections import OrderedDict
 from collections.abc import Sequence
 from importlib import import_module
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from cgd.domain.errors import ModelError
+from cgd.domain.passages import of_turn
 
 # multilingual-e5-small by Microsoft (MIT licence), converted and reduced to 8 bits.
 MODEL = "Xenova/multilingual-e5-small"
@@ -18,6 +20,22 @@ REVISION = "761b726dd34fb83930e26aab4e9ac3899aa1fa78"
 FILES = ("tokenizer.json", "onnx/model_quantized.onnx")  # the large file marks it as complete
 THREADS = 4
 MAX_TOKENS = 512
+REMEMBERED = 32  # questions, as the same one is asked again while the user types
+# All vectors of this model point in a similar direction, so the likeness alone does not tell
+# whether something fits. What everyday questions have in common is therefore taken away first.
+EVERYDAY = (
+    "Was ist die Hauptstadt von Frankreich?", "Schreib eine Einladung zum Grillfest",
+    "Der Drucker druckt nicht", "Erzähl mir einen Witz", "Wie alt ist die Erde?",
+    "Vergleiche zwei Handytarife", "Ein Lied für den Chor auswählen", "Meine Rechnung ist falsch",
+    "Regeln beim Tischtennis", "Farbe für das Wohnzimmer", "Bewerbung als Koch",
+    "Geschichte des Römischen Reichs", "Milch, Brot und Käse einkaufen",
+    "Zug nach Hamburg verspätet", "Hausaufgaben in Mathematik", "Kopfschmerzen und Fieber",
+    "Fotos vom Handy sichern", "Neue Schuhe kaufen", "Was kommt heute im Fernsehen?",
+    "Umzug in eine andere Stadt",
+)  # fmt: skip
+# Measured with 26 made-up chats: 26 of 30 descriptions reach it with the right chat, and 2 of 20
+# that fit no chat.
+FITS = 0.2
 
 
 class LocalEmbedder:
@@ -29,6 +47,8 @@ class LocalEmbedder:
         self._folder = folder
         self._lock = threading.Lock()
         self._loaded: tuple[Any, Any] | None = None
+        self._centres: tuple[Any, Any] | None = None
+        self._questions: OrderedDict[str, Any] = OrderedDict()
 
     @property
     def is_installed(self) -> bool:
@@ -54,11 +74,40 @@ class LocalEmbedder:
     ) -> Sequence[tuple[int, float]]:
         if not vectors:
             return []
-        wanted = self._vectors([f"query: {query}"])[0]
+        wanted = self._question(query)
         table = np.frombuffer(b"".join(v for _, v in vectors), "<f2").reshape(len(vectors), -1)
         likeness: Any = table.astype(np.float32) @ wanted
         best: list[int] = np.argsort(-likeness, kind="stable")[:limit].tolist()
         return [(vectors[i][0], float(likeness[i])) for i in best]
+
+    def fitting(
+        self, query: str, vectors: Sequence[tuple[int, bytes]]
+    ) -> Sequence[tuple[int, float]]:
+        if not vectors:
+            return []
+        if self._centres is None:
+            turns = [of_turn(question, "Gern.")[0].text for question in EVERYDAY]
+            self._centres = (
+                self._vectors([f"passage: {text}" for text in turns]).mean(0),
+                self._vectors([f"query: {question}" for question in EVERYDAY]).mean(0),
+            )
+        of_passages, of_questions = self._centres
+        wanted = self._question(query) - of_questions
+        table = np.frombuffer(b"".join(v for _, v in vectors), "<f2").reshape(len(vectors), -1)
+        rest: Any = table.astype(np.float32) - of_passages
+        sizes: Any = np.sqrt((rest * rest).sum(1) * (wanted @ wanted)) + 1e-9
+        likeness: Any = (rest @ wanted) / sizes
+        best: list[int] = np.argsort(-likeness, kind="stable").tolist()
+        return [(vectors[i][0], float(likeness[i])) for i in best if likeness[i] >= FITS]
+
+    def _question(self, query: str) -> Any:
+        found = self._questions.pop(query, None)
+        if found is None:
+            found = self._vectors([f"query: {query}"])[0]
+        self._questions[query] = found
+        while len(self._questions) > REMEMBERED:
+            self._questions.popitem(last=False)
+        return found
 
     def _vectors(self, texts: list[str]) -> Any:
         with self._lock:

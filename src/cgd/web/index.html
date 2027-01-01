@@ -22,7 +22,21 @@
   </div></div>
 </div>
 <aside id="sidebar">
-  <div class="brand" id="name">CGD</div>
+  <div id="brand">
+    <div class="brand" id="name">CGD</div>
+    <button id="search-open" type="button" aria-label="Chats durchsuchen" title="Chats durchsuchen" aria-keyshortcuts="Control+K" aria-controls="search" aria-expanded="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>
+    </button>
+  </div>
+  <div id="search" role="search" hidden>
+    <input id="search-text" type="search" maxlength="300" placeholder="Thema, Wort oder Datum" aria-label="Chats durchsuchen" aria-describedby="search-note" autocomplete="off" spellcheck="false">
+    <div id="search-mode" role="radiogroup" aria-label="Art der Suche">
+      <label title="Wörtliche und sinngemäße Treffer"><input type="radio" name="search-mode" value="hybrid" checked>Hybrid</label>
+      <label title="Nur Chats, in denen alle Wörter vorkommen"><input type="radio" name="search-mode" value="words">Wörtlich</label>
+      <label title="Nur Chats, in denen es um etwas Ähnliches geht"><input type="radio" name="search-mode" value="meaning">Semantisch</label>
+    </div>
+    <p id="search-note" role="status"></p>
+  </div>
   <button id="new" type="button">Neues Gespräch</button>
   <button id="memory-open" type="button">Gedächtnis</button>
   <button id="settings-open" type="button">Einstellungen</button>

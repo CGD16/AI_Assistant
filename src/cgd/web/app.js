@@ -36,9 +36,10 @@ function showMarkdown(node, text) {
 
 // Messages
 
-function addQuestion(text) {
+function addQuestion(text, id) {
   document.querySelector(".empty")?.remove();
   const question = el("div", "question", withoutFiles(text));
+  question.dataset.turn = id;
   const names = [...(text.match(ATTACHED)?.[0] ?? "").matchAll(/\[Anhang: (?:[^\]]*\/)?([^\]]+)\]/g)];
   if (names.length) {
     const files = el("div", "files");
@@ -500,7 +501,7 @@ function setNote(note, state, notice) {
 }
 
 function startTask(task) {
-  addQuestion(task.question);
+  addQuestion(task.question, task.task_id);
   active = { id: task.task_id, question: task.question, text: task.text, ...addAnswer(task.steps) };
   if (task.steps?.at(-1)?.state !== "waiting") active.note.textContent = "wartet auf das Modell …";
   if (task.thinking !== "no") showThinking(task.thinking, task.detail);
@@ -616,7 +617,7 @@ function showSnapshot(event) {
   $("messages").replaceChildren();
   $("s-context").textContent = "–";
   for (const turn of event.turns) {
-    addQuestion(turn.question);
+    addQuestion(turn.question, turn.id);
     const { answer, note } = addAnswer(turn.steps);
     showMarkdown(answer, turn.answer);
     offerReading(answer, turn.answer);
@@ -630,6 +631,8 @@ function showSnapshot(event) {
   showWaiting();
   markCurrent();
   scrollToEnd(true);
+  if (jump?.id === sessionId) showPlace(jump);
+  jump = null;
 }
 
 // What the assistant can do. "…" marks the part that the user fills in.
@@ -765,6 +768,12 @@ async function refreshSessions() {
   const list = await api("/api/sessions");
   if (!list) return;
   sessions = list;
+  if ($("search-text").value.trim()) search(0); // a deleted one must not stay in the results
+  else listSessions(list);
+  markCurrent();
+}
+
+function listSessions(list) {
   $("sessions").replaceChildren(...list.map((s) => {
     s.title = s.title.replace(/\s*\[Anhang:.*$/s, "");
     const link = el("a", "", s.title);
@@ -772,6 +781,7 @@ async function refreshSessions() {
     link.title = s.title;
     link.append(el("time", "", new Date(s.last_active).toLocaleString("de-DE",
       { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })));
+    if (s.kind) showMatch(link, s);
     const remove = el("button", "", "×");
     remove.type = "button";
     remove.title = "Löschen";
@@ -784,7 +794,6 @@ async function refreshSessions() {
     row.append(link, remove);
     return row;
   }));
-  markCurrent();
 }
 
 function markCurrent() {
@@ -794,6 +803,130 @@ function markCurrent() {
   }
   $("title").textContent = sessions.find((s) => s.id === sessionId)?.title ?? "Neues Gespräch";
 }
+
+// Searching the conversations. What was typed literally is found at once, the rest follows.
+
+let jump = null; // { id, turn_id, pieces }: the place to show once the conversation is there
+let searching = 0; // the number of the latest search; older answers are ignored
+let searchTimer = 0;
+let hadSidebar = true; // before the search opened it
+
+const searchMode = () => document.querySelector("#search-mode :checked").value;
+
+function openSearch() {
+  if ($("search").hidden) {
+    hadSidebar = !document.body.classList.contains("collapsed");
+  }
+  document.body.classList.remove("collapsed"); // only for now, so it is not saved
+  if (narrow.matches) openMenu(true);
+  showMenuState();
+  $("search").hidden = false;
+  $("search-open").setAttribute("aria-expanded", true);
+  $("search-text").focus();
+  $("search-text").select();
+}
+
+function closeSearch() {
+  $("search").hidden = true;
+  $("search-open").setAttribute("aria-expanded", false);
+  $("search-text").value = "";
+  search(0);
+  document.body.classList.toggle("collapsed", !hadSidebar);
+  showMenuState();
+  (hadSidebar ? $("search-open") : $("input")).focus();
+}
+
+function search(delay) {
+  clearTimeout(searchTimer);
+  const number = ++searching;
+  const query = $("search-text").value.trim();
+  if (!query) {
+    $("search-note").textContent = "";
+    listSessions(sessions);
+    markCurrent();
+    return;
+  }
+  const find = async (mode, isLast) => {
+    const found = await api(`/api/search?${new URLSearchParams({ q: query, mode })}`);
+    if (number !== searching) return;
+    if (!found) return void ($("search-note").textContent = "Die Suche ging nicht. Versuch es noch einmal.");
+    listSessions(found.chats);
+    markCurrent();
+    const count = found.chats.length;
+    const result = count ? `${count} ${count === 1 ? "Chat" : "Chats"} gefunden` : "Keine passenden Chats gefunden";
+    $("search-note").textContent = count || isLast ? [result, found.note].filter(Boolean).join(". ") : "Sucht …";
+  };
+  searchTimer = setTimeout(async () => {
+    const mode = searchMode();
+    if (mode !== "hybrid") return void find(mode, true);
+    await find("words", false);
+    if (number === searching) searchTimer = setTimeout(() => find("hybrid", true), delay);
+  }, delay);
+}
+
+function showMatch(link, { id, kind, turn_id, pieces }) {
+  if (pieces.length) {
+    const snippet = el("span", "snippet");
+    pieces.forEach((piece, i) => snippet.append(i % 2 ? el("mark", "", piece) : piece));
+    link.append(snippet);
+  }
+  if (kind === "meaning") link.append(el("span", "similar", "Sinngemäßer Treffer"));
+  link.addEventListener("click", (event) => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+    jump = turn_id ? { id, turn_id, pieces } : null;
+    if (id !== sessionId || !jump) return;
+    event.preventDefault(); // it is open already
+    showPlace(jump);
+    jump = null;
+  });
+}
+
+/** Scrolls to the part of a question or answer that has most in common with the snippet. */
+function showPlace({ turn_id, pieces }) {
+  const question = $("messages").querySelector(`[data-turn="${turn_id}"]`);
+  if (!question) return;
+  const parts = [question];
+  for (let node = question.nextElementSibling; node && !node.matches(".question"); node = node.nextElementSibling) {
+    if (node.matches(".answer")) parts.push(...node.querySelectorAll("p, li, tr, pre, h1, h2, h3, h4, h5, h6"));
+  }
+  const wanted = [...new Set(pieces.join("").toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])];
+  const marked = pieces.filter((_, i) => i % 2).map((piece) => piece.toLowerCase());
+  let best = question, most = 0;
+  for (const part of parts) {
+    const text = part.textContent.toLowerCase();
+    const points = wanted.filter((word) => text.includes(word)).length
+      + 5 * marked.filter((word) => text.includes(word)).length;
+    if (points > most) [best, most] = [part, points];
+  }
+  best.scrollIntoView({ block: "center" });
+  best.classList.add("found");
+  setTimeout(() => best.classList.remove("found"), 2500);
+}
+
+$("search-open").addEventListener("click", () => ($("search").hidden ? openSearch() : closeSearch()));
+$("search-text").addEventListener("input", () => search(180));
+$("search-mode").addEventListener("change", () => search(0));
+$("sidebar").addEventListener("keydown", (event) => {
+  if ($("search").hidden || event.isComposing) return;
+  const links = [...$("sessions").querySelectorAll("a")];
+  const place = links.indexOf(document.activeElement);
+  const isTyping = document.activeElement === $("search-text");
+  if (event.key === "Escape") closeSearch();
+  else if (event.key === "Enter" && isTyping) {
+    if ($("search-text").value.trim()) links[0]?.click();
+  } else if (event.key === "ArrowDown" && (isTyping || place >= 0)) links[place + 1]?.focus();
+  else if (event.key === "ArrowUp" && place >= 0) (links[place - 1] ?? $("search-text")).focus();
+  else return;
+  event.preventDefault();
+  event.stopPropagation(); // Escape would also stop the answer
+});
+document.addEventListener("keydown", (event) => {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || isDialogOpen() || stage.isOpen) return;
+  const key = event.key.toLowerCase();
+  if (key !== "k" && !(key === "f" && $("sidebar").contains(event.target))) return;
+  event.preventDefault();
+  openSearch();
+});
 
 let deleting = null;
 async function askToDelete(session) {

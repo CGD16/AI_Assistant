@@ -43,5 +43,10 @@ class FakeEmbedder:
         ]
         return sorted(likeness, key=lambda found: -found[1])[:limit]
 
+    def fitting(
+        self, query: str, vectors: Sequence[tuple[int, bytes]]
+    ) -> Sequence[tuple[int, float]]:
+        return [found for found in self.closest(query, vectors, len(vectors)) if found[1] > 0]
+
     def _meaning(self, text: str) -> list[int]:
         return [int(any(word in text.lower() for word in group)) for group in self._groups]

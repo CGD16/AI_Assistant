@@ -318,6 +318,7 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 - [x] Implement working memory.
 - [x] Remember and forget on request, with a view to change and delete everything.
 - [x] Search past conversations.
+- [x] Find chats in the sidebar by words, date or a description.
 - [x] Store vectors, in SQLite instead of a separate vector database.
 - [x] Build a RAG pipeline for the user's documents.
 - [x] Add semantic retrieval.
@@ -1142,6 +1143,22 @@ Without it, CGD searches by words only. The model runs on the processor and need
 - **Not found:** the contents of scans and photos, for scans only the file name. A document counts with its first 300 passages, about 300,000 characters, and the index holds about 50,000 passages, the newest documents first.
 - The search always returns the closest passages, even if none fits. The assistant has to judge that, so check important answers in the document it names. English documents are found less reliably with German questions.
 
+### Finding a chat in the sidebar
+
+Click the magnifying glass next to *CGD*, or press Ctrl+K. Inside the sidebar, Ctrl+F works as well. Results appear while you type:
+
+| | Finds |
+|---|---|
+| Hybrid | both of the following, literal hits first |
+| Wörtlich | chats in which every word occurs, also as a part of a word, in the title, the date or the text: "kv-cache", "31.12.2026", "dezember lissabon" |
+| Semantisch | chats about the same in other words, marked *Sinngemäßer Treffer*: "dieses GPU-Speicher-Problem mit 24 GB" finds the one about VRAM and the KV cache |
+
+A click opens the chat at the passage that was found. The arrow keys move through the results, Enter opens the first one, and Escape closes the search.
+
+- **Searching by meaning needs the same model** as above, `python cgd.py get-search`. Without it, CGD searches literally and says so. New answers can be found literally at once, and by meaning about half a minute later.
+- **Not every description works.** With 26 made-up chats, 26 of 30 descriptions led to the right one, and 2 of 20 that fitted none still showed something.
+- The search stays on this computer and does not use the language model. Chats have no tags in CGD, so there are none to search.
+
 ### Stored data
 
 Conversations, the memory and the search index, which contains the text of your documents, are stored unencrypted in `~/.local/share/cgd/cgd.db`. The same folder contains the switches of the plugins, the list of actions on the desktop, and the permission of GNOME for remote control, which is deleted when you turn the control off.
@@ -1181,6 +1198,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Approving by voice, in free wording | New, tested with synthetic speech |
 | Hands-free conversation mode with a face | Works |
 | Remembering and forgetting on request | Works |
+| Searching chats in the sidebar, literally and by description | New, tested in the real page with the real search model and made-up chats |
 | Searching past conversations and documents by words and meaning | New, tested with the real models on made-up conversations and documents |
 | Plugins with switches and rights | Works |
 | Operating programs with mouse and keyboard, closing them | Works; clicks confirmed on a real 4K screen at 133 %, automated tests use a stand-in for GNOME |

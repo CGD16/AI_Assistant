@@ -444,6 +444,7 @@ class Orchestrator:
                 session_id=session_id,
                 turns=[
                     p.TurnView(
+                        id=t.id,
                         question=t.question,
                         steps=list(map(_step_view, t.steps)),
                         answer=t.answer,

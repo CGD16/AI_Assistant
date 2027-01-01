@@ -36,6 +36,7 @@ from cgd.speech.synthesis import SpeechSynthesizer
 from cgd.storage.store import SqliteStore
 from cgd.tools.action_log import ActionLog
 from cgd.tools.attachments import Attachments
+from cgd.tools.chat_search import ChatSearch
 from cgd.tools.control import ControlTools
 from cgd.tools.desktop import DesktopTools
 from cgd.tools.files import FileTools
@@ -162,6 +163,7 @@ def serve(
             actions,
             model.prepare,
             library,
+            ChatSearch(store, embedder),
         )
         server = uvicorn.Server(
             uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=3)

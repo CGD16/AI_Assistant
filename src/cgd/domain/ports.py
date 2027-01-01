@@ -176,6 +176,12 @@ class Embedder(Protocol):
         """The ids of the closest vectors with their similarity, the best first."""
         ...
 
+    def fitting(
+        self, query: str, vectors: Sequence[tuple[int, bytes]]
+    ) -> Sequence[tuple[int, float]]:
+        """Only those that are probably about the same, the best first. Can be none."""
+        ...
+
 
 class Archive(Protocol):
     """Past conversations and the user's documents. Implemented by the same store."""
@@ -190,6 +196,10 @@ class Archive(Protocol):
 
     def find_words(self, area: Area, words: Sequence[str], limit: int) -> Sequence[int]:
         """Passages with any of the words, the best first. Each has three letters or more."""
+        ...
+
+    def containing(self, term: str) -> Sequence[tuple[int, int]]:
+        """Session and passage wherever a term occurs in a conversation, also inside words."""
         ...
 
     def vectors(self, area: Area, model: str) -> Sequence[tuple[int, bytes]]: ...

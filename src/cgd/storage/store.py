@@ -19,6 +19,7 @@ from sqlalchemy import (
     event,
     func,
     insert,
+    or_,
     select,
     text,
     update,
@@ -39,7 +40,7 @@ from cgd.domain.models import (
     Turn,
     TurnRef,
 )
-from cgd.domain.passages import Area, Hit, Passage, of_turn
+from cgd.domain.passages import TURN_LABELS, Area, Hit, Passage, of_turn
 from cgd.storage.schema import (
     documents,
     facts,
@@ -298,7 +299,7 @@ class SqliteStore:
     def conversations(
         self, since: datetime | None, until: datetime | None, without_turn: int | None, limit: int
     ) -> Sequence[SessionInfo]:
-        found = [s for s in self.sessions(1000) if not since or s.last_active >= since]
+        found = [s for s in self.sessions(1_000_000) if not since or s.last_active >= since]
         with self._transaction() as db:
             begun = {
                 row.id: datetime.fromisoformat(row.created_at)
@@ -320,6 +321,26 @@ class SqliteStore:
         )
         with self._transaction() as db:
             return [row[0] for row in db.execute(query, {"wanted": wanted})]
+
+    def containing(self, term: str) -> Sequence[tuple[int, int]]:
+        query = select(tasks.c.session_id, passages.c.id).join_from(
+            passages, tasks, tasks.c.id == passages.c.task_id
+        )
+        values: dict[str, str] = {}
+        if len(term) > 2 and not any(term in label.lower() for label in TURN_LABELS):
+            query = query.join(
+                text("passage_words"), text("passage_words.rowid = passages.id")
+            ).where(text("passage_words MATCH :wanted"))
+            values["wanted"] = '"' + term.replace('"', '""') + '"'
+        else:
+            # Too short for the index, or a part of the words that mark question and answer.
+            said: Any = passages.c.text
+            for label in TURN_LABELS:
+                said = func.replace(said, label, " ")
+            forms = {term, term.upper(), term.capitalize()}  # SQLite only knows a to z
+            query = query.where(or_(*(said.contains(form, autoescape=True) for form in forms)))
+        with self._transaction() as db:
+            return [(session, passage) for session, passage in db.execute(query, values)]
 
     def vectors(self, area: Area, model: str) -> Sequence[tuple[int, bytes]]:
         query = _passages(area, passages.c.id, passages.c.vector)

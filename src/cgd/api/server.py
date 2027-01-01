@@ -4,9 +4,9 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Gene
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, replace
 from importlib.resources import files
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
@@ -28,6 +28,7 @@ from cgd.speech.synthesis import MAX_CHARACTERS, SpeechSynthesizer
 from cgd.tools import window_extension
 from cgd.tools.action_log import ActionLog
 from cgd.tools.attachments import Attachments
+from cgd.tools.chat_search import ChatSearch, Mode
 from cgd.tools.control import ControlTools, show_windows
 from cgd.tools.library import Library
 from cgd.tools.memory import MemoryTools
@@ -63,6 +64,7 @@ def create_app(
     actions: ActionLog,
     prepare_model: Callable[[], Coroutine[Any, Any, None]] | None = None,
     library: Library | None = None,
+    chats: ChatSearch | None = None,
 ) -> FastAPI:
     preferences_file = settings.data_dir / "preferences.json"
 
@@ -142,6 +144,25 @@ def create_app(
             p.SessionView(id=s.id, title=s.title, last_active=s.last_active, turns=s.turns)
             for s in orchestrator.sessions()
         ]
+
+    @app.get("/api/search", dependencies=protected)
+    async def search_chats(
+        q: Annotated[str, Query(max_length=300)], mode: Mode = "hybrid"
+    ) -> p.FoundChats:
+        """For the sidebar. Reads only what is saved, and the texts stay on this computer."""
+        if chats is None:
+            return p.FoundChats(chats=[])
+        with _problems():
+            found, note = await asyncio.to_thread(chats.find, q, mode)
+        return p.FoundChats(
+            chats=[
+                p.FoundChat(
+                    **asdict(f.session), kind=f.kind, turn_id=f.turn_id, pieces=list(f.pieces)
+                )
+                for f in found
+            ],
+            note=note,
+        )
 
     @app.get("/api/sessions/{session_id}/files", dependencies=protected)
     async def session_files(session_id: int) -> list[str]:

@@ -9,6 +9,7 @@ from typing import Literal
 LENGTH = 1000  # characters, about 250 tokens
 MAX_PASSAGES = 300  # of one text
 PAGE = re.compile(r"— (Seite \d+) von \d+ —")
+TURN_LABELS = "Frage: ", "Antwort: "
 HEADING = re.compile(r"#{1,6}\s+(\S.*)")
 
 
@@ -43,7 +44,7 @@ class Hit:
 
 
 def of_turn(question: str, answer: str) -> list[Passage]:
-    text = f"Frage: {question.strip()}\nAntwort: {answer.strip() or '(keine)'}"
+    text = f"{TURN_LABELS[0]}{question.strip()}\n{TURN_LABELS[1]}{answer.strip() or '(keine)'}"
     return [Passage(part) for part in _parts(text)][:MAX_PASSAGES]
 
 

@@ -31,6 +31,7 @@ from cgd.storage.store import SqliteStore
 from cgd.tools import attachments, window_extension
 from cgd.tools.action_log import ActionLog
 from cgd.tools.attachments import Attachments
+from cgd.tools.chat_search import ChatSearch
 from cgd.tools.control import ControlTools
 from cgd.tools.desktop import DesktopTools
 from cgd.tools.fake_desktop import FakeDesktop
@@ -117,6 +118,7 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         control,
         actions,
         prepare,
+        chats=ChatSearch(store, FakeEmbedder(is_installed=False)),
     )
     app.state.prepared = prepared
     app.state.control = control
@@ -468,3 +470,22 @@ def test_a_spoken_answer_needs_the_request_it_belongs_to(client: TestClient):
         assert "Ungültige" in socket.receive_json()["message"]
         socket.send_json(said | {"approval": "abc"})
         assert "schon entschieden" in socket.receive_json()["message"]
+
+
+def test_searching_chats_needs_the_sign_in_and_names_the_place(client: TestClient):
+    assert client.get("/api/search", params={"q": "x"}).status_code == 401
+    with client.websocket_connect("/ws", headers={**BEARER, **HOST}) as socket:
+        socket.send_json({"type": "session.attach", "session_id": None})
+        socket.send_json({"type": "input.text", "text": "Wo ist mein Fahrrad?"})
+        while socket.receive_json()["type"] != "task.finished":
+            pass
+    found = client.get("/api/search", params={"q": "fahrrad"}, headers=BEARER).json()
+    (chat,) = found["chats"]
+    assert (
+        chat["title"] == "Wo ist mein Fahrrad?"
+        and chat["turn_id"]
+        and "get-search" in found["note"]
+    )
+    assert chat["pieces"] == ["Wo ist mein ", "Fahrrad", "? Hallo"]
+    for wrong in ({"q": "x" * 301}, {"q": "x", "mode": "alles"}):
+        assert client.get("/api/search", params=wrong, headers=BEARER).status_code == 422
