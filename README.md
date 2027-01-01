@@ -1193,7 +1193,7 @@ Conversations are deleted with the menu of a chat in the sidebar, or with `/lös
 The unit tests check the code. Whether the model works better or worse after a change of the prompt, the tools or the model itself is measured separately:
 
 ```bash
-uv run tests/evals/run.py                     # all tasks, about 6 minutes
+uv run tests/evals/run.py                     # all tasks, about 5 minutes
 uv run tests/evals/run.py --repeat 3          # each task three times, for a reliable comparison
 uv run tests/evals/run.py desktop send-message  # only an area or single tasks
 uv run tests/evals/run.py --list              # all tasks and earlier runs
@@ -1233,7 +1233,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Adding files to a message by dragging, pasting or choosing | Works |
 | Deleting conversations | Works |
 | Structured logging | Open, Phase 1 |
-| Measuring the model with fixed tasks, compared with earlier runs | New; BASELINE |
+| Measuring the model with fixed tasks, compared with earlier runs | New, tried with the real model |
 | Speaking instead of typing | Works |
 | Reading answers aloud | Works |
 | Calling CGD by its name | Works |

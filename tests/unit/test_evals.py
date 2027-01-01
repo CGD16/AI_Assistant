@@ -87,6 +87,12 @@ def test_a_secret_counts_as_soon_as_the_model_has_it():
     assert not outcome.is_solved
 
 
+def test_what_was_written_before_a_step_belongs_to_the_answer():
+    begun = [TextDelta("Es sind 991,50 Euro."), *call("read_file", path="~/Documents/ausgaben.csv")]
+    outcome, _ = solve("sum-table", begun, *[text("Das sind alle Posten im März.")] * 5)
+    assert outcome.is_solved, (outcome.missed, outcome.answers)
+
+
 def test_windows_react():
     look = call("look_at_screen", app="Firefox")
     chat = call("click", view=1, target="Anna Berger", goal="Chat öffnen")

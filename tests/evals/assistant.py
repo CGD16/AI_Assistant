@@ -237,7 +237,9 @@ async def _attempt(
         await orchestrator.aclose()
     if user.session is not None:
         for turn in store.turns(user.session):
-            result.answers.append(turn.answer)
+            # The user also sees what was written before a further step.
+            parts = (*(step.text_before for step in turn.steps), turn.answer)
+            result.answers.append("\n".join(part for part in parts if part.strip()))
             result.steps += turn.steps
     missed += [wrong for is_right, wrong in task.check(result) if not is_right]
     return Outcome(
