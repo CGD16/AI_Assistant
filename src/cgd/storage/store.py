@@ -29,8 +29,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from cgd.domain.errors import StorageError
 from cgd.domain.models import (
     Fact,
+    Group,
+    GroupKind,
     Origin,
     Profile,
+    SessionChange,
     SessionInfo,
     Step,
     StepState,
@@ -44,6 +47,7 @@ from cgd.domain.passages import TURN_LABELS, Area, Hit, Passage, of_turn
 from cgd.storage.schema import (
     documents,
     facts,
+    groups,
     messages,
     passages,
     sessions,
@@ -100,6 +104,9 @@ class SqliteStore:
         with self._transaction() as db:
             if session_id is None:
                 session_id = _insert(db, sessions, created_at=now)
+            else:  # who goes on with it has not put it aside any more
+                is_this = sessions.c.id == session_id
+                db.execute(update(sessions).where(is_this).values(is_archived=False))
             task_id = _insert(
                 db,
                 tasks,
@@ -230,7 +237,7 @@ class SqliteStore:
                 created_at=_now(),
             )
 
-    def sessions(self, limit: int) -> Sequence[SessionInfo]:
+    def sessions(self, limit: int, archived: bool | None = None) -> Sequence[SessionInfo]:
         first = tasks.alias()
         title = (
             select(messages.c.content)
@@ -240,21 +247,29 @@ class SqliteStore:
             .limit(1)
             .scalar_subquery()
         )
+        sorted_into = sessions.c.pinned_at, sessions.c.section_id, sessions.c.project_id
         query = (
             select(
                 tasks.c.session_id,
                 func.coalesce(sessions.c.title, title).label("title"),
                 sessions.c.title.is_not(None).label("is_custom"),
                 sessions.c.pinned_at,
+                sessions.c.section_id,
+                sessions.c.project_id,
+                sessions.c.is_unread,
+                sessions.c.is_archived,
                 func.max(tasks.c.created_at).label("last_active"),
                 func.max(tasks.c.id).label("last"),
                 func.count().label("turns"),
             )
             .join(sessions, sessions.c.id == tasks.c.session_id)
+            .where(sessions.c.deleted_at.is_(None))
             .group_by(tasks.c.session_id)
-            .order_by(sessions.c.pinned_at.is_(None), func.max(tasks.c.id).desc())
+            .order_by(func.coalesce(*sorted_into).is_(None), func.max(tasks.c.id).desc())
             .limit(limit)
         )
+        if archived is not None:
+            query = query.where(sessions.c.is_archived == archived)
         with self._transaction() as db:
             found = sorted(db.execute(query), key=lambda row: -row.last)
         return [
@@ -265,26 +280,59 @@ class SqliteStore:
                 row.turns,
                 bool(row.is_custom),
                 datetime.fromisoformat(row.pinned_at) if row.pinned_at else None,
+                row.section_id,
+                row.project_id,
+                row.is_unread,
+                row.is_archived,
             )
             for row in found
         ]
 
-    def change_session(self, session_id: int, title: str | None, pinned: bool | None) -> bool:
-        values: dict[str, Any] = {}
-        if title is not None:
-            values["title"] = title or None
-        if pinned is not None:
+    def change_session(self, session_id: int, change: SessionChange) -> bool:
+        values: dict[str, Any] = {**change}
+        if "title" in change:
+            values["title"] = change["title"] or None
+        if "is_pinned" in change:
             # Who pins again does not move it.
-            values["pinned_at"] = func.coalesce(sessions.c.pinned_at, _now()) if pinned else None
+            now = func.coalesce(sessions.c.pinned_at, _now())
+            values["pinned_at"] = now if values.pop("is_pinned") else None
         with self._transaction() as db:
             is_known = select(sessions.c.id).where(sessions.c.id == session_id)
             if db.execute(is_known).first() is None:
                 return False
             if values:
                 db.execute(update(sessions).where(sessions.c.id == session_id).values(**values))
-        if title is not None:
+        if "title" in change:
             self._empty_log()  # of the title before
         return True
+
+    def trash_session(self, session_id: int, is_trashed: bool) -> None:
+        at = _now() if is_trashed else None
+        with self._transaction() as db:
+            db.execute(update(sessions).where(sessions.c.id == session_id).values(deleted_at=at))
+
+    def trashed(self) -> Sequence[int]:
+        with self._transaction() as db:
+            return list(db.scalars(select(sessions.c.id).where(sessions.c.deleted_at.is_not(None))))
+
+    def groups(self) -> Sequence[Group]:
+        query = select(groups.c.id, groups.c.kind, groups.c.name).order_by(groups.c.id)
+        with self._transaction() as db:
+            return [Group(i, kind, name) for i, kind, name in db.execute(query)]
+
+    def add_group(self, kind: GroupKind, name: str) -> Group:
+        with self._transaction() as db:
+            return Group(_insert(db, groups, kind=kind, name=name), kind, name)
+
+    def rename_group(self, group_id: int, name: str) -> None:
+        with self._transaction() as db:
+            db.execute(update(groups).where(groups.c.id == group_id).values(name=name))
+        self._empty_log()
+
+    def delete_group(self, group_id: int) -> None:
+        with self._transaction() as db:
+            db.execute(delete(groups).where(groups.c.id == group_id))
+        self._empty_log()
 
     def delete_session(self, session_id: int) -> None:
         with self._transaction() as db:
@@ -480,7 +528,8 @@ def _passages(area: Area, *columns: Any) -> Any:
             start = area.folder.rstrip("/") + "/"
             inside = inside.where(func.substr(documents.c.path, 1, len(start)) == start)
         return select(*columns).where(passages.c.document_id.in_(inside))
-    wanted = select(tasks.c.id)
+    trashed = select(sessions.c.id).where(sessions.c.deleted_at.is_not(None))
+    wanted = select(tasks.c.id).where(tasks.c.session_id.not_in(trashed))
     if area.since:
         wanted = wanted.where(tasks.c.created_at >= _iso(area.since))
     if area.until:

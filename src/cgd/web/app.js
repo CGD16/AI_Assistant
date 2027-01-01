@@ -764,12 +764,16 @@ async function api(path) {
 // Sidebar
 
 let sessions = [];
+let archived = [];
+let groups = []; // sections and projects
+let isArchiveOpen = false;
 const known = new Map(); // also older ones that only the search has shown
 let renaming = false; // then the list waits, as the field is in it
 
 const ICONS = {
   pin: "M9 3h6l-1 6 3 3v2H7v-2l3-3zM12 14v7",
   pencil: "M4 20l1-4L16 5l3 3L8 19z",
+  folder: "M3 6h6l2 2h10v11H3z",
 };
 function icon(name, isFull) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -783,10 +787,11 @@ function icon(name, isFull) {
 }
 
 async function refreshSessions() {
-  const list = await api("/api/sessions");
-  if (!list) return;
-  sessions = list;
-  for (const s of list) remember(s);
+  const [list, put, sorted] = await Promise.all(
+    [api("/api/sessions"), api("/api/sessions?archived=true"), api("/api/groups")]);
+  if (!list || !put || !sorted) return;
+  [sessions, archived, groups] = [list, put, sorted];
+  for (const s of [...list, ...put]) remember(s);
   if ($("search-text").value.trim()) search(0); // a deleted one must not stay in the results
   else listSessions(list);
   markCurrent();
@@ -800,83 +805,169 @@ function remember(session) {
 function listSessions(list) {
   if (renaming) return; // the list is fetched again afterwards
   list.forEach(remember);
-  const used = document.activeElement?.closest?.("#sessions > div");
+  const rows = () => [...$("sessions").querySelectorAll("[data-id]")];
+  const used = document.activeElement?.closest?.("#sessions [data-id]");
+  const place = rows().indexOf(used);
   const action = document.activeElement?.className;
-  const pinned = list.filter((s) => s.is_pinned)
-    .sort((a, b) => new Date(b.pinned_at) - new Date(a.pinned_at));
   // Search results stay in the order in which they fit.
-  const isGrouped = pinned.length > 0 && !$("search-text").value.trim();
-  $("sessions").replaceChildren(...(isGrouped ? [
-    el("h2", "", "Angepinnt"), ...pinned.map(sessionRow),
-    ...(pinned.length < list.length ? [el("h2", "", "Gespräche")] : []),
-    ...list.filter((s) => !s.is_pinned).map(sessionRow),
-  ] : list.map(sessionRow)));
+  $("sessions").replaceChildren(...($("search-text").value.trim()
+    ? list.map((s) => sessionRow(s)) : grouped(list)));
   if (!used) return;
-  const row = $("sessions").querySelector(`[data-id="${used.dataset.id}"]`);
-  (action ? row?.getElementsByClassName(action)[0] : row?.querySelector("a"))?.focus({ preventScroll: true });
+  const row = rows().find((r) => r.dataset.id === used.dataset.id);
+  const next = row ?? rows()[Math.min(place, rows().length - 1)]; // it was deleted or put away
+  (row && action ? row.getElementsByClassName(action)[0] : next?.querySelector("a"))?.focus({ preventScroll: true });
 }
 
-function sessionRow(s) {
+/** Each chat once: at the top if it is pinned, else in its project, its section or the rest. */
+function grouped(list) {
+  const pinned = list.filter((s) => s.is_pinned)
+    .sort((a, b) => new Date(b.pinned_at) - new Date(a.pinned_at));
+  const nodes = pinned.length ? [el("h2", "", "Angepinnt"), ...pinned.map((s) => sessionRow(s))] : [];
+  let rest = list.filter((s) => !s.is_pinned);
+  for (const kind of ["project", "section"]) {
+    for (const group of groups.filter((g) => g.kind === kind)) {
+      const inside = rest.filter((s) => s[`${kind}_id`] === group.id);
+      rest = rest.filter((s) => !inside.includes(s));
+      nodes.push(groupHeading(group), ...inside.map((s) => sessionRow(s, group)));
+    }
+  }
+  if (nodes.length && rest.length) nodes.push(el("h2", "", "Gespräche"));
+  nodes.push(...rest.map((s) => sessionRow(s)));
+  if (archived.length) {
+    const toggle = el("button", "", `Archiv (${archived.length})`);
+    toggle.id = "archive-open";
+    toggle.type = "button";
+    toggle.setAttribute("aria-expanded", isArchiveOpen);
+    toggle.addEventListener("click", (event) => {
+      event.stopPropagation();
+      isArchiveOpen = !isArchiveOpen;
+      listSessions(sessions);
+      markCurrent();
+      $("archive-open").focus();
+    });
+    nodes.push(toggle, ...(isArchiveOpen ? archived.map((s) => sessionRow(s)) : []));
+  }
+  return nodes;
+}
+
+function addTools(node, subject, entries) {
+  const tools = el("span", "tools");
+  for (const [name, label, content, action] of entries) {
+    const button = el("button", name);
+    button.type = "button";
+    button.title = label;
+    button.setAttribute("aria-label", `${label}: ${subject}`);
+    button.append(content);
+    button.addEventListener("click", action);
+    tools.append(button);
+  }
+  tools.addEventListener("click", (event) => event.stopPropagation());
+  node.append(tools);
+  return tools;
+}
+
+function groupHeading(group) {
+  const heading = el("h2");
+  const name = el("span", "", group.name);
+  heading.title = group.kind === "project" ? `Projekt: ${group.name}` : `Abschnitt: ${group.name}`;
+  if (group.kind === "project") heading.append(icon("folder"));
+  heading.append(name);
+  const tools = addTools(heading, heading.title, [
+    ["edit", "Umbenennen", icon("pencil"), () => edit({
+      value: group.name, label: "Neuer Name", replaced: [name, tools], length: 60,
+      save: (text) => text && change("PATCH", `/api/groups/${group.id}`, { name: text }),
+    })],
+    ["remove", "Auflösen, die Chats bleiben", "×", () => removeGroup(group)],
+  ]);
+  return heading;
+}
+
+async function removeGroup(group) {
+  const key = `${group.kind}_id`;
+  const inside = [...sessions, ...archived].filter((s) => s[key] === group.id);
+  if (!await change("DELETE", `/api/groups/${group.id}`)) return;
+  const what = group.kind === "project" ? "Projekt" : "Abschnitt";
+  showToast(`${what} „${group.name}“ aufgelöst`, async () => {
+    const again = await change("POST", "/api/groups", { kind: group.kind, name: group.name });
+    if (!again) return;
+    for (const s of inside) await change("PATCH", `/api/sessions/${s.id}`, { [key]: again.id });
+  });
+}
+
+function sessionRow(s, heading) {
   const link = el("a", "", s.title);
   link.href = `#${s.id}`;
   link.title = s.title;
   const time = el("time", "", new Date(s.last_active).toLocaleString("de-DE",
     { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }));
-  if (s.is_pinned) {
-    time.prepend(icon("pin", true));
-    link.setAttribute("aria-description", "Angepinnt");
-  }
+  if (s.is_pinned) time.prepend(icon("pin", true));
+  const isResult = Boolean(s.kind);
+  const places = groups.filter((g) => [s.project_id, s.section_id].includes(g.id) && g.id !== heading?.id)
+    .map((g) => g.name);
+  if (isResult && s.is_archived) places.push("Archiv");
+  if (places.length) time.append(` · ${places.join(" · ")}`);
   link.append(time);
-  if (s.kind) showMatch(link, s);
-  const row = el("div");
-  row.dataset.id = s.id;
-  const tools = el("span", "tools");
-  const tool = (name, label, content, action) => {
-    const button = el("button", name);
-    button.type = "button";
-    button.title = label;
-    button.setAttribute("aria-label", `${label}: ${s.title}`);
-    button.append(content);
-    button.addEventListener("click", action);
-    tools.append(button);
-  };
-  tool("pin", s.is_pinned ? "Lösen" : "Anpinnen", icon("pin", s.is_pinned), () => pin(s));
-  tool("edit", "Umbenennen", icon("pencil"), () => rename(s, link, tools));
-  tool("remove", "Löschen", "×", () => askToDelete(s));
-  tools.addEventListener("click", (event) => event.stopPropagation());
-  link.addEventListener("keydown", (event) => {
-    if (event.key === "F2") rename(s, link, tools);
+  const marks = [s.is_pinned && "Angepinnt", s.is_unread && "Ungelesen"].filter(Boolean);
+  if (marks.length) link.setAttribute("aria-description", marks.join(", "));
+  if (isResult) showMatch(link, s);
+  link.addEventListener("click", (event) => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (s.is_unread) changeSession(s.id, { is_unread: false });
+    // Whoever clicks goes on typing, which must not be taken for the keys of the list.
+    if (event.detail) $("input").focus();
   });
-  row.append(link, tools);
+  const row = el("div", s.is_unread ? "unread" : "");
+  row.dataset.id = s.id;
+  row.append(link);
+  addTools(row, s.title, [
+    ["pin", s.is_pinned ? "Lösen" : "Anpinnen", icon("pin", s.is_pinned), () => pin(s)],
+    ["edit", "Umbenennen", icon("pencil"), () => renameInList(s)],
+    ["more", "Weitere Aktionen", "⋯", (event) => {
+      const { left, bottom } = event.currentTarget.getBoundingClientRect();
+      openMenuOf(s, left, bottom);
+    }],
+  ]);
+  row.querySelector(".more").setAttribute("aria-haspopup", "menu");
+  row.addEventListener("contextmenu", (event) => {
+    if (event.target.matches("input")) return;
+    event.preventDefault();
+    const { left, bottom } = row.getBoundingClientRect();
+    // From the keyboard, there is no place of the mouse.
+    openMenuOf(s, ...(event.button === 2 ? [event.clientX, event.clientY] : [left + 12, bottom]));
+  });
   return row;
 }
 
-async function changeSession(id, change) {
-  let problem = "Keine Verbindung zum Dienst.";
+/** The answer of the service, or null after showing what went wrong. */
+async function change(method, path, body) {
+  let problem = "Keine Verbindung zum Dienst.", answer = null;
   try {
-    const response = await fetch(`/api/sessions/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(change),
+    const response = await fetch(path, {
+      method,
+      headers: body ? { "Content-Type": "application/json" } : {},
+      body: body && JSON.stringify(body),
     });
-    problem = response.ok ? "" : (await response.json()).detail;
+    answer = await response.json();
+    problem = response.ok ? "" : answer.detail;
   } catch { /* the message above fits */ }
   $("error").textContent = typeof problem === "string" ? problem : "Das ließ sich nicht ändern.";
   await refreshSessions();
+  return problem ? null : answer;
 }
-const pin = (session) => changeSession(session.id, { is_pinned: !session.is_pinned });
+const changeSession = (id, changes) => change("PATCH", `/api/sessions/${id}`, changes);
+const pin = (s) => changeSession(s.id, { is_pinned: !s.is_pinned });
 
-/** Shows a field in place of the title. Enter or leaving it saves, Escape does not. */
-function rename(session, ...replaced) {
+/** Shows a field in place of a text. Enter or leaving it saves, Escape does not. */
+function edit({ value, label, placeholder = "", replaced, length, save, then }) {
   if (renaming) return;
   renaming = true;
-  const before = session.title.slice(0, 200);
+  const before = value.slice(0, length);
   const field = el("input", "rename");
   field.value = before;
-  field.maxLength = 200;
-  field.placeholder = "Leer: automatischer Titel";
+  field.maxLength = length;
+  field.placeholder = placeholder;
   field.autocomplete = "off";
-  field.setAttribute("aria-label", "Neuer Titel, leer für den automatischen");
+  field.setAttribute("aria-label", label);
   for (const node of replaced) node.hidden = true;
   replaced[0].after(field);
   field.focus();
@@ -884,12 +975,12 @@ function rename(session, ...replaced) {
   const finish = async (isSaved, isFocused) => {
     if (!renaming) return;
     renaming = false;
-    const title = field.value.trim();
+    const text = field.value.trim();
     for (const node of replaced) node.hidden = false;
     field.remove(); // also leaves the field, which is no second time to save
-    if (isSaved && title !== before) await changeSession(session.id, { title });
+    if (isSaved && text !== before) await save(text);
     else await refreshSessions();
-    if (isFocused) $("sessions").querySelector(`[data-id="${session.id}"] a`)?.focus({ preventScroll: true });
+    if (isFocused) then?.();
   };
   field.addEventListener("click", (event) => event.stopPropagation());
   field.addEventListener("blur", () => finish(true, false));
@@ -897,9 +988,252 @@ function rename(session, ...replaced) {
     if (event.isComposing || !["Enter", "Escape"].includes(event.key)) return;
     event.preventDefault();
     event.stopPropagation(); // Escape would also close the search or stop the answer
-    finish(event.key === "Enter", replaced[0] !== $("title"));
+    finish(event.key === "Enter", true);
   });
 }
+
+const rename = (s, replaced, then) => edit({
+  value: s.title, label: "Neuer Titel, leer für den automatischen", length: 200, replaced, then,
+  placeholder: "Leer: automatischer Titel", save: (title) => changeSession(s.id, { title }),
+});
+const rowOf = (s) => $("sessions").querySelector(`[data-id="${s.id}"]`);
+const focusRow = (s) => rowOf(s)?.querySelector("a").focus({ preventScroll: true });
+function renameInList(s) {
+  const row = rowOf(s);
+  if (row) rename(s, [row.querySelector("a"), row.querySelector(".tools")], () => focusRow(s));
+}
+
+// Deleting hides a chat at once. The service removes it for good a little after the message has
+// gone, also if this window is closed before.
+
+const UNDO_MS = 10_000;
+function showToast(text, undo, choice) {
+  const toast = el("div", "toast");
+  const button = el("button", "", "Rückgängig");
+  button.type = "button";
+  const timer = setTimeout(() => toast.remove(), UNDO_MS);
+  button.addEventListener("click", () => {
+    clearTimeout(timer);
+    toast.remove();
+    undo();
+  });
+  toast.append(el("span", "", text), button);
+  if (choice) toast.append(choice);
+  $("toasts").append(toast);
+}
+
+async function removeSession(s) {
+  const wasOpen = s.id === sessionId;
+  const answer = await change("POST", `/api/sessions/${s.id}/trash`);
+  if (!answer) return;
+  let choice = null;
+  if (answer.files.length) {
+    choice = el("label");
+    const box = el("input");
+    box.type = "checkbox";
+    box.addEventListener("change", () =>
+      change("PUT", `/api/sessions/${s.id}/trash`, { with_files: box.checked }));
+    const names = answer.files.map((path) => path.split("/").at(-1)).join(", ");
+    choice.append(box, ` Auch die angehängten Kopien löschen: ${names}`);
+  }
+  showToast("Chat gelöscht", async () => {
+    if (await change("DELETE", `/api/sessions/${s.id}/trash`) && wasOpen) location.hash = `#${s.id}`;
+  }, choice);
+}
+
+// The menu of a chat
+
+const ACTIONS = {
+  p: pin,
+  u: (s) => changeSession(s.id, { is_unread: !s.is_unread }),
+  r: renameInList,
+  a: (s) => changeSession(s.id, { is_archived: !s.is_archived }),
+  backspace: removeSession,
+  delete: removeSession,
+};
+let menu = null; // { session, main, sub }
+
+function menuEntries(s) {
+  return [
+    { label: s.is_pinned ? "Lösen" : "Anpinnen", key: "P", action: ACTIONS.p },
+    { label: s.is_unread ? "Als gelesen markieren" : "Als ungelesen markieren", key: "U", action: ACTIONS.u },
+    { label: "Umbenennen", key: "R", action: ACTIONS.r },
+    null,
+    { label: "In Abschnitt verschieben", sub: "section" },
+    { label: "In Projekt verschieben", sub: "project" },
+    null,
+    { label: s.is_archived ? "Aus dem Archiv holen" : "Archivieren", key: "A", action: ACTIONS.a },
+    null,
+    { label: "Löschen", key: "Rücktaste", action: removeSession, isFinal: true },
+  ];
+}
+
+function groupEntries(s, kind) {
+  const key = `${kind}_id`;
+  const [none, add] = kind === "project"
+    ? ["Kein Projekt", "Neues Projekt…"] : ["Kein Abschnitt", "Neuer Abschnitt…"];
+  const move = (id) => (session) => changeSession(session.id, { [key]: id });
+  return [
+    { label: none, isChecked: s[key] === null, action: move(null) },
+    ...groups.filter((g) => g.kind === kind)
+      .map((g) => ({ label: g.name, isChecked: s[key] === g.id, action: move(g.id) })),
+    null,
+    { label: add, create: kind },
+  ];
+}
+
+function buildMenu(label, entries) {
+  const node = el("div", "menu");
+  node.setAttribute("role", "menu");
+  node.setAttribute("aria-label", label);
+  node.tabIndex = -1;
+  for (const entry of entries) {
+    if (!entry) {
+      node.append(el("hr"));
+      continue;
+    }
+    const item = el("button", entry.isFinal ? "final" : "");
+    item.type = "button";
+    item.tabIndex = -1;
+    item.setAttribute("role", entry.isChecked === undefined ? "menuitem" : "menuitemradio");
+    if (entry.isChecked !== undefined) item.setAttribute("aria-checked", entry.isChecked);
+    item.append(el("span", "", entry.label));
+    const hint = entry.sub ? "›" : entry.isChecked ? "✓" : entry.key;
+    if (hint) item.append(el("kbd", "", hint));
+    if (entry.key) item.setAttribute("aria-keyshortcuts", entry.key === "Rücktaste" ? "Backspace" : entry.key);
+    if (entry.sub) {
+      item.dataset.sub = entry.sub;
+      item.setAttribute("aria-haspopup", "menu");
+      item.setAttribute("aria-expanded", false);
+    }
+    item.addEventListener("pointerenter", () => {
+      if (entry.sub) openSub(item, false);
+      else if (node === menu?.main) closeSub();
+      item.focus({ preventScroll: true });
+    });
+    item.addEventListener("click", () => {
+      if (entry.sub) openSub(item, true);
+      else if (entry.create) askForGroup(node, entry.create);
+      else {
+        const { session } = menu;
+        closeMenu(true);
+        entry.action(session);
+      }
+    });
+    node.append(item);
+  }
+  return node;
+}
+
+/** Shows a menu as close to a point as the window allows. */
+function placeMenu(node, x, y, otherX = x) {
+  document.body.append(node);
+  const { width, height } = node.getBoundingClientRect();
+  const left = x + width > innerWidth - 8 ? otherX - width : x;
+  node.style.left = `${Math.max(8, Math.min(left, innerWidth - width - 8))}px`;
+  node.style.top = `${Math.max(8, Math.min(y, innerHeight - height - 8))}px`;
+}
+
+function openMenuOf(session, x, y) {
+  closeMenu(false);
+  const main = buildMenu(`Aktionen für ${session.title}`, menuEntries(session));
+  menu = { session, main, sub: null };
+  placeMenu(main, x, y);
+  main.querySelector("button").focus({ preventScroll: true });
+}
+
+function openSub(item, isFocused) {
+  if (menu.sub?.dataset.kind !== item.dataset.sub) {
+    closeSub();
+    const kind = item.dataset.sub;
+    menu.sub = buildMenu(item.textContent, groupEntries(menu.session, kind));
+    menu.sub.dataset.kind = kind;
+    const { left, right, top } = item.getBoundingClientRect();
+    placeMenu(menu.sub, right + 2, top - 5, left - 2);
+    item.setAttribute("aria-expanded", true);
+  }
+  if (isFocused) menu.sub.querySelector("button, input").focus({ preventScroll: true });
+}
+
+function closeSub() {
+  menu?.sub?.remove();
+  if (menu) menu.sub = null;
+  menu?.main.querySelector("[aria-expanded=true]")?.setAttribute("aria-expanded", false);
+}
+
+function closeMenu(isFocused) {
+  if (!menu) return;
+  const { session, main } = menu;
+  closeSub();
+  menu = null;
+  main.remove();
+  if (isFocused) focusRow(session);
+}
+
+function askForGroup(node, kind) {
+  const field = el("input");
+  const label = kind === "project" ? "Name des Projekts" : "Name des Abschnitts";
+  field.maxLength = 60;
+  field.placeholder = label;
+  field.setAttribute("aria-label", `${label}, Enter legt an`);
+  field.autocomplete = "off";
+  node.replaceChildren(field);
+  field.focus();
+  field.addEventListener("keydown", async (event) => {
+    if (event.key !== "Enter" || event.isComposing || !field.value.trim()) return;
+    event.preventDefault();
+    const { session } = menu;
+    const name = field.value;
+    closeMenu(true);
+    const group = await change("POST", "/api/groups", { kind, name });
+    if (group) changeSession(session.id, { [`${kind}_id`]: group.id });
+  });
+}
+
+const hasModifier = (event) => event.ctrlKey || event.metaKey || event.altKey || event.isComposing;
+document.addEventListener("keydown", (event) => {
+  if (!menu) return;
+  const isTyping = event.target.matches(".menu input");
+  const inSub = menu.sub?.contains(event.target);
+  const items = [...(inSub ? menu.sub : menu.main).querySelectorAll("button")];
+  const place = items.indexOf(event.target);
+  const key = event.key;
+  if (key === "Escape" || key === "Tab") closeMenu(true);
+  else if (isTyping || hasModifier(event)) return;
+  else if (key === "ArrowDown") items[(place + 1) % items.length].focus();
+  else if (key === "ArrowUp") items.at(place <= 0 ? -1 : place - 1).focus();
+  else if (key === "Home") items[0].focus();
+  else if (key === "End") items.at(-1).focus();
+  else if (key === "ArrowRight" && event.target.dataset.sub) openSub(event.target, true);
+  else if (key === "ArrowLeft" && inSub) {
+    const opener = menu.main.querySelector("[aria-expanded=true]");
+    closeSub();
+    opener.focus();
+  } else if (ACTIONS[key.toLowerCase()]) {
+    if (event.repeat) return;
+    const { session } = menu;
+    closeMenu(true);
+    ACTIONS[key.toLowerCase()](session);
+  } else return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}, true);
+document.addEventListener("pointerdown", (event) => {
+  if (!event.target.closest?.(".menu")) closeMenu(false);
+}, true);
+window.addEventListener("resize", () => closeMenu(false));
+window.addEventListener("blur", () => closeMenu(false));
+$("sessions").addEventListener("scroll", () => closeMenu(false));
+$("sessions").addEventListener("keydown", (event) => {
+  const row = event.target.closest("[data-id]");
+  if (!row || event.target.matches("input") || hasModifier(event) || event.repeat) return;
+  const action = ACTIONS[event.key === "F2" ? "r" : event.key.toLowerCase()];
+  const session = known.get(Number(row.dataset.id));
+  if (!action || !session) return;
+  event.preventDefault();
+  event.stopPropagation();
+  action(session);
+});
 
 function markCurrent() {
   for (const link of $("sessions").querySelectorAll("a")) {
@@ -918,7 +1252,7 @@ function markCurrent() {
   $("pin").replaceChildren(icon("pin", session?.is_pinned));
 }
 $("title").addEventListener("click", () => {
-  if (known.has(sessionId)) rename(known.get(sessionId), $("title"));
+  if (known.has(sessionId)) rename(known.get(sessionId), [$("title")]);
 });
 $("pin").addEventListener("click", () => {
   if (known.has(sessionId)) pin(known.get(sessionId));
@@ -967,7 +1301,7 @@ function search(delay) {
     return;
   }
   const find = async (mode, isLast) => {
-    const found = await api(`/api/search?${new URLSearchParams({ q: query, mode })}`);
+    const found = await api(`/api/search?${new URLSearchParams({ q: query, mode, archived: $("with-archive").checked })}`);
     if (number !== searching) return;
     if (!found) return void ($("search-note").textContent = "Die Suche ging nicht. Versuch es noch einmal.");
     listSessions(found.chats);
@@ -1026,6 +1360,7 @@ function showPlace({ turn_id, pieces }) {
 $("search-open").addEventListener("click", () => ($("search").hidden ? openSearch() : closeSearch()));
 $("search-text").addEventListener("input", () => search(180));
 $("search-mode").addEventListener("change", () => search(0));
+$("with-archive").addEventListener("change", () => search(0));
 $("sidebar").addEventListener("keydown", (event) => {
   if ($("search").hidden || event.isComposing) return;
   const links = [...$("sessions").querySelectorAll("a")];
@@ -1047,36 +1382,6 @@ document.addEventListener("keydown", (event) => {
   event.preventDefault();
   openSearch();
 });
-
-let deleting = null;
-async function askToDelete(session) {
-  deleting = session.id;
-  $("delete-title").textContent = session.title.slice(0, 200);
-  $("delete-error").textContent = "";
-  $("delete-files").hidden = true;
-  $("delete-files-too").checked = false;
-  $("delete-yes").disabled = false;
-  $("delete").showModal();
-  const files = await api(`/api/sessions/${session.id}/files`);
-  if (deleting !== session.id || !files?.length) return;
-  const names = files.map((path) => path.split("/").at(-1)).join(", ");
-  $("delete-files").querySelector("span").textContent =
-    `Auch die angehängten Kopien aus dem Arbeitsordner löschen: ${names}`;
-  $("delete-files").hidden = false;
-}
-$("delete-yes").addEventListener("click", async () => {
-  $("delete-yes").disabled = true;
-  let problem = "Keine Verbindung zum Dienst.";
-  try {
-    const response = await fetch(`/api/sessions/${deleting}?files=${$("delete-files-too").checked}`,
-      { method: "DELETE" });
-    problem = response.ok ? "" : (await response.json()).detail;
-  } catch { /* the message above fits */ }
-  $("delete-yes").disabled = false;
-  if (problem) $("delete-error").textContent = problem;
-  else $("delete").close();
-});
-$("delete-no").addEventListener("click", () => $("delete").close());
 
 // Memory
 

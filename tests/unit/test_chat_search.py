@@ -140,7 +140,7 @@ def test_a_title_of_the_user_counts_most(desk: Desk):
     renamed = desk.chat("Hallo|Hi")
     literal = desk.chat("Mein Haustier|Schön.")
     assert renamed not in desk.ids("haustier")
-    desk.store.change_session(renamed, "Haustier & Kosten", None)
+    desk.store.change_session(renamed, {"title": "Haustier & Kosten"})
     assert desk.ids("haustier")[0] == renamed
     assert desk.ids("haustier", "words") == [renamed, literal]
     assert desk.ids("haustier", "meaning")[0] == renamed
@@ -148,5 +148,17 @@ def test_a_title_of_the_user_counts_most(desk: Desk):
     assert found[renamed].turn_id == 0 and found[renamed].pieces == ()
     assert found[similar].turn_id and not found[similar].session.title_is_custom
     assert desk.ids("hallo", "words") == [renamed]  # the first question still counts
-    desk.store.change_session(renamed, "", None)
+    desk.store.change_session(renamed, {"title": ""})
     assert renamed not in desk.ids("haustier")
+
+
+def test_the_archive_can_be_left_out_and_groups_are_found(desk: Desk):
+    old, new = desk.chat("Mein Hund|Schön."), desk.chat("Dein Hund|Gern.")
+    desk.store.change_session(old, {"is_archived": True})
+    assert set(desk.ids("hund")) == {old, new}
+    assert [f.session.id for f in desk.search.find("hund", "hybrid", False)[0]] == [new]
+    trip = desk.store.add_group("project", "Lissabon")
+    desk.store.change_session(new, {"project_id": trip.id})
+    assert desk.ids("lissabon", "words") == [new]
+    desk.store.trash_session(new, True)
+    assert desk.ids("hund") == [old]

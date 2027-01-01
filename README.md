@@ -320,6 +320,7 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 - [x] Search past conversations.
 - [x] Find chats in the sidebar by words, date or a description.
 - [x] Rename chats and pin them to the top.
+- [x] Sort chats into sections and projects, archive them, and undo deleting one.
 - [x] Store vectors, in SQLite instead of a separate vector database.
 - [x] Build a RAG pipeline for the user's documents.
 - [x] Add semantic retrieval.
@@ -1144,13 +1145,24 @@ Without it, CGD searches by words only. The model runs on the processor and need
 - **Not found:** the contents of scans and photos, for scans only the file name. A document counts with its first 300 passages, about 300,000 characters, and the index holds about 50,000 passages, the newest documents first.
 - The search always returns the closest passages, even if none fits. The assistant has to judge that, so check important answers in the document it names. English documents are found less reliably with German questions.
 
-### Renaming and pinning chats
+### Organising chats
 
-Point at a chat in the sidebar to see its buttons beside the date: the pin keeps it at the top under *Angepinnt*, the pencil renames it, and × deletes it. For the open chat, click its title above the conversation, or the pin next to it.
+Right-click a chat in the sidebar, or point at it and click ⋯. Pin and pencil are beside it as well.
 
-- **Renaming** happens in place: Enter or a click elsewhere saves, Escape does not. An empty title brings back the automatic one, which is your first question. F2 renames the chat that has the keyboard focus.
-- **Pinned chats** are ordered by when they were pinned, the newest first. The others follow by their last use, and the list shows 100 in all.
-- Both are saved at once and are still there after a restart. In search results, pinned chats keep their pin, and words in a title of your own count more than others.
+| Action | Key | |
+|---|---|---|
+| Anpinnen, Lösen | P | keeps it at the top, the newest pin first |
+| Als ungelesen markieren | U | a dot and a bold title, until you click the chat |
+| Umbenennen | R or F2 | in place: Enter or a click elsewhere saves, Escape does not. An empty title brings back the automatic one, which is your first question |
+| In Abschnitt verschieben, In Projekt verschieben | | into one you have, a new one, or none |
+| Archivieren | A | moves it to *Archiv* at the end of the list. Writing in it brings it back |
+| Löschen | Backspace or Delete | at once, with *Rückgängig* for 10 seconds |
+
+- **The keys work on the chat that has the keyboard focus,** reached with Tab, and while the menu is open. Clicking a chat puts the cursor into the message field, so that typing a message cannot archive or delete anything. In the menu, the arrow keys move and Escape closes it.
+- **Sections and projects** are only for order. A project here is a group of chats with a folder symbol; it has nothing to do with *Projekt freigeben*, which opens a folder on the computer. Each chat can have one of both and is listed once: pinned, else in its project, else in its section. Point at a heading to rename it or dissolve it, which keeps its chats.
+- **The open chat** is renamed by clicking its title above the conversation, and pinned with the symbol next to it.
+- The list shows 100 chats, pinned and sorted ones first, and up to 1,000 in the archive. The search finds all of them.
+- Everything is saved at once and is still there after a restart.
 
 ### Finding a chat in the sidebar
 
@@ -1162,7 +1174,7 @@ Click the magnifying glass next to *CGD*, or press Ctrl+K. Inside the sidebar, C
 | Wörtlich | chats in which every word occurs, also as a part of a word, in the title, the date or the text: "kv-cache", "31.12.2026", "dezember lissabon" |
 | Semantisch | chats about the same in other words, marked *Sinngemäßer Treffer*: "dieses GPU-Speicher-Problem mit 24 GB" finds the one about VRAM and the KV cache |
 
-A click opens the chat at the passage that was found. The arrow keys move through the results, Enter opens the first one, and Escape closes the search.
+Names of sections and projects count as well, and words in a title of your own count more than others. *Auch im Archiv suchen* includes archived chats, which are marked. A click opens the chat at the passage that was found. The arrow keys move through the results, Enter opens the first one, and Escape closes the search.
 
 - **Searching by meaning needs the same model** as above, `python cgd.py get-search`. Without it, CGD searches literally and says so. New answers can be found literally at once, and by meaning about half a minute later.
 - **Not every description works.** With 26 made-up chats, 26 of 30 descriptions led to the right one, and 2 of 20 that fitted none still showed something.
@@ -1172,7 +1184,7 @@ A click opens the chat at the passage that was found. The arrow keys move throug
 
 Conversations, the memory and the search index, which contains the text of your documents, are stored unencrypted in `~/.local/share/cgd/cgd.db`. The same folder contains the switches of the plugins, the list of actions on the desktop, and the permission of GNOME for remote control, which is deleted when you turn the control off.
 
-Conversations are deleted with the × next to a conversation in the sidebar, or with `/löschen` in the terminal. This removes the text from the database file and the search index as well, together with the backups for undoing changes. Files the assistant created or changed stay as they are, copies of added files are only deleted if you choose so, and what was remembered stays in the memory. Only you can delete conversations; the assistant has no tool for it. If a later conversation quoted the deleted one in an answer, that answer stays until you delete the later one too. Backups of the computer and snapshots of the file system are not covered.
+Conversations are deleted with the menu of a chat in the sidebar, or with `/löschen` in the terminal. In the sidebar, *Rückgängig* brings them back for 10 seconds; a little later they are gone for good, also if you close CGD before. Deleting removes the text from the database file and the search index as well, together with the backups for undoing changes. Files the assistant created or changed stay as they are, copies of added files are only deleted if you choose so in the message that appears, and what was remembered stays in the memory. Only you can delete conversations; the assistant has no tool for it. If a later conversation quoted the deleted one in an answer, that answer stays until you delete the later one too. Backups of the computer and snapshots of the file system are not covered.
 
 The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -1208,7 +1220,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Hands-free conversation mode with a face | Works |
 | Remembering and forgetting on request | Works |
 | Searching chats in the sidebar, literally and by description | Works; confirmed in daily use, quality measured with made-up chats |
-| Renaming and pinning chats | New, tested in the real page with made-up chats |
+| Renaming, pinning, sorting and archiving chats, undoing a deletion | New, tested in the real page with made-up chats |
 | Searching past conversations and documents by words and meaning | New, tested with the real models on made-up conversations and documents |
 | Plugins with switches and rights | Works |
 | Operating programs with mouse and keyboard, closing them | Works; clicks confirmed on a real 4K screen at 133 %, automated tests use a stand-in for GNOME |

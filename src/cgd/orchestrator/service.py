@@ -49,9 +49,12 @@ from cgd.domain.models import (
     Decision,
     Exposure,
     Finished,
+    Group,
+    GroupKind,
     Message,
     Origin,
     Profile,
+    SessionChange,
     SessionInfo,
     Step,
     StepState,
@@ -403,6 +406,7 @@ class Orchestrator:
         self._agent_turns: set[int] = set()  # ids, for "weiter" before there was a plan
         self._agendas: dict[int, Agenda] = {}  # unfinished, for "weiter"; never saved
         self._traces: deque[Trace] = deque(maxlen=KEPT_TRACES)  # never saved
+        self._trashed: set[int] = set()  # hidden, and deleted in a few seconds
         self._closing = False
 
     async def aclose(self) -> None:
@@ -422,13 +426,13 @@ class Orchestrator:
         """How the last answers came about, as far as there is something to tell, newest first."""
         return tuple(reversed(self._traces))
 
-    def sessions(self) -> Sequence[SessionInfo]:
-        return self._store.sessions(limit=100)
+    def sessions(self, *, archived: bool = False) -> Sequence[SessionInfo]:
+        return self._store.sessions(1000 if archived else 100, archived)
 
     def attach(self, client: Send, session_id: int | None) -> None:
         """Show a session to a client. The snapshot and later events have no gap between them."""
         turns = self._store.turns(session_id) if session_id is not None else ()
-        if session_id is not None and not turns:
+        if session_id is not None and (not turns or session_id in self._trashed):
             raise RequestError("Dieses Gespräch gibt es nicht.")
         before = self._clients.get(client)
         self._clients[client] = session_id
@@ -749,17 +753,66 @@ class Orchestrator:
     def questions(self, session_id: int) -> list[str]:
         return [turn.question for turn in self._turns_of(session_id)]
 
-    def change(self, session_id: int, title: str | None, pinned: bool | None) -> None:
-        """Rename or pin a session, as the user wants. What is None stays as it is."""
-        if title is not None:
-            title = " ".join(title.split())
-        if not self._store.change_session(session_id, title, pinned):
+    def change(self, session_id: int, change: SessionChange) -> None:
+        """Rename, pin, mark, sort or archive a session, as the user wants."""
+        if "title" in change:
+            change["title"] = " ".join(change["title"].split())
+        for kind, group_id in (
+            ("section", change.get("section_id")),
+            ("project", change.get("project_id")),
+        ):
+            if group_id is not None and self._group(group_id).kind != kind:
+                raise RequestError("Dorthin lässt sich das Gespräch nicht verschieben.")
+        if session_id in self._trashed or not self._store.change_session(session_id, change):
             raise RequestError("Dieses Gespräch gibt es nicht mehr.")
         self._sessions_changed()
 
-    def delete(self, session_id: int) -> None:
-        """Remove a session for good. Files that were created or changed stay as they are."""
-        turns = self._turns_of(session_id)
+    def groups(self) -> Sequence[Group]:
+        return self._store.groups()
+
+    def add_group(self, kind: GroupKind, name: str) -> Group:
+        """A new section or project, or the one that already has this name."""
+        name = _group_name(name)
+        for group in self._store.groups():
+            if group.kind == kind and group.name.casefold() == name.casefold():
+                return group
+        group = self._store.add_group(kind, name)
+        self._sessions_changed()
+        return group
+
+    def rename_group(self, group_id: int, name: str) -> None:
+        self._group(group_id)
+        self._store.rename_group(group_id, _group_name(name))
+        self._sessions_changed()
+
+    def delete_group(self, group_id: int) -> None:
+        """Only the section or project. Its conversations stay."""
+        self._group(group_id)
+        self._store.delete_group(group_id)
+        self._sessions_changed()
+
+    def _group(self, group_id: int) -> Group:
+        if found := next((g for g in self._store.groups() if g.id == group_id), None):
+            return found
+        raise RequestError("Diesen Abschnitt oder dieses Projekt gibt es nicht mehr.")
+
+    def trash(self, session_id: int) -> None:
+        """Hide a session that is about to be deleted. Until then, `restore` brings it back."""
+        self._leave(session_id)
+        self._store.trash_session(session_id, True)
+        self._trashed.add(session_id)
+        self._show_nothing_of(session_id)
+
+    def restore(self, session_id: int) -> None:
+        self._store.trash_session(session_id, False)
+        self._trashed.discard(session_id)
+        self._sessions_changed()
+
+    def trashed(self) -> Sequence[int]:
+        return self._store.trashed()
+
+    def _leave(self, session_id: int) -> None:
+        """End everything that still happens in a session."""
         if session_id in self._running:
             raise RequestError("Bitte brich zuerst die laufende Antwort ab.")
         if job := self._summarising.pop(session_id, None):
@@ -767,13 +820,22 @@ class Orchestrator:
         self._end_grants(session_id, "Gespräch gelöscht")
         self._offers.pop(session_id, None)
         self._agendas.pop(session_id, None)
-        self._store.delete_session(session_id)
-        kept = [trace for trace in self._traces if trace.session_id != session_id]
-        self._traces = deque(kept, maxlen=KEPT_TRACES)
+
+    def _show_nothing_of(self, session_id: int) -> None:
         for client, attached in list(self._clients.items()):
             if attached == session_id:
                 self.attach(client, None)
         self._sessions_changed()
+
+    def delete(self, session_id: int) -> None:
+        """Remove a session for good. Files that were created or changed stay as they are."""
+        turns = self._turns_of(session_id)
+        self._leave(session_id)
+        self._store.delete_session(session_id)
+        self._trashed.discard(session_id)
+        kept = [trace for trace in self._traces if trace.session_id != session_id]
+        self._traces = deque(kept, maxlen=KEPT_TRACES)
+        self._show_nothing_of(session_id)
         for step in (s for turn in turns for s in turn.steps if s.undo):
             try:
                 self._toolbox.forget(step.undo)
@@ -1557,6 +1619,12 @@ class Orchestrator:
     def _sessions_changed(self) -> None:
         for client in list(self._clients):
             client(p.SessionsChanged())
+
+
+def _group_name(name: str) -> str:
+    if name := " ".join(name.split()):
+        return name
+    raise RequestError("Ein Name fehlt.")
 
 
 def _knows_secrets(running: _Running) -> bool:

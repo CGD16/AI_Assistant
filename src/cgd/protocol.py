@@ -248,13 +248,45 @@ class SessionView(Wire):
     title_is_custom: bool = False  # given by the user, otherwise the first question
     is_pinned: bool = False
     pinned_at: datetime | None = None
+    section_id: int | None = None
+    project_id: int | None = None
+    is_unread: bool = False
+    is_archived: bool = False
 
 
 class SessionChange(Wire):
     """What is missing stays as it is. An empty title brings back the first question."""
 
-    title: Annotated[str | None, Field(max_length=200)] = None
-    is_pinned: bool | None = None
+    title: Annotated[str, Field(max_length=200)] = ""
+    is_pinned: bool = False
+    is_unread: bool = False
+    is_archived: bool = False
+    section_id: int | None = None
+    project_id: int | None = None
+
+
+class GroupView(Wire):
+    """A section or a project, which conversations are sorted into."""
+
+    id: int
+    kind: Literal["section", "project"]
+    name: str
+
+
+class GroupName(Wire):
+    name: Annotated[str, Field(min_length=1, max_length=60)]
+
+
+class NewGroup(GroupName):
+    kind: Literal["section", "project"]
+
+
+class Trashed(Wire):
+    files: list[str]  # copies of added files that the user may delete as well
+
+
+class TrashChoice(Wire):
+    with_files: bool
 
 
 class FoundChat(SessionView):

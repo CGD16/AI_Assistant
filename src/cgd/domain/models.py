@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import IntEnum, StrEnum
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 from cgd.domain.grants import Grant
 
@@ -329,3 +329,30 @@ class SessionInfo:
     turns: int
     title_is_custom: bool = False
     pinned_at: datetime | None = None
+    section_id: int | None = None
+    project_id: int | None = None
+    is_unread: bool = False
+    is_archived: bool = False
+
+
+GroupKind = Literal["section", "project"]
+
+
+@dataclass(frozen=True, slots=True)
+class Group:
+    """What the user sorts conversations into."""
+
+    id: int
+    kind: GroupKind
+    name: str
+
+
+class SessionChange(TypedDict, total=False):
+    """What is missing stays as it is."""
+
+    title: str  # empty: the first question again
+    is_pinned: bool
+    is_unread: bool
+    is_archived: bool
+    section_id: int | None
+    project_id: int | None

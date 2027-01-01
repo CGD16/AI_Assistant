@@ -10,9 +10,12 @@ from cgd.domain.models import (
     Decision,
     Exposure,
     Fact,
+    Group,
+    GroupKind,
     ModelEvent,
     PluginState,
     Profile,
+    SessionChange,
     SessionInfo,
     Step,
     Summary,
@@ -132,15 +135,32 @@ class ConversationStore(Protocol):
         """Remove a session with everything that belongs to it, without leaving traces."""
         ...
 
-    def sessions(self, limit: int) -> Sequence[SessionInfo]:
-        """The most recently used sessions first. Pinned ones are always among them."""
+    def sessions(self, limit: int, archived: bool | None = None) -> Sequence[SessionInfo]:
+        """The most recently used sessions first.
+
+        Those that are pinned or sorted into something are always among them. Without `archived`,
+        it does not matter whether they are in the archive.
+        """
         ...
 
-    def change_session(self, session_id: int, title: str | None, pinned: bool | None) -> bool:
-        """Change what is not None, and return whether the session exists.
+    def change_session(self, session_id: int, change: SessionChange) -> bool:
+        """Return whether the session exists."""
+        ...
 
-        An empty title brings back the first question.
-        """
+    def trash_session(self, session_id: int, is_trashed: bool) -> None:
+        """Hide a session everywhere, or bring it back."""
+        ...
+
+    def trashed(self) -> Sequence[int]: ...
+
+    def groups(self) -> Sequence[Group]: ...
+
+    def add_group(self, kind: GroupKind, name: str) -> Group: ...
+
+    def rename_group(self, group_id: int, name: str) -> None: ...
+
+    def delete_group(self, group_id: int) -> None:
+        """The conversations in it stay."""
         ...
 
 
@@ -198,6 +218,8 @@ class Archive(Protocol):
     ) -> Sequence[SessionInfo]:
         """Those that were active in a period, without the one that the turn belongs to."""
         ...
+
+    def groups(self) -> Sequence[Group]: ...
 
     def turns(self, session_id: int) -> Sequence[Turn]: ...
 

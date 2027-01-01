@@ -4,7 +4,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Gene
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, replace
 from importlib.resources import files
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -17,9 +17,10 @@ from cgd import protocol as p
 from cgd.api import preferences
 from cgd.api.auth import COOKIE, Auth
 from cgd.api.gpu import read_gpu
+from cgd.api.trash import Trash
 from cgd.config import Settings
 from cgd.domain.errors import RequestError, SpeechError, StorageError, ToolError
-from cgd.domain.models import Fact, SessionInfo
+from cgd.domain.models import Fact, SessionChange, SessionInfo
 from cgd.orchestrator.service import Orchestrator
 from cgd.policy.plugins import PLUGINS, RECALL, Plugins
 from cgd.speech.listening import NameListener
@@ -44,6 +45,7 @@ LOGIN_HINT = """<!doctype html><html lang="de"><meta charset="utf-8"><title>CGD<
 MAX_WAITING_EVENTS = 2000
 MAX_PIECE_SECONDS = 2
 SHOWN_ACTIONS = 30
+UNDO_SECONDS = 12.0  # a little longer than the page offers it
 OWN_CLICK = (
     "CGD hat gerade selbst die Maus benutzt. Zur Sicherheit zählt dieser Klick nicht. "
     "Bitte klicke in zwei Sekunden noch einmal."
@@ -67,15 +69,18 @@ def create_app(
     chats: ChatSearch | None = None,
 ) -> FastAPI:
     preferences_file = settings.data_dir / "preferences.json"
+    trash = Trash(orchestrator, attachments, UNDO_SECONDS)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         loading = asyncio.create_task(prepare_model()) if prepare_model else None
         if library:
             library.start()
+        trash.start()
         yield
         if loading:
             loading.cancel()
+        trash.close()
         await orchestrator.aclose()
         await asyncio.to_thread(control.close)
         if library:
@@ -139,28 +144,65 @@ def create_app(
         return HTMLResponse(page)
 
     @app.get("/api/sessions", dependencies=protected)
-    async def sessions() -> list[p.SessionView]:
-        return [p.SessionView(**_session(s)) for s in orchestrator.sessions()]
+    async def sessions(archived: bool = False) -> list[p.SessionView]:
+        return [p.SessionView(**_session(s)) for s in orchestrator.sessions(archived=archived)]
 
     @app.patch("/api/sessions/{session_id}", dependencies=protected)
     async def change_session(session_id: int, change: p.SessionChange) -> dict[str, bool]:
         """Only for the user: the assistant has no tool that leads here."""
+        given = cast(SessionChange, change.model_dump(exclude_unset=True))
         with _problems():
-            try:
-                orchestrator.change(session_id, change.title, change.is_pinned)
-            except RequestError as e:
-                raise HTTPException(404, str(e)) from e
+            orchestrator.change(session_id, given)
         return {"changed": True}
+
+    @app.post("/api/sessions/{session_id}/trash", dependencies=only_user)
+    async def trash_session(session_id: int) -> p.Trashed:
+        """Only for the user. It is deleted for good after `UNDO_SECONDS`."""
+        with _problems():
+            return p.Trashed(files=trash.put(session_id))
+
+    @app.put("/api/sessions/{session_id}/trash", dependencies=only_user)
+    async def choose_files(session_id: int, choice: p.TrashChoice) -> dict[str, bool]:
+        with _problems():
+            trash.choose_files(session_id, choice.with_files)
+        return {"changed": True}
+
+    @app.delete("/api/sessions/{session_id}/trash", dependencies=protected)
+    async def restore_session(session_id: int) -> dict[str, bool]:
+        with _problems():
+            trash.restore(session_id)
+        return {"restored": True}
+
+    @app.get("/api/groups", dependencies=protected)
+    async def groups() -> list[p.GroupView]:
+        return [p.GroupView(**asdict(g)) for g in orchestrator.groups()]
+
+    @app.post("/api/groups", dependencies=protected)
+    async def add_group(new: p.NewGroup) -> p.GroupView:
+        with _problems():
+            return p.GroupView(**asdict(orchestrator.add_group(new.kind, new.name)))
+
+    @app.patch("/api/groups/{group_id}", dependencies=protected)
+    async def rename_group(group_id: int, new: p.GroupName) -> dict[str, bool]:
+        with _problems():
+            orchestrator.rename_group(group_id, new.name)
+        return {"changed": True}
+
+    @app.delete("/api/groups/{group_id}", dependencies=protected)
+    async def delete_group(group_id: int) -> dict[str, bool]:
+        with _problems():
+            orchestrator.delete_group(group_id)
+        return {"deleted": True}
 
     @app.get("/api/search", dependencies=protected)
     async def search_chats(
-        q: Annotated[str, Query(max_length=300)], mode: Mode = "hybrid"
+        q: Annotated[str, Query(max_length=300)], mode: Mode = "hybrid", archived: bool = True
     ) -> p.FoundChats:
         """For the sidebar. Reads only what is saved, and the texts stay on this computer."""
         if chats is None:
             return p.FoundChats(chats=[])
         with _problems():
-            found, note = await asyncio.to_thread(chats.find, q, mode)
+            found, note = await asyncio.to_thread(chats.find, q, mode, archived)
         return p.FoundChats(
             chats=[
                 p.FoundChat(
@@ -415,6 +457,8 @@ def create_app(
 def _problems() -> Generator[None]:
     try:
         yield
+    except RequestError as e:
+        raise HTTPException(404, str(e)) from e
     except (ToolError, StorageError) as e:
         raise HTTPException(409, str(e)) from e
 

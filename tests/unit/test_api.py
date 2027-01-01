@@ -16,8 +16,9 @@ from cgd import protocol as p
 from cgd.api import server
 from cgd.api.auth import Auth, load_or_create_token
 from cgd.api.server import create_app
+from cgd.api.trash import Trash
 from cgd.config import Settings
-from cgd.domain.errors import SpeechError
+from cgd.domain.errors import RequestError, SpeechError
 from cgd.domain.models import Finished, TextDelta
 from cgd.llm.fake import FakeEmbedder, FakeModel
 from cgd.orchestrator.service import Orchestrator
@@ -380,6 +381,9 @@ def test_the_settings_show_the_state_of_the_index(tmp_path: Path):
     class Idle:
         async def aclose(self) -> None: ...
 
+        def trashed(self) -> list[int]:
+            return []
+
     app = create_app(
         Settings(), cast(Any, Idle()), Auth(TOKEN, 8765), none, none, none, none, none, plugins,
         control, ActionLog(tmp_path / "log"), None, library,
@@ -511,3 +515,101 @@ def test_chats_are_renamed_and_pinned(client: TestClient):
     assert (chat["title"], chat["title_is_custom"], chat["is_pinned"]) == ("Hi", False, True)
     too_long = client.patch("/api/sessions/1", json={"title": "x" * 201}, headers=BEARER)
     assert too_long.status_code == 422
+
+
+def ask_something(client: TestClient, text: str) -> None:
+    with client.websocket_connect("/ws", headers={**BEARER, **HOST}) as socket:
+        socket.send_json({"type": "session.attach", "session_id": None})
+        socket.send_json({"type": "input.text", "text": text})
+        while socket.receive_json()["type"] != "task.finished":
+            pass
+
+
+def test_chats_are_sorted_into_groups_and_archived(client: TestClient):
+    ask_something(client, "Hi")
+    chat = "/api/sessions/1"
+
+    def change(**values: Any) -> int:
+        return client.patch(chat, json=values, headers=BEARER).status_code
+
+    assert client.get("/api/groups").status_code == 401
+    new = {"kind": "project", "name": " Reise  nach Rom "}
+    group = client.post("/api/groups", json=new, headers=BEARER).json()
+    assert group["name"] == "Reise nach Rom"
+    again = {"kind": "project", "name": "reise nach rom"}
+    assert client.post("/api/groups", json=again, headers=BEARER).json() == group
+    blank = {"kind": "section", "name": " "}
+    assert client.post("/api/groups", json=blank, headers=BEARER).status_code == 404
+    assert change(project_id=group["id"], is_unread=True) == 200
+    assert change(section_id=group["id"]) == change(project_id=99) == 404
+    (found,) = client.get("/api/sessions", headers=BEARER).json()
+    assert found["project_id"] == group["id"] and found["is_unread"]
+    assert change(is_archived=True) == 200
+    assert client.get("/api/sessions", headers=BEARER).json() == []
+    (found,) = client.get("/api/sessions?archived=true", headers=BEARER).json()
+    assert found["is_archived"] and found["project_id"] == group["id"]
+    assert client.delete(f"/api/groups/{group['id']}", headers=BEARER).status_code == 200
+    (found,) = client.get("/api/sessions?archived=true", headers=BEARER).json()
+    assert found["project_id"] is None
+
+
+def test_deleting_a_chat_can_be_undone_for_a_moment(client: TestClient):
+    ask_something(client, "Hi")
+    trash = "/api/sessions/1/trash"
+    assert client.post(trash).status_code == 401
+    assert client.delete(trash, headers=BEARER).status_code == 404
+    assert client.post(trash, headers=BEARER).json() == {"files": []}
+    assert client.post(trash, headers=BEARER).status_code == 200  # pressed twice
+    assert client.get("/api/sessions", headers=BEARER).json() == []
+    assert client.get("/api/search?q=hi", headers=BEARER).json()["chats"] == []
+    assert client.patch("/api/sessions/1", json={}, headers=BEARER).status_code == 404
+    with client.websocket_connect("/ws", headers={**BEARER, **HOST}) as socket:
+        socket.send_json({"type": "session.attach", "session_id": 1})
+        assert socket.receive_json()["type"] == "error"
+    assert client.delete(trash, headers=BEARER).status_code == 200
+    assert len(client.get("/api/sessions", headers=BEARER).json()) == 1
+
+
+def test_deleted_chats_are_removed_after_a_moment_at_the_end_and_after_a_crash():
+    gone: list[Any] = []
+
+    class Chats:
+        def questions(self, number: int) -> list[str]:
+            return [f"Hallo {number}"]
+
+        def trash(self, number: int) -> None: ...
+
+        def restore(self, number: int) -> None: ...
+
+        def delete(self, number: int) -> None:
+            gone.append(number)
+
+        def trashed(self) -> list[int]:
+            return [9]
+
+    class Copies:
+        def named_in(self, messages: list[str]) -> list[str]:
+            return messages
+
+        def delete(self, name: str) -> None:
+            gone.append(name)
+
+    async def scenario() -> None:
+        trash = Trash(cast(Any, Chats()), cast(Any, Copies()), 0.05)
+        trash.start()
+        assert gone == [9]  # without asking about its files again
+        assert trash.put(1) == ["Hallo 1"]
+        trash.choose_files(1, True)
+        trash.put(2)
+        trash.restore(2)
+        await asyncio.sleep(0.1)
+        assert gone == [9, 1, "Hallo 1"]
+        with pytest.raises(RequestError, match="endgültig"):
+            trash.restore(1)
+        trash.put(3)
+        trash.close()
+        assert gone[-1] == 3
+        await asyncio.sleep(0.1)
+        assert gone.count(3) == 1
+
+    asyncio.run(scenario())

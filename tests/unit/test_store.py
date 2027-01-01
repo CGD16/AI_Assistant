@@ -16,6 +16,7 @@ from sqlalchemy import create_engine
 
 from cgd.domain.errors import StorageError
 from cgd.domain.models import Origin, Profile, Step, Summary, TaskState, ToolCall
+from cgd.domain.passages import Area
 from cgd.storage.schema import metadata
 from cgd.storage.store import SqliteStore
 
@@ -24,6 +25,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from cgd.domain.models import Profile, Summary, TaskState
+from cgd.domain.passages import Area
 from cgd.storage.store import SqliteStore
 store = SqliteStore(Path(sys.argv[1]))
 session = None
@@ -101,12 +103,18 @@ def test_migrations_produce_the_declared_schema(tmp_path: Path):
     engine = create_engine(f"sqlite:///{tmp_path / 'cgd.db'}")
     with engine.connect() as db:
         # Alembic cannot describe virtual tables and the tables that belong to them.
-        assert (
-            compare_metadata(
-                MigrationContext.configure(db, opts={"include_object": is_declared}), metadata
-            )
-            == []
-        )
+        context = MigrationContext.configure(db, opts={"include_object": is_declared})
+        found = compare_metadata(context, metadata)
+        # Nor what happens on deletion, if a column was added together with its foreign key.
+        keys = [(change[0], *change[1].column_keys) for change in found]
+        groups = [
+            (kind, f"{n}_id") for kind in ("remove_fk", "add_fk") for n in ("project", "section")
+        ]
+        assert sorted(keys) == sorted(groups)
+        rules = db.exec_driver_sql("PRAGMA foreign_key_list(sessions)").all()
+        assert {(row[3], row[2], row[6]) for row in rules} == {
+            *(("section_id", "groups", "SET NULL"), ("project_id", "groups", "SET NULL")),
+        }
     engine.dispose()
 
 
@@ -176,10 +184,10 @@ def test_titles_and_pins_stay_after_a_restart(tmp_path: Path):
         store.begin_turn(None, text, Profile.CHAT, datetime.now(UTC)).session_id
         for text in ("eins", "zwei", "drei")
     ]
-    assert store.change_session(ids[0], "Mein Titel", True)
-    assert not store.change_session(99, "x", True)
+    assert store.change_session(ids[0], {"title": "Mein Titel", "is_pinned": True})
+    assert not store.change_session(99, {"title": "x"})
     first = store.sessions(10)[-1].pinned_at
-    assert first and store.change_session(ids[0], None, True)  # again: stays where it is
+    assert first and store.change_session(ids[0], {"is_pinned": True})  # again: stays where it is
     store.close()
     store = SqliteStore(tmp_path)
     found = store.sessions(10)
@@ -188,6 +196,37 @@ def test_titles_and_pins_stay_after_a_restart(tmp_path: Path):
     ]
     assert found[-1].pinned_at == first
     assert [s.id for s in store.sessions(2)] == [ids[2], ids[0]]  # pinned ones are never left out
-    store.change_session(ids[0], "", False)
+    store.change_session(ids[0], {"title": "", "is_pinned": False})
     assert (store.sessions(10)[-1].title, store.sessions(10)[-1].pinned_at) == ("eins", None)
+    store.close()
+
+
+def test_chats_are_sorted_put_away_and_hidden(tmp_path: Path):
+    store = SqliteStore(tmp_path)
+    now = datetime.now(UTC)
+    refs = [store.begin_turn(None, t, Profile.CHAT, now) for t in ("Apfel", "Birne", "Kirsche")]
+    for ref in refs:
+        store.finish_turn(ref, "Gern.", TaskState.COMPLETED)
+    first, second, third = (ref.session_id for ref in refs)
+    work, trip = store.add_group("section", "Arbeit"), store.add_group("project", "Reise")
+    store.change_session(first, {"section_id": work.id, "project_id": trip.id, "is_unread": True})
+    store.change_session(second, {"is_archived": True})
+    assert [s.id for s in store.sessions(1, archived=False)] == [first]  # sorted ones are kept
+    assert [s.id for s in store.sessions(9, archived=True)] == [second]
+    assert len(store.sessions(9)) == 3
+    info = store.sessions(1, archived=False)[0]
+    assert (info.section_id, info.project_id, info.is_unread) == (work.id, trip.id, True)
+    store.rename_group(trip.id, "Urlaub")
+    store.delete_group(work.id)
+    assert [g.name for g in store.groups()] == ["Urlaub"]
+    info = store.sessions(1, archived=False)[0]
+    assert (info.section_id, info.project_id) == (None, trip.id)
+    store.begin_turn(second, "Und jetzt?", Profile.CHAT, now)
+    assert not store.sessions(9, archived=True)  # whoever goes on with it gets it back
+
+    store.trash_session(third, True)
+    assert third not in [s.id for s in store.sessions(9)] and store.trashed() == [third]
+    assert store.find_words(Area("conversations"), ["kirsche"], 9) == []
+    store.trash_session(third, False)
+    assert store.find_words(Area("conversations"), ["kirsche"], 9) and not store.trashed()
     store.close()

@@ -1,4 +1,5 @@
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Column,
     ForeignKey,
@@ -8,6 +9,7 @@ from sqlalchemy import (
     MetaData,
     Table,
     Text,
+    false,
 )
 
 metadata = MetaData()
@@ -20,6 +22,22 @@ sessions = Table(
     Column("created_at", Text, nullable=False),
     Column("title", Text),  # given by the user; empty: the first question is the title
     Column("pinned_at", Text),
+    Column("section_id", Integer, ForeignKey("groups.id", ondelete="SET NULL")),
+    Column("project_id", Integer, ForeignKey("groups.id", ondelete="SET NULL")),
+    Column("is_unread", Boolean, nullable=False, server_default=false()),
+    Column("is_archived", Boolean, nullable=False, server_default=false()),
+    Column("deleted_at", Text),  # hidden, and removed for good a few seconds later
+    sqlite_autoincrement=True,
+)
+
+# What the user sorts conversations into. Each can have one section and one project.
+groups = Table(
+    "groups",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("kind", Text, nullable=False),
+    Column("name", Text, nullable=False),
+    CheckConstraint("kind IN ('section', 'project')", name="known_kind"),
     sqlite_autoincrement=True,
 )
 

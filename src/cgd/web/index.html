@@ -35,6 +35,7 @@
       <label title="Nur Chats, in denen alle Wörter vorkommen"><input type="radio" name="search-mode" value="words">Wörtlich</label>
       <label title="Nur Chats, in denen es um etwas Ähnliches geht"><input type="radio" name="search-mode" value="meaning">Semantisch</label>
     </div>
+    <label id="search-archive"><input id="with-archive" type="checkbox" checked> Auch im Archiv suchen</label>
     <p id="search-note" role="status"></p>
   </div>
   <button id="new" type="button">Neues Gespräch</button>
@@ -81,17 +82,7 @@
   </form>
   <div id="drop" hidden>Dateien hier ablegen</div>
 </main>
-<dialog id="delete" aria-labelledby="delete-heading">
-  <h2 id="delete-heading">Gespräch löschen?</h2>
-  <p id="delete-title"></p>
-  <p>Das ist endgültig. Dateien, die CGD angelegt oder geändert hat, bleiben, lassen sich aber nicht mehr rückgängig machen. Auch was CGD sich gemerkt hat, bleibt im Gedächtnis.</p>
-  <label id="delete-files" hidden><input id="delete-files-too" type="checkbox"> <span></span></label>
-  <p id="delete-error" role="alert"></p>
-  <div class="step-actions">
-    <button id="delete-yes" type="button" class="danger">Löschen</button>
-    <button id="delete-no" type="button" autofocus>Behalten</button>
-  </div>
-</dialog>
+<div id="toasts" role="status"></div>
 <dialog id="project" aria-labelledby="project-heading">
   <form id="project-form">
     <h2 id="project-heading">Projekt für diese Sitzung freigeben</h2>

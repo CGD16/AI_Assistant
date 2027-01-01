@@ -55,12 +55,15 @@ class ChatSearch:
         self._embedder = embedder
         self._titles: dict[str, bytes] = {}  # their vectors, only as long as they are in use
 
-    def find(self, query: str, mode: Mode = "hybrid") -> tuple[list[FoundChat], str]:
+    def find(
+        self, query: str, mode: Mode = "hybrid", archived: bool = True
+    ) -> tuple[list[FoundChat], str]:
         """The best first, and a note if the search by meaning was not possible."""
         terms = terms_of(query)
         if not terms:
             return [], ""
-        chats = {s.id: s for s in self._archive.conversations(None, None, None, 1_000_000)}
+        everything = self._archive.conversations(None, None, None, 1_000_000)
+        chats = {s.id: s for s in everything if archived or not s.is_archived}
         meant, note = dict[int, Hit | None](), ""
         if mode != "words":
             try:
@@ -88,9 +91,14 @@ class ChatSearch:
     def _by_words(
         self, phrase: str, terms: Sequence[str], chats: dict[int, SessionInfo]
     ) -> dict[int, Hit | None]:
-        """Chats that contain every term in title, date or text, each with its best passage."""
+        """Chats with every term in title, date, group or text, each with its best passage."""
+        names = {group.id: group.name for group in self._archive.groups()}
         heads = {
-            number: fold(f"{_title(s)} {_dates(s.last_active)}") for number, s in chats.items()
+            number: fold(
+                f"{_title(s)} {_dates(s.last_active)} {names.get(s.section_id or 0, '')} "
+                f"{names.get(s.project_id or 0, '')}"
+            )
+            for number, s in chats.items()
         }
         left = set(chats)
         passages: dict[int, dict[int, int]] = {}  # of each chat, with the number of terms in them
