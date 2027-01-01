@@ -1198,7 +1198,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Approving by voice, in free wording | New, tested with synthetic speech |
 | Hands-free conversation mode with a face | Works |
 | Remembering and forgetting on request | Works |
-| Searching chats in the sidebar, literally and by description | New, tested in the real page with the real search model and made-up chats |
+| Searching chats in the sidebar, literally and by description | Works; confirmed in daily use, quality measured with made-up chats |
 | Searching past conversations and documents by words and meaning | New, tested with the real models on made-up conversations and documents |
 | Plugins with switches and rights | Works |
 | Operating programs with mouse and keyboard, closing them | Works; clicks confirmed on a real 4K screen at 133 %, automated tests use a stand-in for GNOME |
