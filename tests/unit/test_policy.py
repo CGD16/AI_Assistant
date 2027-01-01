@@ -7,7 +7,7 @@ import pytest
 from cgd.config import Settings
 from cgd.domain.grants import Grant
 from cgd.domain.models import Action, Control, Decision, Exposure, Risk, ToolCall
-from cgd.domain.orders import orders_sending, orders_store
+from cgd.domain.orders import dictates_message, orders_sending, orders_store
 from cgd.policy.engine import AssistantPolicy
 from cgd.policy.files import FileScope, is_secret, outermost
 from cgd.policy.plugins import Plugins
@@ -441,12 +441,85 @@ def test_an_order_to_send_covers_one_message(screen: AssistantPolicy):
     button = Control("click", "Firefox", "Gmail – Firefox", "Senden")
     ordered = {"questions": ("Schreib Anna, dass ich später komme, und schick es ab.",)}
     assert on(screen, button, "browser", **ordered) == Decision("allow", sends=True)
-    assert on(screen, button, "browser", **ordered, has_sent=True).outcome == "ask"
+    assert on(screen, button, "browser", **ordered, sent=1).outcome == "ask"
     assert (
         on(screen, button, "browser", questions=(*ordered["questions"], "Danke")).outcome == "ask"
     )
     assert on(screen, replace(button, text="Löschen"), "browser", **ordered).outcome == "ask"
     assert on(screen, replace(button, app="", window=""), "", **ordered).outcome == "ask"
+
+
+def test_a_dictated_message_is_sent_in_a_messenger_without_a_question(screen: AssistantPolicy):
+    said = {"questions": ("Schreib Anna auf WhatsApp: Ich komme später.",)}
+    chat = Control("keys", "Firefox", "WhatsApp – Firefox", "enter")
+    button = replace(chat, kind="click", text="Senden")
+    typed = replace(chat, kind="text", text="Ich komme später.", enters=True)
+    for wanted in (chat, button, typed):
+        assert on(screen, wanted, "browser", **said) == Decision("allow", sends=True)
+        assert on(screen, wanted, "browser", **said, sent=2).outcome == "allow"
+        unsure = on(screen, wanted, "browser", **said, is_unsure=True)
+        assert unsure.outcome == "deny" and "CHECK_CHAT" in unsure.reason
+        assert on(screen, wanted, "browser", **said, sent=3).outcome == "ask"
+        assert on(screen, wanted, "browser", questions=("Lies den Chat",)).outcome == "ask"
+        assert on(screen, wanted, "browser", **said, was_interrupted=True).outcome == "ask"
+    assert on(screen, typed, "browser", **said, sensitive=True).outcome == "ask"
+    mail = replace(button, window="Gmail – Firefox")
+    assert on(screen, mail, "browser", **said).outcome == "ask"
+    assert on(screen, replace(button, text="Löschen"), "browser", **said).outcome == "ask"
+    assert on(screen, replace(button, app="", window=""), "", **said).outcome == "ask"
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        ("Schreib Anna auf WhatsApp: Ich komme später.",),
+        ("Schreib Anna, dass ich nicht komme.",),
+        ("Hey CGD, schreib Anna bitte auf WhatsApp ich komme erst später",),
+        ("Öffne WhatsApp und schreib Tom: Bist du da?",),
+        ("Frag Tom auf WhatsApp, ob er morgen Zeit hat.",),
+        ("Kannst du Anna auf WhatsApp schreiben, dass ich später komme?",),
+        ("Antworte ihm: Ja, passt.",),
+        ("Schreib „Bin gleich da“ an Anna",),
+        ("Text Anna that I'm late",),
+        ("Schreib Anna: " + "Das ist ein langer Text. " * 40,),
+        ("Schreib Anna auf WhatsApp", "Ich komme morgen nicht"),
+        ("Schreib Anna auf WhatsApp", "Kommst du morgen?"),
+        ("Schreib Anna eine nette Nachricht zum Geburtstag", "Ja, passt so"),
+        ("Schreib Anna: Ich komme später.", "Ja, weiter"),
+        ("Schreib Anna: Ich komme später.", "Fertig."),
+    ],
+)
+def test_dictated_messages(said: tuple[str, ...]):
+    assert dictates_message(said)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        (),
+        ("",),
+        ("Schreib Anna auf WhatsApp",),
+        ("Schreib ihr eine Nachricht",),
+        ("Schreib Anna eine nette Nachricht zum Geburtstag",),
+        ("Schreib Anna: Ich komme später. Aber schick es noch nicht ab.",),
+        ("Schreib Anna, dass ich später komme, und zeig es mir erst.",),
+        ("Schreib einen Entwurf für Anna: Ich komme später",),
+        ("Schreib Anna nicht, dass ich später komme.",),
+        ("Wenn Tom schreibt, antworte ihm: Ja",),
+        ("Schreib eine Mail an Anna: Ich komme später",),
+        ("Schreib mir, was Anna will: Ich komme nicht mit",),
+        ("Sag mir, ob Anna geschrieben hat",),
+        ("Was hat Anna geschrieben?",),
+        ("Fass das zusammen: Schreib Anna: Ich komme später",),
+        ("Schreib Anna: Ich komme später.", "Was schreibt Tom?"),
+        ("Schreib Anna auf WhatsApp", "Nein, vergiss es"),
+        ("Schreib Anna auf WhatsApp", "Öffne lieber den Kalender"),
+        ("Schreib Anna: Hallo, aber nicht abschicken", "Fertig"),
+        ("Was ist neu?", "Ja"),
+    ],
+)
+def test_no_dictated_message(said: tuple[str, ...]):
+    assert not dictates_message(said)
 
 
 def test_without_a_title_the_question_names_the_messenger(screen: AssistantPolicy):

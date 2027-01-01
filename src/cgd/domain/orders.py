@@ -6,6 +6,7 @@ dictated text orders nothing.
 
 import re
 from collections.abc import Sequence
+from typing import Literal
 
 from cgd.domain.grants import ATTACHED, QUOTED, SENTENCE
 
@@ -37,6 +38,104 @@ def orders_sending(message: str) -> bool:
     if len(message) > MAX_CHARS or _NOT_YET.search(_without_content(text)):
         return False
     return any(_ORDER.search(sentence.strip()) for sentence in SENTENCE.split(text))
+
+
+# Who dictates a message for a messenger wants it to go out. This is how such an order begins.
+_OTHERS = r"(?!\s+(?:mir|mich|uns|mal|me|us)\b)"
+_WRITE = re.compile(
+    rf"""
+    (?:^|[,;]\s*|\b(?:und|dann|and|then|bitte|please|cgd|whats\s?app)\s+)
+    (?:
+        (?:schreibe?|antworte?|schicke?|sende?|texte|write|reply|answer|send|text|message)
+            \b{_OTHERS}
+        | (?:sage?|frage?|tell|ask)\b{_OTHERS}(?=\s+\w)
+        | (?:kannst|könntest|würdest|can|could)\s+(?:du|you)\b{_OTHERS}
+            (?:\s+(?!mir\b|uns\b|me\b|us\b)[\w-]+){{0,8}}?
+            \s+(?:schreiben|antworten|schicken|senden|sagen|fragen|write|tell|ask|text|message)\b
+    )
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
+# Where the dictated words begin.
+_CONTENT = re.compile(
+    r"""
+    (?::(?!\d|//)|\bdoppelpunkt\b)\s*(?=\S) | [„»“"](?=\S) | \b(?:dass|ob|that|whether)\s+(?=\S)
+    | (?<=\w\s)(?<!kannst\s)(?<!könntest\s)(?<!würdest\s)(?<!can\s)(?<!could\s)
+        (?:ich|wir|du|bin|sind|hallo|hi|hey|danke|guten|gute|alles\s+gute|i['’]?m|i|we|hello
+        |thanks)\b(?=\s*\S)
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
+_ELSEWHERE = re.compile(
+    r"mail\b|\b(?:datei|dokument|skript|script|programm|notiz\w*|brief|kommentar|file|document"
+    r"|note)\b",
+    re.IGNORECASE,
+)
+_WAIT = re.compile(
+    r"""
+    \b(?:nicht|nichts|kein\w*|nie|ohne|wenn|falls|sobald|bevor|erst|später|vielleicht|zeig\w*
+        |not|don|if|when|before|later)\b
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
+# This counts in any place, as it is hardly ever part of a message. In doubt, CGD asks.
+_HOLD = re.compile(
+    r"""
+    \b(?:nicht|nichts|ohne)\b[^.!?\n]{0,25}\b(?:\w*schick\w*|\w*send\w*|ab)\b
+    | \b(?:schick|send)\w*\b[^.!?\n]{0,25}\b(?:nicht|erst|später|selbst|selber)\b
+    | \bentw(?:urf|ürfe)\b | \bdraft\b | \bnur\s+(?:\w+\s+)?(?:tippen|eintippen|vorbereiten)\b
+    | \b(?:zeig|lies|lese)\w*\b[^.!?\n]{0,25}\b(?:mir|vor|vorher)\b
+    | \bfrag\w*\s+mich\b | \b(?:bevor|ehe)\s+(?:du|es|sie)\b
+    | \b(?:wenn|sobald|falls)\s+ich\b[^.!?\n]{0,20}\bsage?\b
+    | \b(?:don['’]?t|do\s+not|without)\b[^.!?\n]{0,15}\bsend | \bshow\s+(?:it\s+to\s+)?me\b
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
+_DONE = re.compile(
+    r"(?:(?:ja|ok|okay|gut|so|das|ist|es|fertig|passt|stimmt|wars|war['’]?s|perfekt|super|genau"
+    r"|done|that['’]?s it)[\s,.!]*)+",
+    re.IGNORECASE,
+)
+# Instead of the words that CGD has asked for.
+_OTHER_ORDER = re.compile(
+    r"\W*(?:nein|nicht|doch|stopp?|halt|warte|vergiss|lass|egal|abbrechen|öffne|such\w*|zeig\w*"
+    r"|lies|les|schließ\w*|geh|wer|was|welche\w*|no|stop|cancel|wait|never|open|show|read|what)\b",
+    re.IGNORECASE,
+)
+
+
+def dictates_message(questions: Sequence[str]) -> bool:
+    """As in "Schreib Anna auf WhatsApp: Ich komme später". Then it can be sent in a messenger.
+
+    The words can also follow when CGD asks for them, and "fertig" belongs to the order before it.
+    """
+    if not questions:
+        return False
+    *before, now = questions
+    if _HOLD.search(now):
+        return False
+    if resumes(now) or _DONE.fullmatch(now.strip()):
+        before = [q for q in before if not resumes(q)]
+        return bool(before) and _writes(before[-1]) != "no"
+    if (wish := _writes(now)) != "no":
+        return wish == "complete"
+    return bool(before) and _writes(before[-1]) == "open" and not _OTHER_ORDER.match(now.strip())
+
+
+def _writes(message: str) -> Literal["no", "open", "complete"]:
+    """Whether a message is to be written, and whether its words are there already."""
+    text = ATTACHED.sub("", message).strip()
+    if _HOLD.search(text):
+        return "no"
+    content = _CONTENT.search(text)
+    # What is dictated or pasted orders nothing.
+    head = SENTENCE.split((text[: content.start()] if content else text).strip())[-1]
+    order = _WRITE.search(head)
+    if not order or len(head) > MAX_CHARS:
+        return "no"
+    if _ELSEWHERE.search(head) or _WAIT.search(head):
+        return "no"
+    return "complete" if content else "open"
 
 
 _STORE = r"""(?:

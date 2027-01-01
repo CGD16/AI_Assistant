@@ -8,7 +8,7 @@ from cgd.domain.desktop_settings import PANEL, SYSTEM
 from cgd.domain.forbidden import MENTIONED
 from cgd.domain.grants import Grant
 from cgd.domain.models import Action, Control, Decision, Exposure
-from cgd.domain.orders import orders_sending
+from cgd.domain.orders import dictates_message, orders_sending
 from cgd.domain.overlays import ESSENTIAL, is_button, orders_consent
 from cgd.domain.unsaved import orders_discarding
 from cgd.policy.commands import is_final, looks_final
@@ -93,6 +93,9 @@ MESSENGERS = re.compile(
     r"|\belement\b|\bchat\b",
     re.IGNORECASE,
 )
+# For a dictated message: Enter also opens the chat that was searched for, and there can be two
+# recipients. More than that asks.
+SENT_AT_MOST = 3
 # In a terminal, everything else can run something.
 HARMLESS_IN_TERMINAL = frozenset(
     {
@@ -182,6 +185,12 @@ WOULD_MARK_READ = (
     "Der Nutzer wollte nur wissen, was es Neues gibt. Ein Klick oder eine Eingabe in den "
     "Nachrichten könnte sie als gelesen markieren oder beantworten. Nimm check_messages, das liest "
     "nur die Chatliste, und antworte mit dem, was dort steht. [WOULD_MARK_READ]"
+)
+CHECK_CHAT = (
+    "Noch nicht gesendet: Der letzte Schritt hatte keine bestätigte Wirkung, vielleicht ist ein "
+    "anderer Chat offen. Sieh mit look_at_screen nach, ob oben im offenen Chat der richtige Name "
+    "steht und was im Eingabefeld steht. Stimmt beides, sende, sonst öffne zuerst den richtigen "
+    "Chat. [CHECK_CHAT]"
 )
 # These change which chats are listed, and nothing else.
 CHAT_FILTERS = re.compile(
@@ -329,7 +338,13 @@ def _final(action: Action, wanted: Control, exposure: Exposure) -> Decision | No
         or (wanted.kind == "keys" and wanted.text in SENDING_KEYS and (is_sending or is_unknown))
         or (enters and is_sending and is_messenger)
     ):
-        if orders_sending(question) and not (exposure.has_sent or is_unknown):
+        is_ordered = not exposure.sent and orders_sending(question)
+        is_dictated = (
+            is_messenger and exposure.sent < SENT_AT_MOST and dictates_message(exposure.questions)
+        )
+        if (is_ordered or is_dictated) and not is_unknown:
+            if is_messenger and exposure.is_unsure:
+                return Decision("deny", CHECK_CHAT)
             return Decision("allow", sends=True)
         reason = "Damit geht eine Nachricht an andere hinaus. Prüfe Empfänger und Text."
         return replace(_ask_once(reason), sends=True)

@@ -334,7 +334,7 @@ class _Running:
     explained: set[str] = field(default_factory=set[str])  # hints about unknown windows
     is_outdated: bool = False  # clients still show what may no longer be seen
     granted: set[str] = field(default_factory=set[str])  # scopes approved for the whole task
-    has_sent: bool = False  # a message; the next one asks
+    sent: int = 0  # messages; an order covers only so many
     resumes: bool = False  # what was stopped in the last answer
     briefing: date | None = None  # the day for which the user wants to know what is new
     refused: set[str] = field(default_factory=set[str])  # exact calls the user has refused
@@ -1178,7 +1178,8 @@ class Orchestrator:
 
             # Computed for every call, as the previous one may have brought in something new.
             exposure = _exposure(running.steps, running.earlier)
-            exposure = replace(exposure, grant=grant, has_sent=running.has_sent)
+            exposure = replace(exposure, grant=grant, sent=running.sent)
+            exposure = replace(exposure, is_unsure=_is_unsure(running.steps))
             decision = self._policy.decide(action, exposure)
             if decision.is_sensitive:
                 step = replace(step, is_sensitive=True)
@@ -1197,7 +1198,7 @@ class Orchestrator:
             key_word = decision.grant or call.name
             scopes = running.granted | self._scopes.get(running.ref.session_id, set())
             if decision.outcome == "allow" or (decision.grantable and key_word in scopes):
-                running.has_sent |= decision.sends
+                running.sent += decision.sends
                 break
             key = _refusal_key(action, decision, exposure)
             if key in running.refused:
@@ -1240,7 +1241,7 @@ class Orchestrator:
                 running.granted.add(key_word)
             if answer.decision == "session" and _for_session(step):
                 self._scopes.setdefault(running.ref.session_id, set()).add(key_word)
-            running.has_sent |= decision.sends
+            running.sent += decision.sends
             action = replace(action, approved=True, secret=answer.secret)
             break
         if action.is_sensitive and not action.control:
@@ -1571,6 +1572,18 @@ def _exposure(steps: Sequence[Step], before: Exposure) -> Exposure:
         links=(*before.links, *(link for s in steps for link in s.links)),
         questions=before.questions,
     )
+
+
+def _is_unsure(steps: Sequence[Step]) -> bool:
+    """Whether the last input may have failed, so that another chat could still be open."""
+    for step in reversed(steps):
+        if step.call.name in ("look_at_screen", "read_all") and step.state is StepState.OK:
+            return False
+        # A refusal has touched nothing, so what was before it still counts.
+        is_input = step.call.name in ("click", "press_keys", "type_text", "open_app")
+        if is_input and step.state is not StepState.DENIED:
+            return step.state is not StepState.OK or bool(step.code)
+    return False
 
 
 def _was_interrupted(steps: Sequence[Step]) -> bool:

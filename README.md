@@ -545,7 +545,7 @@ What belongs to a plugin that is on runs without questions: reading, searching, 
 | | How long your approval lasts |
 |---|---|
 | Deleting, dragging something to the trash, changing many files or entries at once, buying, publishing, installing, granting permissions | this step |
-| Sending a message to others, unless your request already says so, such as "Schreib Anna … und schick es ab". That covers one message. | this step |
+| Sending a message to others, unless your request already says so, such as "Schreib Anna … und schick es ab". That covers one message. In a messenger, [dictating it is enough](#dictating-messages). | this step |
 | Discarding unsaved changes, unless your request says so, such as "Schließ den Editor, ohne zu speichern" | this step |
 | Closing confidential windows, such as a password manager or online banking, or CGD itself. Everything else [closes at once](#closing-windows-and-programs). | this step |
 | Shell commands that change something, and input in a terminal | the task, if you choose so; commands that delete, send or need special rights, and all of them after web pages or the screen were read, are shown one by one. In a [project that you open for the session](#letting-cgd-work-in-a-project-without-questions), most run without asking |
@@ -556,6 +556,16 @@ What belongs to a plugin that is on runs without questions: reading, searching, 
 | Remembering something you did not ask for, and forgetting | this step |
 | After web pages were read: opening an unknown address that carries data, or a page with scripts | this step |
 | In an opened project: a command that wants to reach an unknown address, or the internet at all after web pages were read | this step, the task or the session |
+
+#### Dictating messages
+
+In a messenger such as WhatsApp, Telegram, Signal, Slack or Teams, CGD sends a message without a question once you have said what it should contain: "Schreib Anna auf WhatsApp: Ich komme später" or "Antworte ihm, dass es passt". If you only say "Schreib Anna", CGD asks for the words and sends them after your answer.
+
+- **To stop before sending**, say so: "… aber noch nicht abschicken", "zeig es mir erst" or "als Entwurf".
+- **CGD still asks** if you only named a topic ("eine nette Nachricht zum Geburtstag"), if the window is unknown, after you have used mouse or keyboard yourself, if the text could contain sensitive data, and after three sending steps in one answer. Enter in the search for a contact counts as one.
+- **E-mails and posts** still need "… und schick es ab".
+- **If the last click or key had no confirmed effect**, CGD has to look at the screen again before it sends, as another chat could still be open.
+- CGD does not take back a sent message. The model is told to check the open chat first, but it can pick the wrong one if names are similar.
 
 *Für diese Sitzung erlauben* lasts until you leave the conversation, quit CGD, or say "Sperr das wieder". It is not saved, and the terminal client does not offer it. A request that nobody answers expires after 30 minutes, and the step is not carried out. If you refuse, CGD looks for another way, and after two refusals of the same kind it does not ask again in this answer.
 
@@ -1180,6 +1190,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Reaching and maximizing windows of every program in several ways | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
 | Putting away popups and cookie banners | New, tested with a stand-in for GNOME, and with the real model on simulated banners |
 | Briefing from calendar and WhatsApp, without marking messages as read | New, tested with a stand-in for GNOME, and with the real model on a simulated calendar and WhatsApp, not yet on the real pages |
+| Sending dictated messages in messengers without a question | New, covered by automated tests, not yet tried in a real messenger |
 | Going on with the mouse if a shortcut has no effect | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
 | Starting several applications at once, switching between their tabs | New, tested with a stand-in for GNOME and a simulated browser, and with the real model on simulated pages, not yet in a real browser |
 | Quick settings, settings of GNOME, media keys and own shortcuts | New, tested with a simulated desktop and the real model; only reading the values was tried on a real GNOME |

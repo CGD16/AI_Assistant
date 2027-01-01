@@ -213,7 +213,8 @@ class Exposure:
     was_interrupted: bool = False  # by the user, who has not agreed to going on yet
     grant: Grant | None = None  # for sensitive data, only in this session
     sensitive: bool = False  # the model knows something that only the grant has opened
-    has_sent: bool = False  # in this answer; an order to send covers one message
+    is_unsure: bool = False  # the last input had no confirmed effect, and nobody has looked since
+    sent: int = 0  # messages in this answer; an order to send covers only so many
 
 
 @dataclass(frozen=True, slots=True)

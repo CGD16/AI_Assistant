@@ -1557,6 +1557,32 @@ def test_only_the_first_message_is_covered_by_the_order(store: SqliteStore, tmp_
     assert [s.state for s in store.turns(1)[0].steps] == [StepState.OK, StepState.DENIED]
 
 
+def test_a_dictated_message_is_sent_after_a_look_if_the_chat_is_not_certain(
+    store: SqliteStore, tmp_path: Path
+):
+    turned_on(tmp_path)
+    look, send = request("look_at_screen"), request("type_text", text="Hallo", then_press="enter")
+    missed = request("click", target="Anna", view=1, goal="Chat öffnen")
+    model = FakeModel(look, missed, send, look, send, [TextDelta("Gesendet."), END])
+
+    async def scenario(o: Orchestrator) -> None:
+        client = Client()
+        o.attach(client, None)
+        o.submit(client, "Schreib Anna auf WhatsApp: Hallo", Profile.CHAT)
+        await client.finished()
+
+    desktop = FakeDesktop(["Anna          20:45"], "Firefox", "WhatsApp")
+    run(store, model, scenario, desktop)
+    steps = store.turns(1)[0].steps
+    assert [s.state for s in steps[:4]] == [
+        *(StepState.OK, StepState.ERROR, StepState.DENIED, StepState.OK),
+    ]
+    assert "CHECK_CHAT" in steps[2].result
+    assert steps[4].state is not StepState.DENIED
+    assert steps[4].asked_at == 0
+    assert sum(e == ["key", 0xFF0D, 1] for e in desktop.played) == 1
+
+
 # Reading something in a program
 
 
