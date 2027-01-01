@@ -283,6 +283,7 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 - [x] Put away popups and cookie banners, with the necessary cookies only.
 - [x] Go on with the mouse if a shortcut has no effect, and drag with it.
 - [x] Sum up calendar and unread messages when asked what is new, without opening a chat.
+- [x] Start up to three applications at the same time, and find their tabs again.
 - [x] Use the buttons in title bars, and close windows without a question but without losing changes.
 - [x] Open sensitive data for one session only.
 
@@ -587,12 +588,12 @@ Say what you want in everyday language. CGD chooses the tools, a file name, a fi
 
 ### Asking what is new
 
-"Was steht an?", "Gibt's was Neues?", "Was habe ich verpasst?" and similar questions without a topic start a briefing. CGD opens WhatsApp and the calendar by itself, without asking first, and answers in two short parts that can be read aloud:
+"Was steht an?", "Gibt's was Neues?", "Was habe ich verpasst?" and similar questions without a topic start a briefing. CGD opens WhatsApp and the calendar [at the same time](#several-applications-at-once), without asking first, reads one after the other, and answers in two short parts that can be read aloud:
 
 - **Kalender:** appointments and deadlines of today and the next three days, with time and title. If the week ends before that, the next one is read as well.
 - **WhatsApp:** unread messages since midnight. Short ones are quoted, several are summed up by contact or group.
 
-If there is nothing in one part, or if it could not be read, the answer says so. It needs [mouse and keyboard control](#operating-programs-with-mouse-and-keyboard). In a test with a simulated calendar and WhatsApp, an answer took about 25 seconds.
+If there is nothing in one part, or if it could not be read, the answer says so. It needs [mouse and keyboard control](#operating-programs-with-mouse-and-keyboard). In a test with a simulated calendar and WhatsApp, an answer took about 25 to 30 seconds.
 
 - **Nothing is marked as read.** Opening a chat would do that, so CGD reads only the list of chats: it chooses the filter *Ungelesen*, scrolls the list, and then goes back to *Alle*. During a briefing, clicks on chats, typing and Enter in messengers are blocked by fixed rules, unless your request asks for them, such as "Was steht an? Öffne auch den Chat von Anna".
 - **The list shows little:** only the last message of each chat, and long ones are cut off. CGD says so. For the rest, ask it to open the chat, which marks it as read.
@@ -870,11 +871,27 @@ Afterwards, CGD compares the title of the page with the service:
 | `UNCONFIRMED` | The title does not tell, for example because the browser hides it. The assistant looks at the screen instead of opening the page again. |
 
 - An installed program comes first. Even if you add "im Browser", the assistant may start the program before it opens the page. Naming the address is safer, such as "Öffne open.spotify.com".
-- Only the visible tab of each window can be recognised, because GNOME does not tell the others. If the service is open in a tab behind, or its title does not name the service, a second tab opens.
+- GNOME only tells the visible tab of each window. CGD finds a tab behind it if it has opened or seen that tab itself since it was started, or if its name can be read in the tab bar. Otherwise, a second tab opens.
 - Without *Mehrere Fenster erkennen*, tabs in windows behind are not found, and Firefox Nightly often does not tell its title. Without mouse and keyboard control, the page only opens.
 - The plugin *Browser* has to be on. It also covers web applications for mail and calendar.
 - Password managers and banks that CGD recognises by their name are not looked for on the internet.
 - "Stopp" also ends the opening of a web page. A page that has already opened stays open.
+
+#### Several applications at once
+
+If a task needs two or three applications, CGD starts them together, so that they load at the same time. Then it works in one after the other:
+
+1. **Start:** what is open is used again, installed programs start, and the rest opens as web applications in tabs of their own. Nothing is clicked or typed meanwhile. CGD waits about four seconds at most, or up to twelve if the browser has to start first. What takes longer goes on loading and is read later.
+2. **Read:** CGD brings one application to the front, waits until its page has loaded and stands still, puts away popups, reads it, and goes on to the next.
+
+Between tabs, CGD presses `Ctrl+Tab` or `Ctrl+Shift+Tab` and checks the title after each step. If that does not lead there, it goes on with `Ctrl+Page Down` or `Ctrl+Page Up`, and then clicks the tab itself, twice at most. Firefox can switch by last use with `Ctrl+Tab`, so the second way is often needed there.
+
+- In tests with simulated pages that take four seconds to load, each application after the first was read about three seconds earlier. The first one is not faster, and most of the time of an answer is the model itself.
+- Three applications are the limit for each start. For more, CGD takes the rest afterwards.
+- If one cannot be opened, the others go on, and the answer names it.
+- If another window comes to the front while something loads, CGD stops the input and looks again.
+- On pages with credentials, banks and private windows, CGD presses nothing, not even to leave them. It opens the application in a new tab instead.
+- Clicking a tab needs *Mehrere Fenster erkennen*.
 
 #### Working in any application
 
@@ -1143,6 +1160,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Putting away popups and cookie banners | New, tested with a stand-in for GNOME, and with the real model on simulated banners |
 | Briefing from calendar and WhatsApp, without marking messages as read | New, tested with a stand-in for GNOME, and with the real model on a simulated calendar and WhatsApp, not yet on the real pages |
 | Going on with the mouse if a shortcut has no effect | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
+| Starting several applications at once, switching between their tabs | New, tested with a stand-in for GNOME and a simulated browser, and with the real model on simulated pages, not yet in a real browser |
 | Dragging with the mouse within a window | New, tested with a stand-in for GNOME, and with the real model on simulated windows |
 | Buttons in title bars, clicking windows to the front, closing without a question | New, tested with a stand-in for GNOME, the real symbols of GNOME, and the real model on simulated windows |
 | Using open windows again, starting programs through the search of GNOME | New, tested with a stand-in for GNOME |

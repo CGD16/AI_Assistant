@@ -44,6 +44,14 @@ class WebApp:
             return False
         return any(_plain(part) in self.names for part in SEPARATOR.split(title))
 
+    def is_tab(self, title: str) -> bool:
+        """Like `is_in`, but also while it loads, or if it asks for a login."""
+        host = self.url.partition("://")[2].partition("/")[0].removeprefix("www.")
+        text = title.casefold()
+        owner = host.split(".")[-2]
+        is_login = LOGIN.search(title) is not None and owner in text
+        return self.is_in(title) or is_login or text.startswith((host, f"www.{host}"))
+
     def page(self, title: str) -> Page:
         """What a page shows that was opened for this application."""
         if BROKEN.search(title.strip()):

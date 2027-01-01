@@ -25,7 +25,7 @@ HARMLESS = frozenset({"path", "paths", "source", "target", "app", "name", "then_
 SAYS_LITTLE = frozenset(
     {
         "write_file", "edit_file", "create_folder", "copy_file", "move_path", "delete_paths",
-        "list_directory", "open_app", "open_file",
+        "list_directory", "open_app", "open_apps", "open_file",
     }
 )  # fmt: skip
 # Their titles only name keys and programs, and quote what is clicked.

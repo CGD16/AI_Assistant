@@ -85,7 +85,7 @@ CONTENTS = re.compile(
     re.IGNORECASE,
 )
 # Afterwards, a program is only open.
-OPENING = frozenset({"open_app", "switch_to_app", "focus_window"})
+OPENING = frozenset({"open_app", "open_apps", "switch_to_app", "focus_window"})
 
 
 # "GNOME lässt das nicht zu" is only an answer after everything was tried.

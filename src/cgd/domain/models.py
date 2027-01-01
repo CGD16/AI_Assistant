@@ -103,7 +103,17 @@ class Control:
     """Looks at the screen, or uses mouse and keyboard, or closes a program."""
 
     kind: Literal[
-        "look", "click", "scroll", "keys", "text", "secret", "switch", "close", "list", "arrange"
+        "look",
+        "click",
+        "scroll",
+        "keys",
+        "text",
+        "secret",
+        "switch",
+        "close",
+        "list",
+        "arrange",
+        "launch",
     ]
     app: str = ""  # the program that is affected, as the user knows it; empty: unknown
     window: str = ""  # its title

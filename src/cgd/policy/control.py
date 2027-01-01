@@ -209,7 +209,7 @@ def _decide(action: Action, wanted: Control, exposure: Exposure, *, is_on: bool)
             "Es geht direkt in das Passwortfeld, die KI sieht es nicht, und es wird nicht "
             "gespeichert. Prüfe, dass das Fenster das richtige ist."
         )
-    if wanted.kind in ("list", "arrange"):
+    if wanted.kind in ("list", "arrange", "launch"):
         return Decision("allow")
     if wanted.kind in ("click", "keys", "text") and (question := _final(action, wanted, exposure)):
         return question

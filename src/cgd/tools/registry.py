@@ -38,6 +38,7 @@ from cgd.tools.files import (
     SearchFiles,
     WriteFile,
 )
+from cgd.tools.launching import OpenApps
 from cgd.tools.memory import UNDO, Forget, MemoryTools, Remember
 from cgd.tools.recall import RecallTools, SearchConversations, SearchDocuments
 from cgd.tools.sandbox import RunCode, Sandbox
@@ -64,6 +65,7 @@ TOOLS: Mapping[str, type[Arguments]] = {
         RunCommand,
         SystemStatus,
         OpenApp,
+        OpenApps,
         OpenFile,
         OpenUrl,
         Remember,
@@ -145,6 +147,8 @@ class ToolRegistry:
             return self._recall.prepare(call, arguments)
         if isinstance(arguments, STEPS):
             return self._control.prepare(call, arguments)
+        if isinstance(arguments, OpenApps):
+            return self._control.prepare_launch(call, arguments)
         if isinstance(arguments, WriteFile | EditFile) and REMOVED in str(call.arguments):
             raise ToolError(
                 f"Der Text enthält „{REMOVED}“. Das würde echte Zugangsdaten in der Datei "
@@ -205,6 +209,8 @@ class ToolRegistry:
         arguments = self._arguments(action.call)
         if isinstance(arguments, STEPS) or (isinstance(arguments, OpenApp) and action.control):
             return self._control.execute(action, arguments, cancelled)
+        if isinstance(arguments, OpenApps):
+            return self._control.launch(action, arguments, self._desktop.open_page, cancelled)
         if isinstance(arguments, WebSearch | FetchUrl):
             return self._web.execute(action, arguments)
         if isinstance(arguments, Remember | Forget):

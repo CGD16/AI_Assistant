@@ -11,6 +11,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from difflib import SequenceMatcher
+from functools import partial
 from itertools import count
 from pathlib import Path
 from typing import Annotated, Any, Literal, NamedTuple
@@ -24,7 +25,7 @@ from cgd.domain.grants import Grant
 from cgd.domain.models import Action, Control, Origin, Risk, ToolCall, ToolOutput
 from cgd.domain.overlays import Kind
 from cgd.domain.unsaved import Question, loses, question_in
-from cgd.domain.web_apps import WebApp, named
+from cgd.domain.web_apps import KNOWN, WebApp, named
 from cgd.policy.control import CLOSES, is_own, refusal
 from cgd.policy.plugins import CONTROL, Plugins
 from cgd.policy.secrets import is_secret_text, without_secrets
@@ -40,6 +41,7 @@ from cgd.tools.desktop import (
     find,
     identify,
     installed,
+    missing_web_app,
     start,
     usual_browser,
 )
@@ -53,6 +55,14 @@ from cgd.tools.effects import (
     is_other_screen,
 )
 from cgd.tools.gnome import Steering
+from cgd.tools.launching import (
+    LAUNCH_SECONDS,
+    Launch,
+    OpenApps,
+    ShowTab,
+    start_all,
+    wait_until,
+)
 from cgd.tools.overlays import Overlay, is_there, would_consent
 from cgd.tools.overlays import find as find_overlay
 from cgd.tools.reading import Collection, is_expander, moved, says
@@ -93,6 +103,11 @@ CLICKS_PER_GOAL = 3  # within one answer, except for entries of a list
 SCROLLS = 10  # at most, to read or find one thing within one answer
 LOADING_SECONDS = 1.0  # before the end of a page is taken for its end
 SCROLLS_UP = 5  # of these
+TABS = 15  # that are gone through to find one, for each way
+TAB_SECONDS = 0.8  # until the title shows that the tab has changed
+STEADY_SECONDS = 0.4  # that a window has to stay in front, and a picture the same
+STEADY_AT_MOST = 5  # seconds to wait for that, as some pages never stand still
+STRIP = 46  # height of the bar with the tabs; below, there may be bookmarks with the same names
 CHAT_LOADS = 6  # times that WhatsApp is looked at until its list is there
 NOTCHES = 4  # of the mouse wheel, before it is known how far they lead
 MOST_NOTCHES = 15
@@ -605,6 +620,9 @@ class ControlTools:
         self._last_app: App | None = None  # the program that was seen or operated last
         self._tabs: dict[str, str] = {}  # programs whose open tab the model knows, with its title
         self._opened = set[str]()  # programs that were opened for the request of this turn
+        self._launched = set[str]()  # programs started in this turn that may still be loading
+        # Web applications with a tab that may be hidden, with their browser, from left to right.
+        self._known_tabs: dict[str, str] = {}
         self._searches = Counter[str]()  # without success, for each program in this turn
         self._tries = Counter[tuple[str, Hashable]]()  # of each way to a window in this turn
         self._asks: Question = ""  # what a program asks on the newest view
@@ -827,7 +845,8 @@ class ControlTools:
         app, window, plugin, is_password = "", "", "", False
         window_id = workspace = 0
         named = getattr(arguments, "app", "")
-        target = self._program(named) if named else None
+        hidden = self._hidden_tab(arguments)
+        target = hidden[1] if hidden else self._program(named) if named else None
         meant: Window | None = None
         if self._plugins.is_on(CONTROL):  # otherwise, not even the active window is looked at
             app, window, plugin, is_password, window_id, workspace = self._focus()
@@ -845,6 +864,8 @@ class ControlTools:
                 is_unsure = not app and self._chosen == target
                 app, window, is_password = "" if is_unsure else target.name, "", False
                 window_id = workspace = 0
+        if hidden:  # what is in front of it now does not matter
+            app, window, is_password = hidden[1].name, hidden[0].name, False
         if target:
             app = app if self._plugins.is_on(CONTROL) else target.name
             plugin = target.plugin
@@ -1000,7 +1021,7 @@ class ControlTools:
     def _aimed_at(self, arguments: Steps, app: App | None) -> Window | None:
         """The window that a call means, if it is not simply the one in front."""
         if isinstance(arguments, CheckMessages):
-            return self._messenger()
+            return self._window_of(app) if app else self._messenger()
         number = getattr(arguments, "window", None)
         window = self._numbered(number) if number is not None else None
         if window and app and window.app != app.name:
@@ -1040,6 +1061,27 @@ class ControlTools:
             "WhatsApp ist nicht zu sehen. Öffne es zuerst mit open_app, name „WhatsApp“.",
             "WINDOW_MISSING",
         )
+
+    def _hidden_tab(self, arguments: Steps) -> tuple[WebApp, App] | None:
+        """The web application that is to be read, if it has a tab but is not in front."""
+        if not self._plugins.is_on(CONTROL):
+            return None
+        if isinstance(arguments, CheckMessages):
+            service = named("WhatsApp")
+            if any(self._shows_whatsapp(w.app, w.title) for w in self._inventory().windows):
+                return None
+        elif isinstance(arguments, ReadAll | LookAtScreen) and arguments.app:
+            service = missing_web_app(arguments.app)
+        else:
+            return None
+        browser = self._named_browser(self._known_tabs.get(service.name, "")) if service else None
+        if service is None or browser is None or not self._has_window(browser):
+            return None
+        front = self._focus()
+        is_there = front.app == browser.name and service.is_in(
+            _without_browser(front.title, browser)
+        )
+        return None if is_there else (service, browser)
 
     def _program(self, name: str) -> App:
         """By name. A web application is the browser, if its page is in front."""
@@ -1250,15 +1292,14 @@ class ControlTools:
 
     # Carrying out
 
-    def execute(
-        self, action: Action, arguments: Steps, cancelled: Callable[[], bool]
-    ) -> ToolOutput:
-        assert action.control
+    def _begin_turn(self, action: Action) -> None:
+        """What counts for one answer only begins anew."""
         if action.turn_id != self._current_turn:
             self._futile.clear()
             self._minimized.clear()
             self._searches.clear()
             self._tries.clear()
+            self._launched.clear()
             self._scrolls.clear()
             self._goals.clear()
             self._saved_goals.clear()
@@ -1268,6 +1309,12 @@ class ControlTools:
                 self._tabs.clear()
                 self._opened.clear()
         self._current_turn = action.turn_id
+
+    def execute(
+        self, action: Action, arguments: Steps | ShowTab, cancelled: Callable[[], bool]
+    ) -> ToolOutput:
+        assert action.control
+        self._begin_turn(action)
         needed = [action.plugin] if action.plugin else []
         if action.control.needs_input:
             needed.append(CONTROL)
@@ -1311,7 +1358,7 @@ class ControlTools:
             self._log.add(title, app, outcome, cause=cause)
 
     def _carry_out(
-        self, action: Action, wanted: Control, arguments: Steps, stops: Callable[[], bool]
+        self, action: Action, wanted: Control, arguments: Steps | ShowTab, stops: Callable[[], bool]
     ) -> ToolOutput:
         if isinstance(arguments, ListWindows):
             self._grant = action.grant.on_screen if action.grant else None
@@ -1360,9 +1407,11 @@ class ControlTools:
             self._end_later()
 
     def _operate(
-        self, action: Action, wanted: Control, arguments: Steps, can_paste: bool
+        self, action: Action, wanted: Control, arguments: Steps | ShowTab, can_paste: bool
     ) -> ToolOutput:
         """In the front, input, check. An error says which of these steps has failed."""
+        if isinstance(arguments, ShowTab):
+            return self._show_tab(arguments, wanted)
         if isinstance(arguments, ArrangeWindows):
             return self._arrange(action, wanted, arguments)
         if isinstance(arguments, MaximizeWindow):
@@ -1383,7 +1432,8 @@ class ControlTools:
         named = getattr(arguments, "app", "") or (
             wanted.app if isinstance(arguments, SwitchToApp | CloseApp) else ""
         )
-        app = self._program(named) if named else None
+        hidden = self._hidden_tab(arguments)
+        app = hidden[1] if hidden else self._program(named) if named else None
         number = getattr(arguments, "window", None)
         is_named = app is not None or (number is not None and not isinstance(arguments, Target))
         if isinstance(arguments, LookAtScreen) and self._is_put_away(wanted, app):
@@ -1399,6 +1449,8 @@ class ControlTools:
             self._bring_up(app)
         elif action.approved:
             self._return(wanted)  # the click was in the window of CGD
+        if hidden:
+            wanted = self._show_page_of(hidden, wanted)
         if app is None and is_named:
             app = identify(wanted.app, 0)
         match arguments:
@@ -1879,7 +1931,7 @@ class ControlTools:
         if front.window_id and (hit is None or hit.id != front.window_id):
             return False
         now, _ = self._picture()
-        if has_changed(view, now, x, y):
+        if has_changed(view, now, x, y) or self._focus()[:2] != front[:2]:
             return False
         place = ["move", x / view.size[0], y / view.size[1]]
         button = [["button", LEFT, 1], ["wait", 40], ["button", LEFT, 0]]
@@ -2081,6 +2133,9 @@ class ControlTools:
             return self._expand(run, front, above=above)  # the places have changed
 
     def _wheel(self, front: Front, notches: int, place: tuple[float, float] | None = None) -> None:
+        now = self._focus()
+        if (now.app, now.window_id) != (front.app, front.window_id):  # something else has loaded
+            raise ToolError(CHANGED, "WINDOW_CHANGED")
         window = self._inventory().get(front.window_id)
         centre = place or (self._inventory().centre(window) if window else (0.5, 0.5))
         if centre is None:
@@ -3131,9 +3186,24 @@ class ControlTools:
                 return ToolOutput(f"{done} Das Fenster ist jetzt im Vordergrund.")
             if cancelled():
                 raise ToolError("Abgebrochen, geöffnet wurde nichts.")
+            # A certain page of a service is opened, even if another one is open in some tab.
+            is_any = (known := named(service.name)) is not None and known.url == action.url
+            how = ""
+            if browser and is_open and is_any and action.call.arguments.get("new") != "tab":
+                how = self._switch_to_tab(action, service, browser, cancelled)
+            if browser and how:
+                done = f"{name} war in {browser.name} schon offen, in einem anderen Tab. {how}"
+                output = self._check_page(service, browser, done, "", set(), cancelled)
+                code = output.code
+                outcome = "fehlgeschlagen" if output.is_failed else "erledigt"
+                return output
             usual = usual_browser()
             before = {w.title for w in self._inventory().windows}
+            if browser:
+                self._note_visible(browser)
             open_page(action.url, browser if browser != usual else None)
+            if browser:
+                self._note_tab(service, browser)
             where = f"in {browser.name}" if browser else "im Browser"
             how = f"{where}, in einem neuen Tab" if is_open else f"{where}, der nicht offen war"
             done = f"{name} ist nicht installiert und wurde {how} geöffnet."
@@ -3158,12 +3228,337 @@ class ControlTools:
                 cause=code,
             )
 
+    def _note_visible(self, browser: App) -> None:
+        """Another page is about to cover it."""
+        for window in self._inventory().of(browser.name):
+            title = _without_browser(window.title, browser)
+            service = next((s for s in KNOWN if s.is_in(title)), None)
+            if service and not is_secluded(browser, window.title):
+                self._known_tabs.setdefault(service.name, browser.name)
+
+    def _note_tab(self, service: WebApp, browser: App) -> None:
+        """A new tab is the last one."""
+        if named(service.name) is None:
+            return
+        self._known_tabs.pop(service.name, None)
+        self._known_tabs[service.name] = browser.name
+
+    def _switch_to_tab(
+        self, action: Action, service: WebApp, browser: App, cancelled: Callable[[], bool]
+    ) -> str:
+        """How a hidden tab was reached, or an empty text: then the page is opened again."""
+        if action.turn_id is not None and action.turn_id == self._interrupted_turn:
+            return ""
+        is_known = self._known_tabs.get(service.name) == browser.name
+        if not is_known and self._window_of(browser) is None:
+            return ""  # without the place of the window, nobody knows where its tabs are
+        wanted = self._meant(Control("switch", browser.name), self._window_of(browser))
+        title = f"Tab suchen: {service.name} in {browser.name}"
+        switch = replace(
+            action, title=title, url="", app=None, control=wanted, plugin=browser.plugin
+        )
+        try:
+            return self.execute(switch, ShowTab(service=service.name), cancelled).text
+        except Interrupted:
+            raise
+        except ToolError as e:
+            if cancelled():
+                raise
+            if e.code != "TAB_NOT_FOUND":
+                self._ignored.append(f"{e.code} bei der Suche nach dem Tab")
+            return ""
+
+    def _show_tab(self, arguments: ShowTab, wanted: Control) -> ToolOutput:
+        service, browser = named(arguments.service), self._named_browser(wanted.app)
+        assert service and browser
+        self._bring_up(browser)
+        return ToolOutput(self._reach_tab(service, browser))
+
+    def _reach_tab(self, service: WebApp, browser: App) -> str:
+        """Bring a tab to the front: shortcuts first, then the mouse. Each step is checked by the
+        title, and nothing is pressed while something else or something confidential is in front."""
+
+        def front() -> Front:
+            now = self._focus()
+            if now.app != browser.name:
+                raise ToolError(CHANGED, "WINDOW_CHANGED")
+            return now
+
+        def is_closed(now: Front) -> bool:
+            """Confidential or private pages get no input, not even to leave them."""
+            return bool(self._hidden(*now[:3])) or is_secluded(browser, now.title)
+
+        def is_there() -> bool:
+            return service.is_tab(_without_browser(front().title, browser))
+
+        def is_steady() -> bool:
+            _sleep(STEADY_SECONDS, self._stops)
+            return is_there()
+
+        if is_there() and is_steady():
+            return "Der Tab ist im Vordergrund."
+        is_known = self._known_tabs.get(service.name) == browser.name
+        tried: list[str] = []
+        if not is_closed(front()) and (is_known or self._tab_label(service, front())):
+            self._view = self._print = None
+            for keys in self._tab_keys(service, browser):
+                tried.append(shown(keys))
+                if self._go_through_tabs(keys, front, is_there, is_closed) and is_steady():
+                    return f"Der Tab ist im Vordergrund, erreicht mit {shown(keys)}."
+            for _ in range(MOUSE_TRIES):
+                now = front()
+                if is_closed(now) or not (label := self._tab_label(service, now)):
+                    break
+                if "Klick auf den Tab" not in tried:
+                    tried.append("Klick auf den Tab")
+                if self._click_item(now, *label):
+                    wait_until(is_there, TAB_SECONDS, self._stops)
+                    if is_there() and is_steady():
+                        return "Der Tab ist im Vordergrund, erreicht mit einem Klick auf ihn."
+        self._known_tabs.pop(service.name, None)
+        how = f" Versucht: {', '.join(tried)}." if tried else ""
+        raise ToolError(
+            f"Ein Tab mit {service.name} ist in {browser.name} nicht zu finden.{how} Öffne die "
+            f"Seite mit open_app, name „{service.name}“.",
+            "TAB_NOT_FOUND",
+        )
+
+    def _tab_keys(self, service: WebApp, browser: App) -> tuple[str, str]:
+        """Backwards if the tab is to the left. In some browsers, Ctrl+Tab goes by the last use
+        and never gets further than two tabs; the second shortcut always goes from left to right."""
+        names = list(self._known_tabs)
+        title = _without_browser(self._focus().title, browser)
+        now = next((n for n in names if (s := named(n)) and s.is_tab(title)), None)
+        if now and service.name in names and names.index(service.name) < names.index(now):
+            return "ctrl+shift+tab", "ctrl+pageup"
+        return "ctrl+tab", "ctrl+pagedown"
+
+    def _go_through_tabs(
+        self,
+        keys: str,
+        front: Callable[[], Front],
+        is_there: Callable[[], bool],
+        is_closed: Callable[[Front], bool],
+    ) -> bool:
+        """Until the tab is found, the first one is back, or the keys have no effect."""
+        begin, unchanged = front().title, 0
+        for _ in range(TABS):
+            now = front()
+            if self._stops() or is_closed(now):
+                return False
+            self._play(_pressed(keys))
+            title = now.title
+
+            def has_changed_title(before: str = title) -> bool:
+                return front().title != before
+
+            wait_until(has_changed_title, TAB_SECONDS, self._stops)
+            if is_there():
+                return True
+            unchanged = unchanged + 1 if front().title == title else 0
+            if unchanged > 1 or (not unchanged and _same_title(front().title, begin)):
+                return False
+        return False
+
+    def _tab_label(self, service: WebApp, front: Front) -> tuple[View, Item] | None:
+        """The text of a tab, only in the bar with the tabs at the top of the window."""
+        image, found = self._picture()
+        window = found.get(front.window_id)
+        box = found.pixels_of(window, image.size) if window else None
+        if box is None or self._hidden(*front[:3]):
+            return None
+        left, top, right, bottom = box
+        end = min(bottom, top + round(STRIP * found.scale(image.width)))
+        strip = read(image.crop((left, top, right, end)), self._grant)
+        for item in strip.items:
+            text = re.sub(r"\s*(?:[x×✕]|…|\.{2,})\s*$", "", item.text)
+            is_cut = len(letters(text)) >= 6 and letters(service.name).startswith(letters(text))
+            if service.is_in(text) or is_cut:
+                self._seen = found
+                place = replace(
+                    item,
+                    left=item.left + left, right=item.right + left,
+                    top=item.top + top, bottom=item.bottom + top,
+                )  # fmt: skip
+                return View(image, (place,)), place
+        return None
+
+    def _show_page_of(self, hidden: tuple[WebApp, App], wanted: Control) -> Control:
+        """Bring the page to the front and wait for it. Returns what is there now."""
+        service, browser = hidden
+        if window := self._tab_of(service):  # in front of another window, not another tab
+            self._raise(window.id, window.app)
+        with _step(f"Zum Tab mit {service.name} wechseln"):
+            how = self._reach_tab(service, browser)
+        self._log.add(f"Tab: {service.name}. {how}", browser.name, "erledigt")
+
+        def page() -> str:
+            return service.page(_without_browser(self._focus().title, browser))
+
+        wait_until(lambda: page() != "other", LOAD_SECONDS, self._stops)
+        match page():
+            case "login":
+                raise ToolError(
+                    f"{service.name} zeigt die Anmeldung. Der Nutzer meldet sich selbst an; sag "
+                    "ihm das. Bis dahin ist dort nichts zu lesen.",
+                    "LOGIN_NEEDED",
+                )
+            case "broken":
+                raise ToolError(f"{service.name} zeigt eine Fehlerseite.", "PAGE_NOT_LOADED")
+            case "other":
+                raise ToolError(
+                    f"{service.name} lädt noch. Mach erst mit dem anderen weiter und versuch es "
+                    "danach noch einmal.",
+                    "STILL_LOADING",
+                )
+            case _:
+                self._wait_until_still()
+        front = self._focus()
+        return replace(
+            wanted, app=front.app, window=front.title, window_id=front.window_id, is_password=False
+        )
+
+    def _wait_until_still(self) -> None:
+        """A page has its title before its contents."""
+        end = time.monotonic() + STEADY_AT_MOST
+        before, same = self._picture()[0], 0
+        while same < 2 and time.monotonic() < end and not self._stops():
+            _sleep(STEADY_SECONDS, self._stops)
+            now = self._picture()[0]
+            same = 0 if differs(before, now) else same + 1
+            before = now
+
+    # Several programs at once
+
+    def prepare_launch(self, call: ToolCall, arguments: OpenApps) -> Action:
+        title = f"Gleichzeitig öffnen: {', '.join(each.name for each in self._resolved(arguments))}"
+        control = Control("launch", needs_input=False)
+        return Action(call, Risk.REVERSIBLE, title, control=control)
+
+    def _resolved(self, arguments: OpenApps) -> list[Launch]:
+        """What is meant by each name. One that cannot be opened does not stop the others."""
+        found: list[Launch] = []
+        for name in arguments.names:
+            launch = Launch(name.strip())
+            try:
+                if service := missing_web_app(name):
+                    launch.name, launch.service = service.name, service
+                else:
+                    launch.app = find(name)
+                    launch.name = launch.app.name
+            except ToolError as e:
+                launch.fail(f"{e}")
+            if launch.name not in [other.name for other in found]:
+                found.append(launch)
+        return found
+
+    def launch(
+        self,
+        action: Action,
+        arguments: OpenApps,
+        open_page: Callable[[str, App | None], str],
+        cancelled: Callable[[], bool],
+    ) -> ToolOutput:
+        """Start everything that is not open yet, side by side and without any input."""
+        with self._lock:
+            self._begin_turn(action)
+        launches = self._resolved(arguments)
+        browser, is_browser_open = self._browser()
+        if browser and is_browser_open and self._plugins.is_on(CONTROL):
+            self._note_visible(browser)
+        for launch in launches:
+            self._judge_launch(launch, browser, is_browser_open=is_browser_open)
+        if cancelled():
+            raise ToolError("Abgebrochen, geöffnet wurde nichts.")
+        pages = [launch for launch in launches if not launch.state and launch.service]
+        programs = [launch for launch in launches if not launch.state and launch.app]
+        usual = usual_browser()
+        is_cold = len(pages) > 1 and not is_browser_open
+
+        def open_pages() -> None:
+            for number, launch in enumerate(pages):
+                if cancelled():
+                    return
+                assert launch.service
+                open_page(launch.service.url, browser if browser != usual else None)
+                if browser:
+                    self._note_tab(launch.service, browser)
+                if browser and is_cold and not number:
+                    # A browser that is just starting does not take a second page yet.
+                    wait_until(partial(self._is_open, browser), START_SECONDS, cancelled)
+
+        def starter(app: App) -> Callable[[], None]:
+            return lambda: None if cancelled() else start(app)
+
+        jobs = [([launch], starter(launch.app)) for launch in programs if launch.app]
+        begin = time.monotonic()
+        longest = LAUNCH_SECONDS + (START_SECONDS if is_cold else 0)
+        start_all([*([(pages, open_pages)] if pages else []), *jobs], longest)
+        if cancelled():
+            raise ToolError("Abgebrochen. Was schon gestartet war, bleibt offen.")
+        for launch in programs:
+            if not launch.is_failed:
+                self._launched.add(launch.name)
+                self._opened.add(launch.name)
+        left = max(0.0, LAUNCH_SECONDS - (time.monotonic() - begin))
+        # Windows that appear later would take the focus away from the first one that is read.
+        waiting = [each.app for each in programs if each.app and not each.is_failed]
+        waiting += [browser] if browser and any(not each.is_failed for each in pages) else []
+        wait_until(lambda: all(map(self._is_open, waiting)), left, cancelled)
+        for launch in launches:
+            if not launch.state:
+                host = launch.app or browser
+                is_up = host is not None and self._is_open(host)
+                where = (
+                    f" in {browser.name}, in einem eigenen Tab"
+                    if launch.service and browser
+                    else ""
+                )
+                launch.state = f"{'lädt' if is_up else 'startet noch'}{where}."
+            outcome = "fehlgeschlagen" if launch.is_failed else "erledigt"
+            self._log.add(f"Gleichzeitig öffnen: {launch.name}", launch.name, outcome)
+        lines = [f"- {launch.name}: {launch.state}" for launch in launches]
+        is_failed = all(launch.is_failed for launch in launches)
+        rest = (
+            "Eingegeben und gelesen wurde noch nichts. Arbeite sie jetzt nacheinander ab. Nach "
+            "vorn holt sie das Werkzeug selbst: check_messages für WhatsApp, read_all mit app für "
+            "den Rest, sonst open_app mit demselben Namen. Was nicht geöffnet ist, versuch einmal "
+            "mit open_app."
+        )
+        return ToolOutput(
+            "\n".join([f"{action.title}", *lines, rest]),
+            code="LAUNCH_FAILED" if is_failed else "",
+            is_failed=is_failed,
+        )
+
+    def _judge_launch(self, launch: Launch, browser: App | None, *, is_browser_open: bool) -> None:
+        """Whether it is open already, or must not be started together with others."""
+        if launch.state:
+            return
+        app = launch.app or browser
+        if app and not self._plugins.is_on(app.plugin):
+            name = self._plugins.state(app.plugin).name
+            return launch.fail(f"Das Plugin „{name}“ ist aus. open_app fragt den Nutzer danach.")
+        if launch.app:
+            if "PackageManager" in launch.app.kinds:
+                return launch.fail("Das Software-Center bleibt zu. [STORE_BLOCKED]")
+            if refusal(Control("switch", launch.app.name)):
+                return launch.fail("Ein Programm mit Zugangsdaten öffnet nur open_app, einzeln.")
+            if self._is_open(launch.app):
+                launch.state = "war schon offen."
+            elif launch.app.name in self._launched:
+                launch.state = "startet noch."
+        elif launch.service and is_browser_open and self._plugins.is_on(CONTROL):
+            is_known = bool(browser and self._known_tabs.get(launch.service.name) == browser.name)
+            if self._tab_of(launch.service) or is_known:
+                launch.state = "war schon offen, als Tab im Browser."
+
     def _browser(self) -> tuple[App | None, bool]:
         """The one for a web application, and whether it is open. An open one comes first."""
         usual = usual_browser()
         others = [a for a in installed() if "WebBrowser" in a.kinds and a != usual]
         for app in ([usual] if usual else []) + others:
-            if self._has_window(app):
+            if self._is_open(app):
                 return app, True
         return usual, False
 
@@ -3247,6 +3642,10 @@ class ControlTools:
             code="UNCONFIRMED",
         )
 
+    def _is_open(self, app: App) -> bool:
+        """Without the plugin for the control, not even the windows are looked at."""
+        return self._has_window(app) if self._plugins.is_on(CONTROL) else is_running(app)
+
     def _has_window(self, app: App) -> bool:
         """Without the extension, a program that runs is taken for one with a window."""
         found = self._inventory()
@@ -3271,6 +3670,16 @@ class ControlTools:
             if not name and self._chosen == app and self._steering.is_untouched():
                 return True  # CGD has put it there itself, and nobody has done anything since
         was_open = self._has_window(app)
+        if not was_open and app.name in self._launched:  # not a second time
+            was_open = wait_until(lambda: self._has_window(app), START_SECONDS, self._stops)
+            self._launched.discard(app.name)
+            if not was_open:
+                raise ToolError(
+                    f"{app.name} ist gestartet, zeigt aber noch kein Fenster. Mach erst mit den "
+                    "anderen Programmen weiter und versuch es danach noch einmal.",
+                    "STILL_LOADING",
+                )
+            found = self._inventory()
         if was_open and found.is_complete and not new_window:
             self._raise((window or found.of(app.name)[0]).id, app.name)
             return True
