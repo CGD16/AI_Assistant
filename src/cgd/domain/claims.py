@@ -29,6 +29,7 @@ LOOKING = frozenset(
         "list_directory", "read_file", "search_files", "search_documents", "search_conversations",
         "web_search", "fetch_url", "system_status",
         "remember", "forget", "look_at_screen", "list_windows", "read_all",
+        "check_messages",
     }
 )  # fmt: skip
 

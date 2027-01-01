@@ -282,6 +282,7 @@ CGD is developed incrementally. Tools and permissions come before voice, because
 - [x] Reach and maximize windows of every program, with several ways one after the other.
 - [x] Put away popups and cookie banners, with the necessary cookies only.
 - [x] Go on with the mouse if a shortcut has no effect, and drag with it.
+- [x] Sum up calendar and unread messages when asked what is new, without opening a chat.
 - [x] Use the buttons in title bars, and close windows without a question but without losing changes.
 - [x] Open sensitive data for one session only.
 
@@ -571,6 +572,7 @@ Say what you want in everyday language. CGD chooses the tools, a file name, a fi
 | "Recherchiere … und speichere mir eine Notiz" | searches, reads pages, saves a note with sources |
 | "Wie viel Speicherplatz habe ich noch?" | checks the state of the computer |
 | "Welche Termine habe ich morgen im Kalender?" | opens the calendar, scrolls through the whole day by itself and then answers; needs the calendar plugin and [mouse and keyboard control](#operating-programs-with-mouse-and-keyboard) |
+| "Was steht an?", "Gibt's was Neues?", "Was habe ich verpasst?" | reads your calendar and the unread WhatsApp messages of today, and sums up both; see [the briefing](#asking-what-is-new) |
 | "Öffne Gmail und fass mir die erste Nachricht zusammen" | opens the page, clicks on the mail, and reads it once it is really open; needs [mouse and keyboard control](#operating-programs-with-mouse-and-keyboard) |
 | "Öffne Firefox" | brings the window to the front if Firefox is already open, otherwise starts it; the first needs mouse and keyboard control as well |
 | "Wie lange ist meine Kündigungsfrist?" | finds the passage in your rental agreement and names the document; see [searching](#searching-past-conversations-and-documents) |
@@ -582,6 +584,23 @@ Say what you want in everyday language. CGD chooses the tools, a file name, a fi
 - Word, OpenDocument and PDF files need LibreOffice. They can be created, but not changed afterwards.
 - If the model claims to have done something without doing it, it is told to really do it. If that does not help, a note below the answer says so.
 - It cannot install software, change system settings, or empty the trash.
+
+### Asking what is new
+
+"Was steht an?", "Gibt's was Neues?", "Was habe ich verpasst?" and similar questions without a topic start a briefing. CGD opens WhatsApp and the calendar by itself, without asking first, and answers in two short parts that can be read aloud:
+
+- **Kalender:** appointments and deadlines of today and the next three days, with time and title. If the week ends before that, the next one is read as well.
+- **WhatsApp:** unread messages since midnight. Short ones are quoted, several are summed up by contact or group.
+
+If there is nothing in one part, or if it could not be read, the answer says so. It needs [mouse and keyboard control](#operating-programs-with-mouse-and-keyboard). In a test with a simulated calendar and WhatsApp, an answer took about 25 seconds.
+
+- **Nothing is marked as read.** Opening a chat would do that, so CGD reads only the list of chats: it chooses the filter *Ungelesen*, scrolls the list, and then goes back to *Alle*. During a briefing, clicks on chats, typing and Enter in messengers are blocked by fixed rules, unless your request asks for them, such as "Was steht an? Öffne auch den Chat von Anna".
+- **The list shows little:** only the last message of each chat, and long ones are cut off. CGD says so. For the rest, ask it to open the chat, which marks it as read.
+- A chat that is already open on the right can be marked as read by WhatsApp itself as soon as its window comes to the front.
+- Without the filter, CGD recognises unread chats by their green time and misses muted ones. Archived chats are never included.
+- You log in to WhatsApp Web yourself, with the phone. If WhatsApp is open in another tab, CGD presses *Hier verwenden*.
+- It uses Google Kalender in the browser. For another calendar, tell it once: "Merk dir, dass ich den GNOME-Kalender benutze". Calendar programs need the calendar plugin.
+- "Was gibt es Neues in der Welt?" still searches for news.
 
 ### Planning and checking its own answers
 
@@ -921,6 +940,7 @@ If a question is about appointments, mails, documents or logs, the assistant doe
 
 - If it could not read everything, the model gets the reason and is told to name it in the answer.
 - **In the week view of a calendar**, the entries are sorted by day before the model sees them. The time is that of the hour line above an entry, so "06:15" can become "06:00".
+- **Two pages of a calendar** can be read in one go, for example this week and the next. If the name of a day was misread, it is worked out from the days beside it. Each day is marked as past, today or tomorrow.
 - **Pages that turn instead of scrolling**, such as the month view of a calendar, are recognised. The assistant turns back and reads only what was visible, or tries another view.
 - What was read is used for the current answer and not saved, except for what the answer itself says.
 
@@ -1121,6 +1141,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | New tabs and documents in open windows, for every kind of program | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
 | Reaching and maximizing windows of every program in several ways | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
 | Putting away popups and cookie banners | New, tested with a stand-in for GNOME, and with the real model on simulated banners |
+| Briefing from calendar and WhatsApp, without marking messages as read | New, tested with a stand-in for GNOME, and with the real model on a simulated calendar and WhatsApp, not yet on the real pages |
 | Going on with the mouse if a shortcut has no effect | Works; confirmed in daily use, automated tests use a stand-in for GNOME |
 | Dragging with the mouse within a window | New, tested with a stand-in for GNOME, and with the real model on simulated windows |
 | Buttons in title bars, clicking windows to the front, closing without a question | New, tested with a stand-in for GNOME, the real symbols of GNOME, and the real model on simulated windows |

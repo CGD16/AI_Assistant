@@ -8,13 +8,14 @@ from collections import Counter, deque
 from collections.abc import Callable, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from secrets import token_hex
 from typing import Any, Literal
 
 from cgd import protocol as p
 from cgd.config import Settings
 from cgd.domain.approvals import spoken_answer
+from cgd.domain.briefing import asks_for_briefing, in_next_week, instructions, names_one_of
 from cgd.domain.claims import (
     ACTING,
     LOOKING,
@@ -96,6 +97,7 @@ from cgd.orchestrator.agenda import (
     written_files,
 )
 from cgd.orchestrator.context import (
+    CHECK_MESSAGES,
     IMAGE_TOKENS,
     LIST_WINDOWS,
     READ_ALL,
@@ -180,6 +182,24 @@ ONLY_ASKED = (
     "jetzt read_all auf, mit app = Name des Programms, und beantworte dann die Frage des Nutzers "
     "vollständig. Ist ein Teil gesperrt, leer oder nicht erreichbar, sag genau, welcher.)"
 )
+# If one of these fails, the reason belongs in the briefing. A refused click says nothing.
+TRIED = OPENING | {"switch_to_app", "press_keys", READ_ALL, CHECK_MESSAGES}
+BRIEFING_OPEN = (
+    "(Automatischer Hinweis: Für den Überblick fehlt noch: {areas}. Hol das jetzt nach und "
+    "antworte dann vollständig, mit beiden Absätzen Kalender und WhatsApp. Geht es nicht, sag "
+    "genau, woran es liegt.)"
+)
+AREAS = {
+    "Kalender": (
+        "open_app „Google Kalender“, dann read_all",
+        re.compile("kalender|calendar", re.I),
+    ),
+    "WhatsApp": ("open_app „WhatsApp“, dann check_messages", re.compile("whatsapp", re.I)),
+    "Kalender der nächsten Woche": (
+        "im Kalender read_all; zeigt er noch diese Woche, mit next_page „n“",
+        re.compile("kalender|calendar", re.I),
+    ),
+}
 RESUMED = (
     "(Hinweis des Programms: Der Nutzer möchte, dass du mit der letzten Aufgabe weitermachst. Sieh "
     "zuerst mit look_at_screen nach, wie es jetzt aussieht: Was schon erledigt ist, wiederhole "
@@ -314,6 +334,7 @@ class _Running:
     granted: set[str] = field(default_factory=set[str])  # scopes approved for the whole task
     has_sent: bool = False  # a message; the next one asks
     resumes: bool = False  # what was stopped in the last answer
+    briefing: date | None = None  # the day for which the user wants to know what is new
     refused: set[str] = field(default_factory=set[str])  # exact calls the user has refused
     refusals: Counter[str] = field(default_factory=Counter[str])  # by kind of action
     draft: str = ""  # written, but not shown yet
@@ -573,8 +594,13 @@ class Orchestrator:
             goes_on = True
         elif goes_on:
             note = f"{note}\n{RESUMED}".strip()
-        limit = self._input_limit(profile)
         now = datetime.now(UTC)
+        is_briefing = asks_for_briefing(text) or (
+            goes_on and not large and bool(turns) and asks_for_briefing(turns[-1].question)
+        )
+        if is_briefing:
+            note = f"{note}\n{instructions(now.astimezone().date())}".strip()
+        limit = self._input_limit(profile)
         facts = self._memory.facts()
         free = limit - min(TOOL_RESERVE, limit // 3)
         context = build_context(turns, summary, text, now, free, facts, note)
@@ -600,6 +626,7 @@ class Orchestrator:
         running.is_about_grant = ends
         running.resumes = goes_on
         running.agenda = agenda
+        running.briefing = now.astimezone().date() if is_briefing else None
         # Also for "weiter", which goes on in the same way.
         running.is_agent = agent or bool(large)
         if running.is_agent:
@@ -803,7 +830,8 @@ class Orchestrator:
             )
             running.checker = checker
             # Known gaps have to be named, so such an answer is checked before it is heard.
-            running.is_held = bool(reason) or checker.is_risky()
+            # A briefing is told in one piece, without what the model writes in between.
+            running.is_held = bool(reason) or checker.is_risky() or running.briefing is not None
             calls = await self._generate(running, request)
             hint = "" if calls or last or is_reminded else _reminder(running, context)
             if hint:
@@ -817,6 +845,8 @@ class Orchestrator:
                     self._text_added(running, "\n\n")
                 continue
             if calls and not last:
+                if running.briefing is not None:
+                    running.draft = ""
                 self._release(running)
             else:
                 if agenda and agenda.open and not last and not admits_a_gap(running.answer):
@@ -885,6 +915,8 @@ class Orchestrator:
             running.notices.append(
                 "Bei dieser Antwort wurde nichts gespeichert, geändert oder geöffnet."
             )
+        if missing := _unchecked(running):
+            running.notices.append(f"Nicht geprüft: {' und '.join(missing)}.")
         if _only_opened(running):
             running.notices.append("Das Programm wurde nur geöffnet, eingegeben wurde nichts.")
         if _is_unread(running):
@@ -1657,6 +1689,10 @@ def _refusal_key(action: Action, decision: Decision, exposure: Exposure) -> str:
 
 def _reminder(running: _Running, context: Sequence[Message]) -> str:
     """What the model is told once if it stops before the work is done."""
+    if missing := _unchecked(running):
+        if any(s.state is StepState.INTERRUPTED for s in running.steps):
+            return ""  # the user is busy, and decides whether to go on
+        return BRIEFING_OPEN.format(areas="; ".join(f"{a} ({AREAS[a][0]})" for a in missing))
     has_tried = any(s.call.name in REACHING for s in running.steps)
     if not has_tried and blames_system(running.view.question, running.answer):
         return ONLY_BLAMED
@@ -1670,6 +1706,39 @@ def _reminder(running: _Running, context: Sequence[Message]) -> str:
     if _only_described(running):
         return ONLY_DESCRIBED
     return REMINDER if _only_claimed(running, context) else ""
+
+
+def _unchecked(running: _Running) -> list[str]:
+    """Which parts of a briefing were neither read nor tried without success."""
+    if running.briefing is None:
+        return []
+    done = [s for s in running.steps if s.state is StepState.OK]
+    read = [
+        s.result
+        for s in done
+        if s.call.name == READ_ALL and not AREAS["WhatsApp"][1].search(s.title)
+    ]
+    later = in_next_week(running.briefing)
+    was_read = {
+        "Kalender": bool(read),
+        # Turning the page is not reading it. If its days were misread, a second view counts.
+        "Kalender der nächsten Woche": (
+            not (later and read) or len(read) > 1 or names_one_of(read[0], later)
+        ),
+        "WhatsApp": any(s.call.name == CHECK_MESSAGES for s in done),
+    }
+
+    def has_failed(area: str) -> bool:
+        """The reason is known, for example a login or a plugin that is off."""
+        return any(
+            (s.state is not StepState.OK or "die Anmeldung" in s.result)
+            and s.code != "USE_CHECK_MESSAGES"
+            and AREAS[area][1].search(f"{s.title} {dict(s.call.arguments)} {s.result}")
+            for s in running.steps
+            if s.call.name in TRIED
+        )
+
+    return [area for area in AREAS if not (was_read[area] or has_failed(area))]
 
 
 def _only_asked(running: _Running) -> bool:

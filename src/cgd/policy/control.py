@@ -3,6 +3,7 @@
 import re
 from dataclasses import replace
 
+from cgd.domain.briefing import only_reads_messages
 from cgd.domain.forbidden import MENTIONED
 from cgd.domain.grants import Grant
 from cgd.domain.models import Action, Control, Decision, Exposure
@@ -132,6 +133,21 @@ UNSAVED = (
 )
 
 
+WOULD_MARK_READ = (
+    "Der Nutzer wollte nur wissen, was es Neues gibt. Ein Klick oder eine Eingabe in den "
+    "Nachrichten könnte sie als gelesen markieren oder beantworten. Nimm check_messages, das liest "
+    "nur die Chatliste, und antworte mit dem, was dort steht. [WOULD_MARK_READ]"
+)
+# These change which chats are listed, and nothing else.
+CHAT_FILTERS = re.compile(
+    r"\W*(?:alle|ungelesen|favoriten|gruppen|all|unread|favou?rites|groups)(?:\W+\d{1,3}\+?)?\W*",
+    re.IGNORECASE,
+)
+HARMLESS_IN_MESSAGES = HARMLESS_SYSTEM_KEYS | CLOSES | {
+    "escape", "f11", "alt+f10", "alt+tab", "ctrl+t", "ctrl+w", "ctrl+tab", "ctrl+shift+tab",
+}  # fmt: skip
+
+
 def control(action: Action, wanted: Control, exposure: Exposure, plugins: Plugins) -> Decision:
     if wanted.kind == "text" and is_secret_text(wanted.text):
         if exposure.grant is None or not exposure.grant.can_change:
@@ -148,11 +164,31 @@ def control(action: Action, wanted: Control, exposure: Exposure, plugins: Plugin
         return Decision("deny", reason, needs_grant=could)
     if wanted.kind == "text" and (is_secret or (exposure.sensitive and not wanted.stays_local)):
         return replace(_ask_once(SENSITIVE_TEXT), is_sensitive=True)
+    if _touches_messages(wanted, action.plugin, action.request):
+        return Decision("deny", WOULD_MARK_READ)
     decision = _decide(action, wanted, exposure, is_on=plugins.is_on(CONTROL))
     if exposure.was_interrupted and wanted.kind != "list":  # which touches nothing
         reason = f"{INTERRUPTED} {decision.reason}".strip()
         return replace(decision, outcome="ask", reason=reason, grantable=False)
     return decision
+
+
+def _touches_messages(wanted: Control, plugin: str, request: str) -> bool:
+    """Whether an input could open or change a chat, although the user only asks what is new."""
+    if wanted.kind not in ("click", "keys", "text"):
+        return False
+    is_untold = not wanted.window and plugin in ("", "browser")  # any page could be in front
+    if not (is_untold or MESSENGERS.search(f"{wanted.app or wanted.assumed} {wanted.window}")):
+        return False
+    if not only_reads_messages(request):
+        return False
+    if wanted.kind == "keys":
+        # Single letters turn the pages of a calendar. In a chat, they send nothing.
+        is_letter = is_untold and len(wanted.text) == 1
+        return not (is_letter or wanted.text in HARMLESS_IN_MESSAGES)
+    lines = [line for line in wanted.text.splitlines() if line.strip()]
+    is_filter = bool(lines) and all(map(CHAT_FILTERS.fullmatch, lines))
+    return wanted.kind == "text" or wanted.is_drag or not is_filter
 
 
 def _closing(wanted: Control, *, is_on: bool) -> Decision:

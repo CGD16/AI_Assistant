@@ -14,6 +14,8 @@ from cgd.domain.models import Fact, Message, Origin, Step, StepState, Summary, T
 
 LIST_WINDOWS = "list_windows"
 READ_ALL = "read_all"
+CHECK_MESSAGES = "check_messages"
+COLLECTING = frozenset({READ_ALL, CHECK_MESSAGES})
 SEARCH_CONVERSATIONS = "search_conversations"
 KEPT_READINGS = 2  # their texts stay while other views follow
 IMAGE_TOKENS = 2000  # images are reduced to a size that needs at most this much
@@ -129,7 +131,7 @@ def step_messages(steps: Sequence[Step]) -> list[Message]:
     # A list does not replace the picture before it, but every picture comes with a new list.
     current = [*views[-1:], *(step for step in seen[-1:] if step.call.name == LIST_WINDOWS)]
     # What was collected by scrolling is the work itself, not only the state of the screen.
-    readings = [step for step in seen if step.call.name == READ_ALL][-KEPT_READINGS:]
+    readings = [step for step in seen if step.call.name in COLLECTING][-KEPT_READINGS:]
     for _, group in groupby(steps, key=lambda step: step.round):
         calls = list(group)
         messages.append(Message("assistant", calls[0].text_before, tuple(s.call for s in calls)))

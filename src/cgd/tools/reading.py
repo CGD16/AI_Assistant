@@ -3,10 +3,13 @@
 import re
 from collections import Counter
 from collections.abc import Sequence
+from dataclasses import replace
+from datetime import date
 from difflib import SequenceMatcher
 from itertools import pairwise
 from statistics import median
 
+from cgd.domain.evidence import days_named
 from cgd.tools.screen import Item, letters
 
 SAME_COLUMN = 14  # pixels
@@ -23,6 +26,10 @@ DAY = re.compile(
     r"|(?:mon|diens|donners|frei|sams|sonn)tag|mittwoch|(?:mon|tues|wednes|thurs|fri|satur|sun)day)"
     r"[.,]?\s*[\dOo]{0,2}\.?|\d{1,2}\.?\s*(?:mo|di|mi|do|fr|sa|so)\.?",
     re.IGNORECASE,
+)
+WEEKS = (
+    ("mo", "di", "mi", "do", "fr", "sa", "so"),
+    ("mon", "tue", "wed", "thu", "fri", "sat", "sun"),
 )
 POSITIONS = (
     "Alles Gelesene von oben nach unten. In Klammern steht die waagerechte Position von 0 bis "
@@ -87,8 +94,9 @@ def moved(old: Sequence[Item], new: Sequence[Item]) -> int | None:
 class Collection:
     """The rows of all views from top to bottom, each one only once."""
 
-    def __init__(self, width: int):
+    def __init__(self, width: int, today: date | None = None):
         self._width = width
+        self._today = today
         self._rows: list[list[Item]] = []
         self._days: list[Item] = []  # the head of a calendar
         self._last: Sequence[Item] = ()
@@ -96,6 +104,10 @@ class Collection:
     @property
     def is_full(self) -> bool:
         return sum(len(i.text) + 8 for row in self._rows for i in row) > MAX_CHARACTERS
+
+    @property
+    def is_calendar(self) -> bool:
+        return bool(self._days)
 
     @property
     def is_empty(self) -> bool:
@@ -108,7 +120,8 @@ class Collection:
         return "\n".join(days or [POSITIONS, *map(self._describe, self._rows)])[:MAX_CHARACTERS]
 
     def _by_day(self) -> list[str]:
-        starts = [day.left for day in self._days]
+        days = _without_gaps(self._days)
+        starts = [day.left for day in days]
         width = median(b - a for a, b in pairwise(starts))
         rest = [i for row in self._rows for i in row if i not in self._days]
         # Entries begin at the same distance from the name of their day, which may be centred.
@@ -123,7 +136,7 @@ class Collection:
         if offset > width / 4:
             offset -= width  # they begin further left than the name
         begin = starts[0] + offset - 2 * OFFSET_STEP
-        entries: list[list[str]] = [[] for _ in self._days]
+        entries: list[list[str]] = [[] for _ in days]
         others: list[str] = []
         clock = ""
         for row in self._rows:
@@ -132,7 +145,8 @@ class Collection:
             aside: list[str] = []
             for item in row:
                 column = int((item.left - begin) // width)
-                if 0 <= column < len(entries) and item.left >= begin:
+                is_below = item.top > self._days[0].top  # above, there are buttons and the month
+                if is_below and 0 <= column < len(entries) and item.left >= begin:
                     entries[column].append(f"{clock} {item.text}".strip())
                 elif CLOCK.fullmatch(item.text):
                     clock = item.text
@@ -141,13 +155,21 @@ class Collection:
             if aside:
                 others.append(" | ".join(aside))
         lines = [
-            f"{day.text}: {'; '.join(found) or 'kein Eintrag erkannt'}"
-            for day, found in zip(self._days, entries, strict=True)
+            f"{day.text}{self._relative(day.text)}: {'; '.join(found) or 'kein Eintrag erkannt'}"
+            for day, found in zip(days, entries, strict=True)
         ]
         note = (
             "Kalender nach Tagen. Die Uhrzeit ist die Zeile, in oder unter der ein Eintrag steht."
         )
         return [note, *lines, *(["Außerdem zu lesen:", *others] if others else [])]
+
+    def _relative(self, name: str) -> str:
+        """Small models also confuse today and tomorrow."""
+        found = days_named(name, self._today) if self._today else []
+        if not (self._today and found):
+            return ""
+        days = (found[0] - self._today).days
+        return " (vorbei)" if days < 0 else {0: " (heute)", 1: " (morgen)"}.get(days, "")
 
     def go_back_to(self, items: Sequence[Item]) -> None:
         self._last = items
@@ -180,6 +202,36 @@ class Collection:
     def _describe(self, row: Sequence[Item]) -> str:
         """With the position, which tells the column, for example the day in a calendar."""
         return " | ".join(f"{i.text} ({i.centre[0] * 1000 // self._width})" for i in row)
+
+
+def _without_gaps(days: Sequence[Item]) -> list[Item]:
+    """A day whose name was misread still has a column, or all days after it would be wrong."""
+    width = min(b.left - a.left for a, b in pairwise(days))
+    found = [days[0]]
+    for before, day in pairwise(days):
+        missing = round((day.left - before.left) / width) - 1
+        for number in range(1, missing + 1):
+            text = _later(before.text, number) or _later(day.text, number - missing - 1)
+            text = text or f"{number}. Tag nach {before.text}, Name nicht lesbar"
+            found.append(replace(before, text=text, left=before.left + number * width))
+        found.append(day)
+    return found
+
+
+def _later(name: str, days: int) -> str:
+    """The name of a day some days after or before another, such as "DI 5" after "MO 4"."""
+    found = re.match(r"\W*([a-z]{2,3})[a-zä]*[.,]*\s*(\d{1,2})\b", name, re.IGNORECASE)
+    if not found:
+        return ""
+    is_german = re.search("tag|mittwoch", name, re.IGNORECASE)
+    short = found[1].lower()[: 2 if is_german else 3]
+    week = next((w for w in WEEKS if short in w), None)
+    if week is None:
+        return ""
+    number = int(found[2]) + days
+    if not 1 <= number <= (28 if days > 0 else 31):
+        return ""  # the month may end in between
+    return f"{week[(week.index(short) + days) % 7].upper()} {number}"
 
 
 def _is_head(row: Sequence[Item]) -> bool:

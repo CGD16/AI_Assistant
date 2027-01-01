@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from cgd.domain.evidence import Evidence, contradictions, readings, unsupported
+from cgd.domain.evidence import Evidence, calendar_days, contradictions, readings, unsupported
 
 TODAY = date(2026, 12, 30)
 
@@ -75,3 +75,14 @@ def test_what_is_right_stays(text: str):
 def test_mistakes_are_computed(text: str, right: str):
     (found,) = contradictions(text, TODAY)
     assert right in found
+
+
+def test_the_head_of_a_calendar_proves_a_date():
+    today = date(2027, 1, 1)
+    evidence = Evidence()
+    evidence.sure |= calendar_days(
+        "MO 28: 09:00 Team\nDI5: Zahnarzt\nDI 14:00\nFR 7: falsch", today
+    )
+    assert evidence.sure.days == {(28, 12, 2026), (5, 1, 2027)}
+    assert unsupported("Am Dienstag, 5. Januar, ist der Zahnarzt.", evidence, today) == ([], [])
+    assert unsupported("Am 6. Januar ist der Zahnarzt.", evidence, today)[0] == ["6. Januar"]

@@ -14,7 +14,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, StringConstraints, ValidationError
 
 from cgd.domain.claims import ACTING, tells_contents
-from cgd.domain.evidence import Evidence, contradictions, unsupported
+from cgd.domain.evidence import Evidence, calendar_days, contradictions, unsupported
 from cgd.domain.grants import ATTACHED
 from cgd.domain.models import Message, Origin, Step, StepState
 from cgd.domain.reflection import admits_a_gap, wants_all
@@ -32,10 +32,11 @@ SOURCES = frozenset(
     {
         "read_file", "list_directory", "search_files", "search_documents", "search_conversations",
         "web_search", "fetch_url", "run_code", "run_command", "system_status", "look_at_screen",
-        "read_all",
+        "read_all", "check_messages",
     }
 )  # fmt: skip
-OPENED = frozenset({"read_file", "read_all", "fetch_url"})  # and read, not only listed
+# And read, not only listed.
+OPENED = frozenset({"read_file", "read_all", "check_messages", "fetch_url"})
 CODE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`", re.DOTALL)
 SENTENCE_END = re.compile(r"(?<=[.!?])(?<!\d\.)\s+|\n+")
 GOES_ON = re.compile(r"^\[[^\]\n]*Weiter mit (?:start_line|page)=\d+", re.MULTILINE)
@@ -227,6 +228,8 @@ class Checker:
                 self._evidence.add(message.content)
             for step in steps:
                 self._evidence.add(step.result)
+                if step.call.name == "read_all":
+                    self._evidence.sure |= calendar_days(step.result, today)
 
     @property
     def has_evidence(self) -> bool:

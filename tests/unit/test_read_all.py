@@ -1,7 +1,9 @@
 """Reading a whole window by scrolling, and finding what is not in the view."""
 
+import io
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -85,6 +87,14 @@ class Desk:
         return self.desktop.played.count(["button", control.LEFT, 1])
 
 
+class Spring(datetime):
+    """A day on which no head of the calendars here is close."""
+
+    @classmethod
+    def now(cls, tz: Any = None) -> datetime:  # type: ignore[override]
+        return datetime(2027, 4, 15, 12)
+
+
 def calendar() -> App:
     kinds = frozenset({"Calendar"})
     file = Path("/a/org.gnome.Calendar.desktop")
@@ -100,6 +110,7 @@ def quick(monkeypatch: pytest.MonkeyPatch) -> None:
     names = ("SETTLE_SECONDS", "REACT_SECONDS", "HOVER_SECONDS", "LOADING_SECONDS")
     for name in names:
         monkeypatch.setattr(control, name, 0)
+    monkeypatch.setattr(control, "datetime", Spring)
 
 
 def found_in(text: str) -> list[str]:
@@ -210,6 +221,62 @@ def test_the_user_and_confidential_windows_end_it(tmp_path: Path):
     desk.desktop.user_is_active = True
     with pytest.raises(Interrupted):
         desk.run("read_all", until="Museum")
+
+
+def test_a_misread_day_does_not_move_the_others(tmp_path: Path):
+    def item(text: str, left: int, top: int) -> Item:
+        return Item(text, left, top, left + 60, top + 20)
+
+    names = ["MO 28", "D129", "MI 30", "DO 31", "FR 1", "SA2?x", "SO 3"]
+    week = [item(name, 80 + 185 * n, 100) for n, name in enumerate(names)]
+    events = [
+        item("Schwimmen", 265, 300),
+        item("Silvester", 635, 300),
+        item("Einkaufen", 1005, 400),
+    ]
+    found = Collection(1400, date(2026, 12, 31))
+    found.add([item("Heute", 80, 30), *week, *events], 0)
+    lines = found.text.splitlines()
+    assert "DI 29 (vorbei): Schwimmen" in lines  # follows from the day after it
+    assert "DO 31 (heute): Silvester" in lines and "FR 1 (morgen): kein Eintrag erkannt" in lines
+    assert "SA 2: Einkaufen" in lines
+    assert "MO 28 (vorbei): kein Eintrag erkannt" in lines and lines[-1] == "Heute"
+
+
+@pytest.mark.parametrize("turns", [True, False])
+def test_the_next_week_of_a_calendar_is_read_in_one_go(tmp_path: Path, turns: bool):
+    desk = Desk(tmp_path, [])
+    weeks = [(("MO 28", "DI 29", "MI 30"), "Zahnarzt"), (("MO 4", "DI 5", "MI 6"), "Museum")]
+    shown = 0
+
+    def frame() -> bytes:
+        image = Image.new("RGB", (900, 500), "white")
+        painter, font = ImageDraw.Draw(image), ImageFont.load_default(26)
+        days, entry = weeks[shown]
+        for number, day in enumerate(days):
+            painter.text((60 + 280 * number, 40), day, "black", font)
+        painter.text((340, 200), entry, "black", font)
+        data = io.BytesIO()
+        image.save(data, "PNG")
+        return data.getvalue()
+
+    def play(events: list[list[Any]]) -> None:
+        nonlocal shown
+        if ["key", ord("n"), 1] in events and turns:
+            shown = 1
+
+    desk.desktop.frame, desk.desktop.on_play = frame, play
+    output = desk.run("read_all", next_page="n")
+    first, _, second = output.text.partition("Nächste Seite")
+    assert "DI29: Zahnarzt" in first.replace("DI 29", "DI29")
+    assert ("Museum" in second and "DI5: Museum" in second.replace("DI 5", "DI5")) == turns
+    assert ("ohne Wirkung" in second and output.code == "INCOMPLETE") != turns
+
+
+def test_only_a_calendar_is_turned(tmp_path: Path):
+    desk = Desk(tmp_path, NAMES[:4])
+    assert "kein Kalender" in desk.run("read_all", next_page="n").text
+    assert ["key", ord("n"), 1] not in desk.desktop.played
 
 
 # Finding what to click

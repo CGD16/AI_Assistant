@@ -9,6 +9,7 @@ from collections import Counter
 from collections.abc import Callable, Generator, Hashable, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from difflib import SequenceMatcher
 from itertools import count
 from pathlib import Path
@@ -17,16 +18,17 @@ from typing import Annotated, Any, Literal, NamedTuple
 from PIL import Image
 from pydantic import AliasChoices, Field
 
+from cgd.domain.briefing import only_reads_messages
 from cgd.domain.errors import Interrupted, ToolError
 from cgd.domain.grants import Grant
 from cgd.domain.models import Action, Control, Origin, Risk, ToolCall, ToolOutput
 from cgd.domain.overlays import Kind
 from cgd.domain.unsaved import Question, loses, question_in
-from cgd.domain.web_apps import WebApp
+from cgd.domain.web_apps import WebApp, named
 from cgd.policy.control import CLOSES, is_own, refusal
 from cgd.policy.plugins import CONTROL, Plugins
 from cgd.policy.secrets import is_secret_text, without_secrets
-from cgd.tools import window_extension
+from cgd.tools import chats, window_extension
 from cgd.tools.action_log import ActionLog
 from cgd.tools.arguments import Arguments
 from cgd.tools.desktop import (
@@ -73,7 +75,7 @@ from cgd.tools.targets import (
     same_goal,
     says_saved,
 )
-from cgd.tools.title_bar import Button, find_button, free_spot
+from cgd.tools.title_bar import BAR, Button, find_button, free_spot
 from cgd.tools.window_keys import Shortcut, menu_says, shortcut_for
 from cgd.tools.windows import Box, Inventory, Layout, Size, Window, arranged, inventory
 
@@ -91,6 +93,7 @@ CLICKS_PER_GOAL = 3  # within one answer, except for entries of a list
 SCROLLS = 10  # at most, to read or find one thing within one answer
 LOADING_SECONDS = 1.0  # before the end of a page is taken for its end
 SCROLLS_UP = 5  # of these
+CHAT_LOADS = 6  # times that WhatsApp is looked at until its list is there
 NOTCHES = 4  # of the mouse wheel, before it is known how far they lead
 MOST_NOTCHES = 15
 PAGE = 0.5  # of the height of the picture, so that views overlap
@@ -367,6 +370,21 @@ class ReadAll(InWindow):
     from_here: Annotated[
         bool, Field(description="Only downwards, for example in a chat or a feed without end")
     ] = False
+    next_page: Annotated[
+        Literal["", "n", "j", "pagedown", "ctrl+pagedown"],
+        Field(
+            description="Only for a calendar: the key that shows the next week or month, in Google "
+            "Kalender n. That page is read as well"
+        ),
+    ] = ""
+
+
+class CheckMessages(Arguments):
+    """Read the unread WhatsApp messages of today from the list of chats.
+
+    WhatsApp has to be open, so call open_app first. No chat is opened, so nothing is marked as
+    read. Use it for questions about new or missed messages.
+    """
 
 
 class PressKeys(InWindow):
@@ -441,6 +459,7 @@ Steps = (
     | Drag
     | Scroll
     | ReadAll
+    | CheckMessages
     | PressKeys
     | TypeText
     | EnterPassword
@@ -456,7 +475,7 @@ Steps = (
 STEPS = (
     LookAtScreen, Click, Drag, Scroll, ReadAll, PressKeys, TypeText, EnterPassword, SwitchToApp,
     CloseApp, ListWindows, FocusWindow, ArrangeWindows, MaximizeWindow,
-    WindowButton,
+    WindowButton, CheckMessages,
 )  # fmt: skip
 
 
@@ -592,6 +611,7 @@ class ControlTools:
         self._asking = ""  # the program that was in front then
         self._request = ""  # what the user wants in this turn
         self._interrupted_turn: int | None = None
+        self._is_calendar = False  # what was read last
         self._must_look = False  # before going on with what was interrupted
         self._last_use = float("-inf")
         self._lock = threading.Lock()
@@ -789,6 +809,7 @@ class ControlTools:
         | Drag
         | Scroll
         | ReadAll
+        | CheckMessages
         | PressKeys
         | TypeText
         | EnterPassword,
@@ -806,7 +827,7 @@ class ControlTools:
         app, window, plugin, is_password = "", "", "", False
         window_id = workspace = 0
         named = getattr(arguments, "app", "")
-        target = find(named) if named else None
+        target = self._program(named) if named else None
         meant: Window | None = None
         if self._plugins.is_on(CONTROL):  # otherwise, not even the active window is looked at
             app, window, plugin, is_password, window_id, workspace = self._focus()
@@ -883,6 +904,8 @@ class ControlTools:
             case ReadAll():
                 goal = without_secrets(arguments.until)
                 return "scroll", f"Suchen: „{goal}“" if goal else "Alles lesen", "", ""
+            case CheckMessages():
+                return "scroll", "Ungelesene Nachrichten in der Chatliste lesen", "", ""
             case PressKeys():
                 keys = canonical(arguments.keys)
                 if keys in CLOSES and arguments.times > 1:
@@ -976,6 +999,8 @@ class ControlTools:
 
     def _aimed_at(self, arguments: Steps, app: App | None) -> Window | None:
         """The window that a call means, if it is not simply the one in front."""
+        if isinstance(arguments, CheckMessages):
+            return self._messenger()
         number = getattr(arguments, "window", None)
         window = self._numbered(number) if number is not None else None
         if window and app and window.app != app.name:
@@ -999,6 +1024,41 @@ class ControlTools:
                 )
             return hit
         return window or (self._window_of(app) if app else None)
+
+    def _messenger(self) -> Window | None:
+        """The window that shows WhatsApp, as a program or in the visible tab of a browser."""
+        front = self._focus()
+        if self._shows_whatsapp(front.app, front.title):
+            return self._inventory().get(front.window_id)
+        for window in self._inventory().windows:
+            is_it = window.id and self._shows_whatsapp(window.app, window.title)
+            if is_it and not self._hides(window):
+                return window
+        if not front.app or not front.title:
+            return None  # it does not tell, so its contents decide
+        raise ToolError(
+            "WhatsApp ist nicht zu sehen. Öffne es zuerst mit open_app, name „WhatsApp“.",
+            "WINDOW_MISSING",
+        )
+
+    def _program(self, name: str) -> App:
+        """By name. A web application is the browser, if its page is in front."""
+        try:
+            return find(name)
+        except ToolError:
+            service = named(name) if self._plugins.is_on(CONTROL) else None
+            front = self._focus()
+            browser = self._named_browser(front.app)
+            if service and browser and service.is_in(_without_browser(front.title, browser)):
+                return browser
+            raise
+
+    def _shows_whatsapp(self, app: str, title: str) -> bool:
+        if "whatsapp" in app.casefold():
+            return True
+        browser, service = self._named_browser(app), named("WhatsApp")
+        assert service
+        return browser is not None and service.is_in(_without_browser(title, browser))
 
     def _hit(self, windows: Inventory, x: int, y: int) -> Window | None:
         """The window at a place of the picture. It need not be the one in front."""
@@ -1323,7 +1383,7 @@ class ControlTools:
         named = getattr(arguments, "app", "") or (
             wanted.app if isinstance(arguments, SwitchToApp | CloseApp) else ""
         )
-        app = find(named) if named else None
+        app = self._program(named) if named else None
         number = getattr(arguments, "window", None)
         is_named = app is not None or (number is not None and not isinstance(arguments, Target))
         if isinstance(arguments, LookAtScreen) and self._is_put_away(wanted, app):
@@ -1332,7 +1392,8 @@ class ControlTools:
                 f"{wanted.app or wanted.assumed} ist minimiert und bleibt es. Zu sehen ist, was "
                 "jetzt vorn ist."
             )
-        if wanted.window_id and (is_named or action.approved):
+        is_meant = is_named or action.approved or isinstance(arguments, CheckMessages)
+        if wanted.window_id and is_meant:
             self._raise(wanted.window_id, wanted.app)
         elif app:
             self._bring_up(app)
@@ -1368,7 +1429,11 @@ class ControlTools:
         if isinstance(arguments, ReadAll):
             with _step("Prüfen, was gelesen wird"):
                 self._check_place(action, wanted, arguments, app, is_named=is_named)
-            return self._read_all(action, wanted, arguments)
+            return self._read_pages(action, wanted, arguments)
+        if isinstance(arguments, CheckMessages):
+            with _step("Prüfen, was gelesen wird"):
+                self._check_place(action, wanted, arguments, app, is_named=is_named)
+            return self._check_messages(action)
         if self._must_look:
             return self._not_done(
                 "Vor der Unterbrechung war es anders. Prüfe, was schon erledigt ist, und mach dann "
@@ -1643,10 +1708,48 @@ class ControlTools:
 
     # Reading what does not fit on the screen
 
-    def _read_all(self, action: Action, wanted: Control, arguments: ReadAll) -> ToolOutput:
+    def _read_pages(self, action: Action, wanted: Control, arguments: ReadAll) -> ToolOutput:
+        """With `next_page`, two pages of a calendar. Turning a page alone is easily taken for
+        having read it."""
+        first = self._read_all(action, wanted, arguments)
+        key = arguments.next_page
+        if not key or arguments.until or self._view is None:
+            return first
+        before, front = self._view, self._focus()
+        if (front.app, front.window_id) != (wanted.app, wanted.window_id or front.window_id):
+            return first
+        if not self._is_calendar:
+            return replace(first, text=f"{first.text}\nNicht weitergeblättert: kein Kalender.")
+        with _step("Im Kalender weiterblättern"):
+            self._play(_pressed(key))
+        _sleep(SETTLE_SECONDS, self._stops)
+        after = self._capture(front)
+        if isinstance(after, str) or [i.text for i in after.items] == [
+            i.text for i in before.items
+        ]:
+            why = after if isinstance(after, str) else f"Die Taste „{key}“ blieb ohne Wirkung."
+            text = f"{first.text}\nNächste Seite nicht gelesen: {why}"
+            return replace(first, text=text, code="INCOMPLETE")
+        second = self._read_all(action, wanted, arguments, page=2)
+        return replace(
+            second,
+            text=f"{first.text}\n\nNächste Seite, mit „{key}“ geöffnet:\n{second.text}",
+            code=first.code or second.code,
+            is_sensitive=first.is_sensitive or second.is_sensitive,
+        )
+
+    def _read_all(
+        self, action: Action, wanted: Control, arguments: ReadAll, page: int = 1
+    ) -> ToolOutput:
         """Scroll and read in one go, until the end or what is looked for is reached."""
         front = self._focus()
-        key = front.app, front.window_id or hash(front.title), letters(arguments.until)
+        if only_reads_messages(self._request) and self._shows_whatsapp(front.app, front.title):
+            raise ToolError(
+                "In WhatsApp zeigt read_all auch Gelesenes und den offenen Chat, ohne Unterschied. "
+                "Was ungelesen ist, liefert nur check_messages. War das schon da, gilt es.",
+                "USE_CHECK_MESSAGES",
+            )
+        key = front.app, front.window_id or hash(front.title), letters(arguments.until), page
         left = SCROLLS - self._scrolls[key]
         if left <= 0:
             raise ToolError(
@@ -1662,7 +1765,9 @@ class ControlTools:
             front, first = self._focus(), self._capture(self._focus())
             if isinstance(first, str):
                 return ToolOutput(f"{action.title}: {note}\n{first}", Origin.SCREEN)
-        run = _Reading(first, Collection(first.size[0]), arguments.until, left)
+        run = _Reading(
+            first, Collection(first.size[0], datetime.now().date()), arguments.until, left
+        )
         run.rows.add(first.items, 0)
         try:
             self._expand(run, front)
@@ -1673,6 +1778,7 @@ class ControlTools:
         finally:
             self._scrolls[key] += run.scrolls
         self._must_look = False
+        self._is_calendar = run.rows.is_calendar
         if run.is_found:
             text = f"{action.title}: „{arguments.until}“ ist jetzt zu sehen."
         elif arguments.until:
@@ -1695,6 +1801,184 @@ class ControlTools:
             f"{text}\n{body}", Origin.SCREEN, images=(run.view.jpeg(),), code=code,
             is_sensitive=is_sensitive,
         )  # fmt: skip
+
+    def _check_messages(self, action: Action) -> ToolOutput:
+        """Read the list of chats in WhatsApp. Clicks go to its filters, never to a chat."""
+        front = self._focus()
+        view, pane = self._find_chats(front)
+        pane, is_filtered, was_clicked = self._filter_unread(front, view, pane)
+        found, scrolls, problem = self._read_chats(front, pane, is_filtered=is_filtered)
+        if was_clicked:
+            self._show_all(front)
+        self._must_look = False
+        where = "mit dem Filter „Ungelesen“" if is_filtered else "ohne Filter"
+        text = f"{action.title}: Gelesen wurde die Chatliste {where}, {scrolls}-mal gescrollt."
+        if not found and not pane.is_empty:
+            return ToolOutput(
+                f"{text}\nEs ist kein Chat zu erkennen, aber auch kein Hinweis, dass es keine "
+                "ungelesenen gibt. Sag dem Nutzer, dass das nicht sicher ist. [UNCONFIRMED]",
+                Origin.SCREEN,
+                code="UNCONFIRMED",
+            )
+        text += f"\n{problem}" if problem else ""
+        text += f"\n{chats.told(found, is_filtered=is_filtered)}"
+        text += (
+            "\nGeöffnet wurde kein Chat. Gekürzte und frühere Nachrichten sind nur nach dem Öffnen "
+            "lesbar, und das markiert sie als gelesen: nur, wenn der Nutzer es verlangt."
+        )
+        is_sensitive = self._opened_by_grant(self._seen) or (
+            self._view is not None and self._view.is_sensitive
+        )
+        code = "INCOMPLETE" if problem else ""
+        return ToolOutput(text, Origin.SCREEN, code=code, is_sensitive=is_sensitive)
+
+    def _pane(self, front: Front, view: View) -> chats.Pane | None:
+        window = self._seen.get(front.window_id)
+        box = self._seen.pixels_of(window, view.size) if window else None
+        return chats.find_pane(view.image, view.items, box or (0, 0, *view.size), datetime.now())
+
+    def _find_chats(self, front: Front) -> tuple[View, chats.Pane]:
+        """Wait until the list is there, and clear what is in front of it."""
+        has_taken_over = is_tidied = False
+        problem = ""
+        for number in range(CHAT_LOADS):
+            view = self._capture(front)
+            if isinstance(view, str):  # the title also changes while the page is loading
+                problem = view
+                _sleep(LOADING_SECONDS, self._stops)
+                continue
+            problem = ""
+            if not is_tidied and self._tidy(view, self._seen):
+                is_tidied = True
+                continue
+            if (pane := self._pane(front, view)) and (pane.chats or pane.is_empty or number >= 2):
+                return view, pane
+            if any(chats.LOGIN.search(i.text) for i in view.items):
+                raise ToolError(
+                    "WhatsApp zeigt die Anmeldung. Der Nutzer meldet sich selbst mit dem Telefon "
+                    "an; sag ihm das. Nachrichten sind bis dahin nicht lesbar.",
+                    "LOGIN_NEEDED",
+                )
+            here = next((i for i in view.items if chats.USE_HERE.fullmatch(i.text)), None)
+            if here and not has_taken_over:  # it is open in another tab as well
+                has_taken_over = True
+                self._click_item(front, view, here)
+            _sleep(LOADING_SECONDS, self._stops)
+        if problem:
+            raise ToolError(problem, "WINDOW_CHANGED")
+        raise ToolError(
+            "In WhatsApp ist keine Chatliste zu erkennen. Sieh mit look_at_screen nach, was das "
+            "Fenster zeigt, und klicke keinen Chat an.",
+            "TARGET_NOT_FOUND",
+        )
+
+    def _click_item(self, front: Front, view: View, item: Item) -> bool:
+        """One click on a known label, if it still stands there and belongs to the window."""
+        x, y = item.centre
+        hit = self._hit_on(self._seen, view, x, y)
+        if front.window_id and (hit is None or hit.id != front.window_id):
+            return False
+        now, _ = self._picture()
+        if has_changed(view, now, x, y):
+            return False
+        place = ["move", x / view.size[0], y / view.size[1]]
+        button = [["button", LEFT, 1], ["wait", 40], ["button", LEFT, 0]]
+        self._play([place, ["wait", 80], *button])
+        _sleep(SETTLE_SECONDS, self._stops)
+        return True
+
+    def _filter_unread(
+        self, front: Front, view: View, pane: chats.Pane
+    ) -> tuple[chats.Pane, bool, bool]:
+        """The list with only unread chats, whether that worked, and whether it was clicked."""
+        if pane.unread is None:
+            return pane, False, False
+        if chats.is_chosen(view.image, pane.unread):
+            return pane, True, False
+        was_clicked = False
+        with _step("Filter „Ungelesen“ wählen"):
+            for _ in range(MOUSE_TRIES):
+                if not pane.unread or not self._click_item(front, view, pane.unread):
+                    break
+                was_clicked = True
+                after = self._capture(front)
+                new = None if isinstance(after, str) else self._pane(front, after)
+                if isinstance(after, str) or new is None:
+                    raise ToolError("Nach dem Filtern ist die Chatliste nicht zu sehen.")
+                view, pane = after, new
+                if pane.unread and chats.is_chosen(view.image, pane.unread):
+                    if not (pane.chats or pane.is_empty):  # the list is still being drawn
+                        _sleep(LOADING_SECONDS, self._stops)
+                        later = self._capture(front)
+                        again = None if isinstance(later, str) else self._pane(front, later)
+                        pane = again or pane
+                    return pane, True, True
+        return pane, False, was_clicked
+
+    def _show_all(self, front: Front) -> None:
+        """Leave the list as it was. What was read stays valid if this fails."""
+        with suppress(ToolError):
+            view = self._capture(front)
+            pane = None if isinstance(view, str) else self._pane(front, view)
+            if not isinstance(view, str) and pane and pane.all:
+                self._click_item(front, view, pane.all)
+
+    def _read_chats(
+        self, front: Front, pane: chats.Pane, *, is_filtered: bool
+    ) -> tuple[list[chats.Chat], int, str]:
+        """All entries of today, how often it was scrolled, and why something may be missing."""
+
+        def wheel(notches: int) -> chats.Pane | str:
+            assert pane.centre and self._view
+            width, height = self._view.size
+            self._wheel(front, notches, (pane.centre[0] / width, pane.centre[1] / height))
+            view = self._capture(front)
+            if isinstance(view, str):
+                return view
+            return self._pane(front, view) or "Nicht vollständig: Die Chatliste ist verdeckt."
+
+        scrolls = 0
+        if not is_filtered:  # a filter has just put the list back to its beginning
+            for _ in range(SCROLLS_UP):
+                if pane.centre is None:
+                    break
+                above = wheel(-MOST_NOTCHES)
+                scrolls += 1
+                if isinstance(above, str):
+                    return list(pane.chats), scrolls, above
+                is_top = moved(pane.items, above.items) == 0
+                pane = above
+                if is_top:
+                    break
+        found, notches = chats.added([], pane.chats), NOTCHES
+        down = 0
+        while pane.centre and any(c.is_today or c.is_unclear for c in pane.chats):
+            if down >= SCROLLS:
+                return found, scrolls, f"Nicht vollständig: Nach {down} Schritten ging es weiter."
+            below = wheel(notches)
+            down, scrolls = down + 1, scrolls + 1
+            if isinstance(below, str):
+                return found, scrolls, below
+            distance = moved(pane.items, below.items)
+            if distance is None and notches > 1:  # nothing of the view before is left
+                back = wheel(-notches)
+                notches = 1
+                if isinstance(back, str):
+                    return found, scrolls, back
+                pane = back
+                continue
+            if distance is None:
+                return found, scrolls, "Nicht vollständig: Die Liste hat sich verändert."
+            if abs(distance) <= READING_STILL:
+                _sleep(LOADING_SECONDS, self._stops)  # older chats may still be loading
+                later = self._capture(front)
+                again = None if isinstance(later, str) else self._pane(front, later)
+                if again is None or not chats.is_longer(found, again.chats):
+                    return chats.added(found, below.chats), scrolls, ""
+                below = again
+            found = chats.added(found, below.chats)
+            pane = below
+        return found, scrolls, ""
 
     def _read_upwards(self, run: "_Reading", front: Front) -> None:
         """What is above comes first. Then back to where it began, without reading again."""
@@ -1796,9 +2080,9 @@ class ControlTools:
             run.show(after)
             return self._expand(run, front, above=above)  # the places have changed
 
-    def _wheel(self, front: Front, notches: int) -> None:
+    def _wheel(self, front: Front, notches: int, place: tuple[float, float] | None = None) -> None:
         window = self._inventory().get(front.window_id)
-        centre = self._inventory().centre(window) if window else (0.5, 0.5)
+        centre = place or (self._inventory().centre(window) if window else (0.5, 0.5))
         if centre is None:
             raise ToolError(ELSEWHERE)
         step = 1 if notches > 0 else -1
@@ -2197,6 +2481,13 @@ class ControlTools:
         spot = free_spot(image, pixels, found.scale(image.width), is_visible)
         if spot is None:
             return False
+        is_in_bar = spot[1] <= pixels[1] + BAR * found.scale(image.width)
+        if (
+            not is_in_bar
+            and only_reads_messages(self._request)
+            and self._shows_whatsapp(window.app, window.title)
+        ):
+            return False  # it could be a chat, which would be marked as read
         self._play([["move", spot[0] / image.width, spot[1] / image.height], ["wait", 80]])
         now, windows = self._picture()
         if not self._is_at(windows, now, *spot, window_id) or has_changed_at(image, now, *spot):

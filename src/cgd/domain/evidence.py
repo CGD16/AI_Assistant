@@ -66,6 +66,21 @@ DAY_AND_DATE = re.compile(
     re.VERBOSE | re.IGNORECASE,
 )
 
+# The head of a day in a calendar names no month, as in "DI 5: Zahnarzt".
+CALENDAR_DAY = re.compile(
+    r"^\W*(mo|di|mi|do|fr|sa|so|mon|tue|wed|thu|fri|sat|sun)[a-zä]*[.,]*\s*(\d{1,2})\.?"
+    r"(?=:\s|\s*$|\s\(|\s\|)",
+    re.IGNORECASE | re.MULTILINE,
+)
+SHORT_DAYS = {
+    name: number
+    for number, names in enumerate(
+        ("mo mon", "di tue", "mi wed", "do thu", "fr fri", "sa sat", "so sun")
+    )
+    for name in names.split()
+}  # fmt: skip
+CLOSE = 14  # days around today, in which a weekday and a number mean one certain date
+
 UNIT = r"(?:\s?(?:€|\$|£|EUR|Euro|%|km|kg|m|g|l|h|Std\.?|Stunden|Tage|Stück))?"
 TERM = rf"-?{NUMBER}{UNIT}"
 EQUATION = re.compile(
@@ -101,6 +116,17 @@ class Evidence:
         lines = [line for line in text.splitlines() if any(c.isdigit() for c in line)]
         self.sure |= facts(_plain(line for line in lines if UNSURE not in line))
         self.unsure |= facts(_plain(line for line in lines if UNSURE in line))
+
+
+def calendar_days(text: str, today: date) -> Facts:
+    """The dates that the heads of a calendar mean, which is open near the present day."""
+    return Facts(days=frozenset((d.day, d.month, d.year) for d in days_named(text, today)))
+
+
+def days_named(text: str, today: date) -> list[date]:
+    near = [today + timedelta(days=n) for n in range(-CLOSE, CLOSE + 1)]
+    heads = {(SHORT_DAYS[m[1].lower()], int(m[2])) for m in CALENDAR_DAY.finditer(text)}
+    return [day for day in near if (day.weekday(), day.day) in heads]
 
 
 def _plain(lines: Iterator[str] | Sequence[str]) -> str:

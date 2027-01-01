@@ -1,7 +1,7 @@
 import asyncio
 import threading
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +30,7 @@ from cgd.domain.models import (
     ToolOutput,
 )
 from cgd.llm.fake import FakeEmbedder, FakeModel
+from cgd.orchestrator import service
 from cgd.orchestrator.context import IMAGE_TOKENS
 from cgd.orchestrator.service import MAX_ROUNDS, Orchestrator, fitting
 from cgd.policy.engine import AssistantPolicy
@@ -965,6 +966,96 @@ def test_the_model_only_sees_the_newest_screen(store: SqliteStore, tmp_path: Pat
     first, second = (m for m in model.requests[2].messages if m.role == "tool")
     assert "Erste" not in first.content and not first.images
     assert "Zweite Seite" in second.content and second.images
+
+
+def test_a_briefing_needs_the_calendar_and_the_messages(
+    store: SqliteStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "plugins.json").write_text('{"control": true, "calendar": true}')
+
+    def none(today: date) -> list[date]:
+        return []
+
+    monkeypatch.setattr(service, "in_next_week", none)
+    desktop = FakeDesktop(["Zahnarzt"], "Kalender", "Kalender")
+    model = FakeModel(
+        request("read_all"),
+        [TextDelta("Kalender: Zahnarzt."), END],
+        request("check_messages"),
+        [TextDelta("Kalender: Zahnarzt. WhatsApp war nicht zu sehen."), END],
+    )
+
+    async def scenario(o: Orchestrator) -> None:
+        client = Client()
+        o.attach(client, None)
+        o.submit(client, "Was steht an?", Profile.CHAT)
+        finished = await client.finished()
+        assert "Nicht geprüft" not in (finished.notice or "")
+
+    run(store, model, scenario, desktop)
+    assert "check_messages" in model.requests[0].messages[-1].content
+    hint = model.requests[2].messages[-1].content
+    assert "fehlt noch: WhatsApp" in hint and "Google Kalender" not in hint
+    assert "WhatsApp ist nicht zu sehen" in store.turns(1)[0].steps[1].result
+    assert "check_messages" not in store.turns(1)[0].question
+
+
+@pytest.mark.parametrize("text", ["MO 28", "MO 4 Abgabe"])
+def test_the_next_week_has_to_be_read_as_well(
+    store: SqliteStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str
+):
+    """On Friday, the next days are not on the page of this week."""
+
+    def later(today: date) -> list[date]:
+        return [date(2027, 1, 4)]
+
+    monkeypatch.setattr(service, "in_next_week", later)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "plugins.json").write_text('{"control": true, "calendar": true}')
+    desktop = FakeDesktop([text], "Kalender", "Kalender")
+    is_complete = "Abgabe" in text
+    model = FakeModel(
+        request("read_all"),
+        request("check_messages"),
+        *[[TextDelta("Nichts Besonderes."), END]] * (1 if is_complete else 2),
+    )
+
+    async def scenario(o: Orchestrator) -> None:
+        client = Client()
+        o.attach(client, None)
+        o.submit(client, "Was steht an?", Profile.CHAT)
+        notice = (await client.finished()).notice or ""
+        assert ("Nicht geprüft: Kalender der nächsten Woche" in notice) != is_complete
+
+    run(store, model, scenario, desktop)
+    assert len(model.requests) == (3 if is_complete else 4)
+
+
+def test_an_unchecked_briefing_says_so(store: SqliteStore):
+    model = FakeModel(*[[TextDelta("Alles ruhig."), END]] * 2)
+
+    async def scenario(o: Orchestrator) -> None:
+        client = Client()
+        o.attach(client, None)
+        o.submit(client, "Gibt's was Neues?", Profile.CHAT)
+        assert "Nicht geprüft: Kalender und WhatsApp." in ((await client.finished()).notice or "")
+
+    run(store, model, scenario)
+    assert len(model.requests) == 2
+
+
+def test_news_of_the_world_are_no_briefing(store: SqliteStore):
+    model = FakeModel([TextDelta("Nichts gefunden."), END])
+
+    async def scenario(o: Orchestrator) -> None:
+        client = Client()
+        o.attach(client, None)
+        o.submit(client, "Was gibt es Neues in der Welt?", Profile.CHAT)
+        await client.finished()
+
+    run(store, model, scenario)
+    assert "check_messages" not in model.requests[0].messages[-1].content
 
 
 def test_after_an_interruption_nothing_goes_on_without_the_user(store: SqliteStore, tmp_path: Path):
