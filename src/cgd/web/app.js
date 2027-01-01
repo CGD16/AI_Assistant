@@ -1589,12 +1589,35 @@ async function openSettings(place) {
   openMenu(false);
   $("traces").open = false; // opening it loads the newest
   $("settings").showModal();
+  api("/api/autostart").then(showAutostart);
   await refreshPlugins();
   if (!place) return;
   await showChecks(); // they would push away what is to be seen
   $(place).scrollIntoView({ block: "start" });
 }
 $("settings-open").addEventListener("click", () => openSettings());
+
+function showAutostart(state) {
+  $("background").hidden = !state?.is_possible;
+  $("autostart").checked = Boolean(state?.is_on);
+}
+
+$("autostart").addEventListener("change", async () => {
+  const box = $("autostart");
+  box.disabled = true;
+  let problem = "Keine Verbindung zum Dienst.";
+  try {
+    const response = await fetch("/api/autostart", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ is_on: box.checked }),
+    });
+    problem = response.ok ? "" : (await response.json()).detail;
+  } catch { /* the message above fits */ }
+  box.disabled = false;
+  $("settings-error").textContent = problem;
+  showAutostart(await api("/api/autostart")); // what is really set
+});
 $("settings-close").addEventListener("click", () => $("settings").close());
 $("avatars").addEventListener("change", savePreferences);
 $("voice-critical").addEventListener("change", savePreferences);

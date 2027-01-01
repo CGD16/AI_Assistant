@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from starlette.websockets import WebSocketDisconnect
+from test_autostart import Systemd
 
 from cgd import protocol as p
 from cgd.api import server
@@ -33,6 +34,7 @@ from cgd.storage.store import SqliteStore
 from cgd.tools import attachments, window_extension
 from cgd.tools.action_log import ActionLog
 from cgd.tools.attachments import Attachments
+from cgd.tools.autostart import Autostart
 from cgd.tools.chat_search import ChatSearch
 from cgd.tools.control import ControlTools
 from cgd.tools.desktop import DesktopTools
@@ -129,6 +131,7 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         chats=ChatSearch(store, FakeEmbedder(is_installed=False)),
         schedule=schedule,
         scheduler=Scheduler(orchestrator, schedule, actions, silent, lambda: "free"),
+        autostart=Autostart(tmp_path / "systemd", Systemd()),
     )
     app.state.prepared = prepared
     app.state.schedule = schedule
@@ -647,3 +650,18 @@ def test_scheduled_entries_are_shown_and_changed_only_by_the_user(client: TestCl
     control: ControlTools = client.app.state.control  # type: ignore[attr-defined]
     control._last_use = time.monotonic()  # pyright: ignore[reportPrivateUsage]
     assert client.delete("/api/schedule/2", headers=BEARER).status_code == 409  # CGD's own click
+
+
+def test_autostart_is_switched_only_by_the_user(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(Autostart, "is_possible", True)
+    assert client.put("/api/autostart", json={"is_on": True}).status_code == 401
+    assert client.get("/api/autostart", headers=BEARER).json()["is_on"] is False
+    for is_on in (True, False):
+        changed = client.put("/api/autostart", json={"is_on": is_on}, headers=BEARER)
+        assert changed.json() == {"is_possible": True, "is_on": is_on}
+    control = cast(ControlTools, cast(FastAPI, client.app).state.control)
+    control._last_use = time.monotonic()  # pyright: ignore[reportPrivateUsage]
+    own = client.put("/api/autostart", json={"is_on": True}, headers=BEARER)
+    assert own.status_code == 409  # CGD could have clicked there itself

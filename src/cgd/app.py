@@ -25,7 +25,7 @@ from cgd.clients.connection import Service, ServiceError
 from cgd.clients.terminal import Terminal
 from cgd.config import USER_CONFIG, Settings
 from cgd.domain import telemetry
-from cgd.domain.errors import ModelError, SpeechError, StorageError
+from cgd.domain.errors import ModelError, SpeechError, StorageError, ToolError
 from cgd.llm.embedding import LocalEmbedder
 from cgd.llm.gateway import ModelGateway
 from cgd.llm.ollama import OllamaModel
@@ -40,6 +40,7 @@ from cgd.storage.log_file import entries, logging_to
 from cgd.storage.store import SqliteStore
 from cgd.tools.action_log import ActionLog
 from cgd.tools.attachments import Attachments
+from cgd.tools.autostart import Autostart
 from cgd.tools.chat_search import ChatSearch
 from cgd.tools.control import ControlTools
 from cgd.tools.desktop import DesktopTools
@@ -55,6 +56,8 @@ from cgd.tools.sandbox import Sandbox
 from cgd.tools.schedule import ScheduleTools
 from cgd.tools.system import SystemTools
 from cgd.tools.web import WebTools
+
+WAIT_SECONDS = 2.0  # between two looks at whether the port is free
 
 
 def prompt(name: str, /, **values: str) -> str:
@@ -108,10 +111,22 @@ def install_search(settings: Settings) -> None:
 
 
 def serve(
-    settings: Settings, *, open_browser: bool = False, stop_with_parent: bool = False
+    settings: Settings,
+    *,
+    open_browser: bool = False,
+    stop_with_parent: bool = False,
+    when_free: bool = False,
 ) -> None:
-    """Run the service until it is interrupted."""
-    listener = _listen(settings.port)
+    """Run the service until it is interrupted. With `when_free`, first wait for another one
+    to end, for example the one that belongs to an open window."""
+    while True:
+        try:
+            listener = _listen(settings.port)
+            break
+        except ServiceError:
+            if not when_free:
+                raise
+            time.sleep(WAIT_SECONDS)
     with logging_to(settings.data_dir / "logs"):
         _serve(settings, listener, open_browser=open_browser, stop_with_parent=stop_with_parent)
 
@@ -182,6 +197,7 @@ def _serve(
             ChatSearch(store, embedder),
             schedule,
             Scheduler(orchestrator, schedule, actions, notify, presence),
+            Autostart(),
         )
         server = uvicorn.Server(
             uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=3)
@@ -257,7 +273,8 @@ def _running_service(settings: Settings) -> Generator[Service]:
     try:
         deadline = time.monotonic() + 20
         while not service.is_running():
-            if process.poll() is not None:
+            # The service in the background may have been faster. It answers in a moment.
+            if process.poll() is not None and not Autostart().is_on:
                 raise ServiceError("Der CGD-Dienst konnte nicht starten.")
             if time.monotonic() > deadline:
                 raise ServiceError("Der CGD-Dienst startet nicht rechtzeitig.")
@@ -270,6 +287,23 @@ def _running_service(settings: Settings) -> Generator[Service]:
             process.wait(10)
         except subprocess.TimeoutExpired:
             process.kill()
+
+
+def _change_autostart(wanted: str) -> None:
+    autostart = Autostart()
+    match wanted:
+        case "on":
+            autostart.turn_on()
+        case "off":
+            autostart.turn_off()
+        case "restart":
+            autostart.restart()
+        case _:
+            pass
+    if autostart.is_on:
+        print("Der Autostart ist an: CGD läuft nach dem Anmelden im Hintergrund.")
+    else:
+        print("Der Autostart ist aus: CGD läuft nur, solange du es geöffnet hast.")
 
 
 def _show_trace(settings: Settings, number: int | None, *, only_errors: bool) -> None:
@@ -292,7 +326,11 @@ def main() -> None:
     traces = commands.add_parser("trace", help="zeigen, wie die letzten Antworten abliefen")
     traces.add_argument("number", nargs="?", type=int, help="Nummer einer Antwort")
     traces.add_argument("--errors", action="store_true", help="alle Fehler, nach Art")
+    autostart = commands.add_parser("autostart", help="nach dem Anmelden im Hintergrund starten")
+    choices = ("on", "off", "restart", "status")
+    autostart.add_argument("wanted", nargs="?", choices=choices, default="status")
     background = commands.add_parser("serve", help="nur den Dienst starten")
+    background.add_argument("--when-free", action="store_true", help=argparse.SUPPRESS)
     background.add_argument("--stop-with-parent", action="store_true", help=argparse.SUPPRESS)
     arguments = parser.parse_args()
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
@@ -325,11 +363,17 @@ def main() -> None:
             case "get-search":
                 install_search(settings)
             case "serve":
-                serve(settings, stop_with_parent=arguments.stop_with_parent)
+                serve(
+                    settings,
+                    stop_with_parent=arguments.stop_with_parent,
+                    when_free=arguments.when_free,
+                )
+            case "autostart":
+                _change_autostart(arguments.wanted)
             case _:
                 with _running_service(settings) as service:
                     Terminal(service).run()
-    except (ServiceError, ModelError, SpeechError, StorageError) as e:
+    except (ServiceError, ModelError, SpeechError, StorageError, ToolError) as e:
         sys.exit(f"Fehler: {e}")
 
 

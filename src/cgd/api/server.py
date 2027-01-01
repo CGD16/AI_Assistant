@@ -33,6 +33,7 @@ from cgd.speech.synthesis import MAX_CHARACTERS, SpeechSynthesizer
 from cgd.tools import window_extension
 from cgd.tools.action_log import ActionLog
 from cgd.tools.attachments import Attachments
+from cgd.tools.autostart import Autostart
 from cgd.tools.chat_search import ChatSearch, Mode
 from cgd.tools.control import ControlTools, show_windows
 from cgd.tools.library import Library
@@ -74,6 +75,7 @@ def create_app(
     chats: ChatSearch | None = None,
     schedule: ScheduleTools | None = None,
     scheduler: Scheduler | None = None,
+    autostart: Autostart | None = None,
 ) -> FastAPI:
     preferences_file = settings.data_dir / "preferences.json"
     trash = Trash(orchestrator, attachments, UNDO_SECONDS)
@@ -353,6 +355,23 @@ def create_app(
         with _problems():
             preferences.save(preferences_file, changed)
         return changed
+
+    def autostart_view() -> p.AutostartView:
+        is_possible = autostart is not None and autostart.is_possible
+        is_on = is_possible and autostart is not None and autostart.is_on
+        return p.AutostartView(is_possible=is_possible, is_on=is_on)
+
+    @app.get("/api/autostart", dependencies=protected)
+    async def get_autostart() -> p.AutostartView:
+        return await asyncio.to_thread(autostart_view)
+
+    @app.put("/api/autostart", dependencies=only_user)
+    async def change_autostart(switch: p.PluginSwitch) -> p.AutostartView:
+        if autostart is None:
+            raise HTTPException(409, "Der Autostart geht hier nicht.")
+        with _problems():
+            await asyncio.to_thread(autostart.turn_on if switch.is_on else autostart.turn_off)
+        return await asyncio.to_thread(autostart_view)
 
     @app.post("/api/files", dependencies=protected)
     async def add_file(request: Request, name: str) -> dict[str, str]:

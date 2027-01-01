@@ -337,6 +337,13 @@ class ScheduledView(Wire):
     session_id: int | None  # with the results
 
 
+class AutostartView(Wire):
+    """Whether the service starts after login, and runs without a window."""
+
+    is_possible: bool
+    is_on: bool
+
+
 class PauseSwitch(Wire):
     is_paused: bool
 

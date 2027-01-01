@@ -1450,7 +1450,7 @@ task 01JH... "Compare NAS systems"                              41.2 s
 - Timeouts everywhere: connection 5 s, first token 60 s, gap between tokens 15 s.
 - Retry only idempotent operations, with backoff and jitter. A circuit breaker opens per external service after repeated failures.
 - Graceful degradation: no embeddings → keyword search; no speech → text; no Ollama → administrative functions still work and the client gets a clear message.
-- The daemon and voice client run as systemd *user* services with `Restart=on-failure`.
+- The daemon and voice client run as systemd *user* services with `Restart=on-failure`. Implemented for the service (`tools/autostart.py`), if the user turns it on. The unit belongs to `graphical-session.target`, because reading the screen and notifications need the desktop. `KillMode=process` spares the programs that CGD has opened, which are in the same control group. `serve --when-free` waits for the port, so a service that belongs to an open window is never cut off.
 
 ## 17. Development roadmap
 

@@ -482,7 +482,7 @@ uv sync                    # once, and after updates
 python cgd.py              # start the app
 ```
 
-`cgd.py` finds the libraries installed by `uv sync` by itself, so no environment has to be activated. On start, it loads the model [onto the GPU](#using-the-gpu). Closing the window ends CGD. Links open in the normal browser.
+`cgd.py` finds the libraries installed by `uv sync` by itself, so no environment has to be activated. On start, it loads the model [onto the GPU](#using-the-gpu). Closing the window ends CGD, unless it [runs in the background](#running-in-the-background). Links open in the normal browser.
 
 Other commands:
 
@@ -490,6 +490,7 @@ Other commands:
 uv run cgd web             # chat in the browser, http://localhost:8765
 uv run cgd                 # chat in the terminal, /hilfe lists the commands
 uv run cgd trace           # how the last answers came about, and what failed
+uv run cgd autostart on    # run in the background after login; off, restart, status
 uv run pytest              # unit tests
 uv run pytest -m gpu       # tests against the real model
 uv run pytest -m network   # tests against real websites
@@ -507,6 +508,18 @@ python -m pip install --group dev        # only for tests and checks
 ```
 
 App, browser and terminal can be used at the same time and share their conversations. The app and the browser start with a new chat; earlier conversations are in the sidebar, which ☰ or Ctrl+B hides and shows; the app remembers which. If a service is already running, the app connects to it, so after an update an old one has to be stopped first. The service only accepts connections from this computer, and a browser has to be signed in once through `uv run cgd web`.
+
+### Running in the background
+
+*Einstellungen → Im Hintergrund*, or `python cgd.py autostart on`, lets CGD start after login and run without a window, so that [reminders and scheduled tasks](#reminders-and-scheduled-tasks) come on time. It is off at first. `python cgd.py` then only opens the window, and closing it does not end CGD.
+
+- The model stays in the GPU memory as long as you are logged in, about 19 GB with the default one.
+- **After an update**, run `python cgd.py autostart restart`. Otherwise the old version goes on.
+- If a window is open when you turn it on, the service in the background takes over as soon as that window is closed.
+- `python cgd.py autostart off` ends it at once. With the switch in the settings, it ends when you log out. Programs that CGD has opened stay open in both cases.
+- Environment variables of a terminal do not apply there, so settings belong into `~/.config/cgd/config.toml`.
+- GNOME may ask once more for the permission to see and operate the screen, because the service is a different program to it. Do that before the first scheduled briefing: *Geplant → Jetzt ausführen*.
+- It is a unit of systemd, `~/.config/systemd/user/cgd.service`. `journalctl --user -u cgd` shows its messages. If you move the project folder, turn it off and on again.
 
 ### Using the GPU
 
@@ -1145,7 +1158,7 @@ Once, daily, from Monday to Friday, on certain weekdays and monthly are possible
 
 *Geplant* in the sidebar lists everything. There you pause, continue or delete an entry, and *Jetzt ausführen* tries a task at once. In the terminal, `/geplant` shows the list.
 
-**CGD has to be running at that time.** With the window closed, nothing happens until the next start. To have CGD running without a window, start `python cgd.py serve` in a terminal; the app then uses this service.
+**CGD has to be running at that time.** With the window closed, nothing happens until the next start. To have CGD running without a window, turn on [running in the background](#running-in-the-background).
 
 **What a task may do while you are away.** Less than in a chat: look things up, open programs and pages, and create new files. Before it sends, deletes, closes a program or changes an existing file, it asks, even if the task itself orders that, and a notification tells you. Without an answer, the request expires after 30 minutes. A scheduled task can neither plan further ones nor change the memory, it uses no permissions given for a session, and your mouse or keyboard stops it as usual. A briefing needs the same plugins as in a chat.
 
@@ -1305,6 +1318,7 @@ The architecture is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Working in an opened project without questions, with hidden credentials | New; tried with the real model on a small test project |
 | Loading the model onto the GPU on start | New |
 | Reminders and scheduled tasks | New; tried in the real page with the real model, notifications and the presence of the user only with stand-ins |
+| Running in the background after login | New; tried as a service of systemd with a separate data folder, not yet across a real login |
 | Workflows that survive a restart, reacting to events such as new mail, camera, video, smart home | Planned, Phases 5 to 8 |
 
 Known limits: PDF files on the internet cannot be read yet, only downloaded ones.
